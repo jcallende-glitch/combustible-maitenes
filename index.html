@@ -3519,15 +3519,15 @@ function entrarCombustibleOperador() {
 
 // ─── 💧 RIEGO: potreros con riego y lo aplicado por fecha ────────────────────────────────────────
 // JC elige qué potreros de Campo entran a Riego y configura el método de cada uno:
-//   pivote → mm aplicados · goteo → horas (× mm/h) · carrete → posturas (× mm por postura) · tendido → pasadas (1ª, 2ª…; × mm por pasada)
+//   pivote → mm aplicados · goteo → horas (× mm/h) · carrete → mm aplicados en el potrero completo, o velocidad de recogida m/h (→ mm con caudal del cañón y ancho de franja) · tendido → pasadas (1ª, 2ª…; × mm por pasada)
 // Un potrero puede tener dos métodos (p. ej. pivote + carrete, tendido + carrete): un documento por potrero y método.
-// riego_potreros: { potrero, lote (si es una división del potrero en Campo), haLote, metodo, ha, mmHora, mmPostura, haPostura, mmPasada, tipoPivote, marca, largoM, anchoM, controlador, activo, nota }
-// riego_registros: id = potreroId_fecha (uno por potrero y día); { potreroId, potrero, metodo, fecha, valor, unidad, mm, nota, por, ts }
+// riego_potreros: { potrero, lote (si es una división del potrero en Campo), haLote, metodo, ha, mmHora, mmPasada, caudal (carrete, m³/h), tipoPivote, marca, largoM, anchoM, controlador, activo, nota }
+// riego_registros: id = potreroId_fecha (uno por potrero y día); { potreroId, potrero, metodo, fecha, valor, unidad, laminaU (carrete: mm | mh), mm, nota, por, ts }
 // m³ = mm × ha × 10. Temporada de riego: septiembre a agosto.
 const METODOS_RIEGO = {
   pivote: { t: 'Pivote', ic: '🔄', u: 'mm', uLarga: 'mm aplicados' },
   goteo: { t: 'Goteo', ic: '💧', u: 'h', uLarga: 'horas de riego' },
-  carrete: { t: 'Carrete', ic: '🌀', u: 'post.', uLarga: 'posturas' },
+  carrete: { t: 'Carrete', ic: '🌀', u: 'mm', uLarga: 'mm o velocidad (m/h)' },
   tendido: { t: 'Tendido', ic: '🌊', u: 'pasada', uLarga: 'pasadas' } };
 const CONTROLADORES_RIEGO = ['FieldNET (Zimmatic)', 'Valley 365 (Valley)', 'Talgil Dream', 'Galcon GSI', 'Manual'];
 // Equipo de cada potrero: pivote circular o frontal (Zimmatic, Valley) · carrete (Ocmis) con largo de manguera y ancho de franja
@@ -3535,8 +3535,9 @@ const MARCAS_RIEGO = { pivote: ['Zimmatic', 'Valley'], carrete: ['Ocmis'] };
 const LARGOS_CARRETE = [450, 550, 650];
 const equipoRiego = rp => rp.metodo === 'pivote' ? [rp.tipoPivote === 'frontal' ? 'frontal' : rp.tipoPivote === 'circular' ? 'circular' : '', rp.marca || ''].filter(Boolean).join(' · ')
   : rp.metodo === 'carrete' ? [rp.marca || '', Number(rp.largoM) > 0 ? fmtMmRiego(rp.largoM) + ' m' : ''].filter(Boolean).join(' ') : '';
-// Ha por postura: la anotada o, si no, largo de manguera × ancho de franja
-const haPosturaRiego = rp => Number(rp.haPostura) > 0 ? Number(rp.haPostura) : (Number(rp.largoM) > 0 && Number(rp.anchoM) > 0 ? Number(rp.largoM) * Number(rp.anchoM) / 10000 : 0);
+// Carrete: cada riego es una aplicación al potrero completo. Se anotan los mm o la velocidad de recogida (m/h):
+// mm = caudal del cañón (m³/h) × 1.000 ÷ (velocidad (m/h) × ancho de franja (m))
+const mmDeVelocidadRiego = (rp, v) => { const q = Number(rp.caudal) || 0, w = Number(rp.anchoM) || 0; return q > 0 && w > 0 && v > 0 ? q * 1000 / (v * w) : null; };
 let riegoPots = null, riegoRegs = null, unsubRiegoPot = null, unsubRiegoReg = null, riegoFecha = '', riegoDias = 14, riegoTemp = '';
 const fmtMmRiego = n => (Math.round((Number(n) || 0) * 10) / 10).toLocaleString('es-CL');
 const fmtFechaRiego = f => f ? `${f.slice(8, 10)}-${f.slice(5, 7)}` : '';
@@ -3582,23 +3583,23 @@ const haCampoRiego = rp => rp.lote ? (Number((loteRiego(rp) || {}).hectareas) ||
 const haRiego = rp => Number(rp.ha) > 0 ? Number(rp.ha) : haCampoRiego(rp);
 function cultivoRiego(x) { const rp = x && typeof x === 'object' ? x : { potrero: x }; if (rp.lote) { const l = loteRiego(rp); if (l && l.cultivo) return l.cultivo; }
   const n = rp.potrero, p = potreroCampoRiego(n); if (!p) return ''; if (p.tipo === 'frutal') return p.cultivoPermanente || 'Frutal'; const c = cultivoActualPorPotrero[n]; return (c && c.cultivo) || ''; }
-// mm en el potrero según el método: pivote = lo anotado; goteo y tendido = horas × mm/h; carrete = posturas × mm por postura
-// (si se indica la superficie por postura, se reparte en las ha del potrero)
-function mmDeValorRiego(rp, valor) {
+// mm en el potrero según el método: pivote = lo anotado; goteo = horas × mm/h; tendido = pasadas × mm por pasada;
+// carrete = mm anotados, o desde la velocidad de recogida (uCar = 'mh')
+function mmDeValorRiego(rp, valor, uCar) {
   const v = Number(valor) || 0; if (!(v > 0)) return 0;
   if (rp.metodo === 'pivote' || !rp.metodo) return v;
-  if (rp.metodo === 'carrete') { const mp = Number(rp.mmPostura) || 0, hp = haPosturaRiego(rp), ha = haRiego(rp); if (!(mp > 0)) return null; return hp > 0 && ha > 0 ? v * hp * mp / ha : v * mp; }
+  if (rp.metodo === 'carrete') return uCar === 'mh' ? mmDeVelocidadRiego(rp, v) : v;
   if (rp.metodo === 'tendido') { const mpa = Number(rp.mmPasada) || 0; return mpa > 0 ? v * mpa : null; }
   const mh = Number(rp.mmHora) || 0; return mh > 0 ? v * mh : null;
 }
-const faltaParamRiego = rp => rp.metodo === 'carrete' ? !(Number(rp.mmPostura) > 0) : rp.metodo === 'goteo' ? !(Number(rp.mmHora) > 0) : false;
+const faltaParamRiego = rp => rp.metodo === 'carrete' ? false : rp.metodo === 'goteo' ? !(Number(rp.mmHora) > 0) : false;
 const ordenMetRiego = m => ({ pivote: 0, goteo: 1, carrete: 2, tendido: 3 })[m] ?? 4;
 const potsRiegoOrden = () => [...(riegoPots || [])].sort((a, b) => (a.activo === false) - (b.activo === false) || ordenMetRiego(a.metodo) - ordenMetRiego(b.metodo) || nomRiego(a).localeCompare(nomRiego(b), 'es', { numeric: true }));
 const regRiego = (pid, f) => (riegoRegs || []).find(r => r.potreroId === pid && r.fecha === f);
-const mmRegRiego = r => { if (!r) return 0; if (r.mm != null && r.mm !== '') return Number(r.mm) || 0; const rp = (riegoPots || []).find(x => x.id === r.potreroId); return rp ? mmDeValorRiego(rp, r.valor) || 0 : 0; };
+const mmRegRiego = r => { if (!r) return 0; if (r.mm != null && r.mm !== '') return Number(r.mm) || 0; const rp = (riegoPots || []).find(x => x.id === r.potreroId); return rp ? mmDeValorRiego(rp, r.valor, r.laminaU) || 0 : 0; };
 const ultimoRiego = (pid, hasta) => (riegoRegs || []).filter(r => r.potreroId === pid && Number(r.valor) > 0 && (!hasta || r.fecha <= hasta)).sort((a, b) => b.fecha.localeCompare(a.fecha))[0];
 const nPasadaRiego = (rp, f) => { const ini = inicioTempRiego(f); return (riegoRegs || []).filter(r => r.potreroId === rp.id && Number(r.valor) > 0 && r.fecha >= ini && r.fecha <= f).length; };
-const txtValRiego = (rp, v, f) => { if (rp.metodo === 'tendido') return f ? `${nPasadaRiego(rp, f)}ª pasada` : `${fmtMmRiego(v)} pasada${Number(v) === 1 ? '' : 's'}`; const m = metRiego(rp.metodo); return `${fmtMmRiego(v)} ${m.u}`; };
+const txtValRiego = (rp, v, f, uCar) => { if (rp.metodo === 'carrete') return `${fmtMmRiego(v)} ${uCar === 'mh' ? 'm/h' : 'mm'}`; if (rp.metodo === 'tendido') return f ? `${nPasadaRiego(rp, f)}ª pasada` : `${fmtMmRiego(v)} pasada${Number(v) === 1 ? '' : 's'}`; const m = metRiego(rp.metodo); return `${fmtMmRiego(v)} ${m.u}`; };
 const leerValRiego = id => { const el = document.getElementById(id); if (!el) return 0; if (el.type === 'checkbox') return el.checked ? 1 : 0; return Number(String(el.value || '').replace(',', '.')) || 0; };
 
 window.renderRiego = function() {
@@ -3614,10 +3615,11 @@ window.renderRiego = function() {
   // 1 · Registro del día, por método
   let grupoAnt = '';
   const filasDia = pots.map(rp => { const m = metRiego(rp.metodo), r = regRiego(rp.id, f), u = ultimoRiego(rp.id, sumarDiasRiego(f, -1)), ha = haRiego(rp), cul = cultivoRiego(rp), falta = faltaParamRiego(rp);
-    const cab = rp.metodo !== grupoAnt ? `<div style="font-size:12px;font-weight:800;color:var(--acero);margin:10px 0 0;text-transform:uppercase;letter-spacing:.05em">${m.ic} ${m.t}${rp.metodo === 'goteo' ? ' · horas' : rp.metodo === 'carrete' ? ' · posturas' : rp.metodo === 'tendido' ? ' · pasadas' : ' · mm'}</div>` : ''; grupoAnt = rp.metodo;
+    const cab = rp.metodo !== grupoAnt ? `<div style="font-size:12px;font-weight:800;color:var(--acero);margin:10px 0 0;text-transform:uppercase;letter-spacing:.05em">${m.ic} ${m.t}${rp.metodo === 'goteo' ? ' · horas' : rp.metodo === 'carrete' ? ' · mm o m/h (potrero completo)' : rp.metodo === 'tendido' ? ' · pasadas' : ' · mm'}</div>` : ''; grupoAnt = rp.metodo;
     return `${cab}<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--borde)">
-      <div style="flex:1;min-width:0"><strong style="font-size:13.5px">${escA(nomRiego(rp))}</strong>${sub(`${equipoRiego(rp) ? escA(equipoRiego(rp)) + ' · ' : ''}${ha ? fmtMmRiego(ha) + ' ha' : ''}${cul ? ` · ${escA(cul)}` : ''}${u ? ` · último ${fmtFechaRiego(u.fecha)}: ${txtValRiego(rp, u.valor, u.fecha)}` : ''}`)}${falta ? sub(`falta configurar ${rp.metodo === 'carrete' ? 'mm por postura' : 'mm por hora'} para calcular los mm`, '#B45309') : ''}<div id="rg-calc-${rp.id}" style="font-size:11px;color:#1D4ED8;font-weight:700"></div></div>
+      <div style="flex:1;min-width:0"><strong style="font-size:13.5px">${escA(nomRiego(rp))}</strong>${sub(`${equipoRiego(rp) ? escA(equipoRiego(rp)) + ' · ' : ''}${ha ? fmtMmRiego(ha) + ' ha' : ''}${cul ? ` · ${escA(cul)}` : ''}${u ? ` · último ${fmtFechaRiego(u.fecha)}: ${txtValRiego(rp, u.valor, u.fecha, u.laminaU)}` : ''}`)}${falta ? sub(`falta configurar ${rp.metodo === 'carrete' ? 'mm por postura' : 'mm por hora'} para calcular los mm`, '#B45309') : ''}<div id="rg-calc-${rp.id}" style="font-size:11px;color:#1D4ED8;font-weight:700"></div></div>
       ${rp.metodo === 'tendido' ? `<label style="width:104px;flex:none;display:flex;gap:6px;align-items:center;justify-content:flex-end;font-size:13px;text-transform:none;letter-spacing:0;font-weight:700;margin:0;cursor:pointer"><input type="checkbox" id="rg-v-${rp.id}" ${r && Number(r.valor) > 0 ? 'checked' : ''} onchange="riegoCalcFila('${rp.id}')" style="width:22px;height:22px;margin:0">${r && Number(r.valor) > 0 ? nPasadaRiego(rp, f) : nPasadaRiego(rp, f) + 1}ª pasada</label>`
+        : rp.metodo === 'carrete' ? (() => { const lu = (r && r.laminaU) || (u && u.laminaU) || 'mm'; return `<div style="width:132px;flex:none;display:flex;gap:4px"><input type="number" id="rg-v-${rp.id}" value="${r ? r.valor : ''}" step="any" inputmode="decimal" placeholder="${lu === 'mh' ? 'm/h' : 'mm'}" oninput="riegoCalcFila('${rp.id}')" style="width:66px;flex:none;box-sizing:border-box;margin:0;padding:8px 6px;text-align:right;font-weight:700"><select id="rg-lu-${rp.id}" data-no-mejorar onchange="riegoCalcFila('${rp.id}')" style="flex:1;min-width:0;margin:0;padding:8px 2px;font-size:12px"><option value="mm"${lu === 'mm' ? ' selected' : ''}>mm</option><option value="mh"${lu === 'mh' ? ' selected' : ''}>m/h</option></select></div>`; })()
         : `<div style="width:84px;flex:none;position:relative"><input type="number" id="rg-v-${rp.id}" value="${r ? r.valor : ''}" step="any" inputmode="decimal" placeholder="${m.u}" oninput="riegoCalcFila('${rp.id}')" style="width:100%;box-sizing:border-box;margin:0;padding:8px 34px 8px 6px;text-align:right;font-weight:700"><span style="position:absolute;right:6px;top:50%;transform:translateY(-50%);font-size:11px;color:var(--acero)">${m.u}</span></div>`}</div>`; }).join('');
   const etiqDia = f === hoy ? 'hoy' : f === sumarDiasRiego(hoy, -1) ? 'ayer' : diaSemRiego(f);
   const C = (riegoClima && riegoClima.data) || {}, sumC = (k, d0, d1) => Object.entries(C).filter(([t]) => t >= d0 && t <= d1).reduce((a, [, x]) => a + (Number(x[k]) || 0), 0), hayC = Object.keys(C).length > 0;
@@ -3638,7 +3640,7 @@ window.renderRiego = function() {
   const dias = Array.from({ length: riegoDias }, (_, k) => sumarDiasRiego(hoy, k - riegoDias + 1));
   const filasPl = pots.map(rp => { const m = metRiego(rp.metodo), vals = dias.map(d => regRiego(rp.id, d)), tot = vals.reduce((a, r) => a + mmRegRiego(r), 0);
     return `<tr><td style="${SS}padding:6px 8px;border-bottom:1px solid var(--borde);font-size:12px;font-weight:700;min-width:110px;max-width:160px;white-space:normal">${m.ic} ${escA(nomRiego(rp))}</td>${vals.map((r, k) => { const mm = mmRegRiego(r), tiene = r && Number(r.valor) > 0;
-      return `<td onclick="riegoCeldaInv('${rp.id}','${dias[k]}')" style="${TD};cursor:pointer;${dias[k] === hoy ? 'background:#ECF1E8;' : ''}${tiene ? 'font-weight:700;color:#1D4ED8' : 'color:#CBD5E1'}">${tiene ? (mm ? fmtMmRiego(mm) : rp.metodo === 'tendido' ? '✓' : '?') + (rp.metodo !== 'pivote' ? `<div style="font-size:10px;color:var(--acero);font-weight:600">${txtValRiego(rp, r.valor, r.fecha)}</div>` : '') : '·'}</td>`; }).join('')}<td style="${TD};font-weight:800">${tot ? fmtMmRiego(tot) : '–'}</td></tr>`; }).join('');
+      return `<td onclick="riegoCeldaInv('${rp.id}','${dias[k]}')" style="${TD};cursor:pointer;${dias[k] === hoy ? 'background:#ECF1E8;' : ''}${tiene ? 'font-weight:700;color:#1D4ED8' : 'color:#CBD5E1'}">${tiene ? (mm ? fmtMmRiego(mm) : rp.metodo === 'tendido' ? '✓' : '?') + (rp.metodo !== 'pivote' ? `<div style="font-size:10px;color:var(--acero);font-weight:600">${txtValRiego(rp, r.valor, r.fecha, r.laminaU)}</div>` : '') : '·'}</td>`; }).join('')}<td style="${TD};font-weight:800">${tot ? fmtMmRiego(tot) : '–'}</td></tr>`; }).join('');
   // 3 · Temporada
   const tIni = riegoTemp || inicioTempRiego(hoy), tFin = finTempRiego(tIni), tPrev = `${Number(tIni.slice(0, 4)) - 1}-09-01`, hace7 = sumarDiasRiego(hoy, -6);
   const enTemp = r => r.fecha >= tIni && r.fecha <= tFin && Number(r.valor) > 0;
@@ -3650,7 +3652,7 @@ window.renderRiego = function() {
   const porCul = new Map(); porPot.forEach(p => { const k = p.cul || 'Sin cultivo'; const c = porCul.get(k) || { ha: 0, m3: 0, n: 0 }; c.ha += p.ha; c.m3 += p.m3; c.n++; porCul.set(k, c); });
   const resOrd = [...res].sort((a, b) => nomRiego(a.rp).localeCompare(nomRiego(b.rp), 'es', { numeric: true }) || ordenMetRiego(a.rp.metodo) - ordenMetRiego(b.rp.metodo));
   const filasRes = resOrd.map((x, k) => { const m = metRiego(x.rp.metodo), dd = x.u ? Math.round((new Date(hoy + 'T12:00:00') - new Date(x.u.fecha + 'T12:00:00')) / 86400000) : null;
-    return `<tr><td style="${SS}padding:6px 8px;border-bottom:1px solid var(--borde);font-size:12px;min-width:110px;max-width:170px;white-space:normal"><strong>${m.ic} ${escA(nomRiego(x.rp))}</strong>${sub(escA(x.cul || m.t))}</td><td style="${TD}">${x.ha ? fmtMmRiego(x.ha) : '–'}</td><td style="${TD}">${x.n || '–'}</td><td style="${TD}">${x.rp.metodo !== 'pivote' && x.val ? txtValRiego(x.rp, x.val) : '–'}</td><td style="${TD};font-weight:800">${x.mm ? fmtMmRiego(x.mm) : '–'}</td><td style="${TD}">${x.m3 ? Math.round(x.m3).toLocaleString('es-CL') : '–'}</td><td style="${TD}">${x.mm7 ? fmtMmRiego(x.mm7) : '–'}</td><td style="${TD}">${x.u ? fmtFechaRiego(x.u.fecha) + sub(dd === 0 ? 'hoy' : dd === 1 ? 'ayer' : `hace ${dd} días`) : '–'}</td></tr>${(() => { const g = resOrd.filter(y => keyRiego(y.rp) === keyRiego(x.rp)); if (g.length < 2 || resOrd[k + 1] && keyRiego(resOrd[k + 1].rp) === keyRiego(x.rp)) return ''; const ha = Math.max(...g.map(y => y.ha)), m3 = g.reduce((a, y) => a + y.m3, 0), n = g.reduce((a, y) => a + y.n, 0);
+    return `<tr><td style="${SS}padding:6px 8px;border-bottom:1px solid var(--borde);font-size:12px;min-width:110px;max-width:170px;white-space:normal"><strong>${m.ic} ${escA(nomRiego(x.rp))}</strong>${sub(escA(x.cul || m.t))}</td><td style="${TD}">${x.ha ? fmtMmRiego(x.ha) : '–'}</td><td style="${TD}">${x.n || '–'}</td><td style="${TD}">${x.rp.metodo !== 'pivote' && x.rp.metodo !== 'carrete' && x.val ? txtValRiego(x.rp, x.val) : '–'}</td><td style="${TD};font-weight:800">${x.mm ? fmtMmRiego(x.mm) : '–'}</td><td style="${TD}">${x.m3 ? Math.round(x.m3).toLocaleString('es-CL') : '–'}</td><td style="${TD}">${x.mm7 ? fmtMmRiego(x.mm7) : '–'}</td><td style="${TD}">${x.u ? fmtFechaRiego(x.u.fecha) + sub(dd === 0 ? 'hoy' : dd === 1 ? 'ayer' : `hace ${dd} días`) : '–'}</td></tr>${(() => { const g = resOrd.filter(y => keyRiego(y.rp) === keyRiego(x.rp)); if (g.length < 2 || resOrd[k + 1] && keyRiego(resOrd[k + 1].rp) === keyRiego(x.rp)) return ''; const ha = Math.max(...g.map(y => y.ha)), m3 = g.reduce((a, y) => a + y.m3, 0), n = g.reduce((a, y) => a + y.n, 0);
       return `<tr><td style="${SS}background:#F7F7F2;padding:6px 8px;border-bottom:1px solid var(--borde);font-size:12px;font-weight:800">Total ${escA(nomRiego(x.rp))}</td><td style="${TD};background:#F7F7F2">${ha ? fmtMmRiego(ha) : '–'}</td><td style="${TD};background:#F7F7F2">${n || '–'}</td><td style="${TD};background:#F7F7F2"></td><td style="${TD};background:#F7F7F2;font-weight:800">${ha && m3 ? fmtMmRiego(m3 / ha / 10) : '–'}</td><td style="${TD};background:#F7F7F2;font-weight:800">${m3 ? Math.round(m3).toLocaleString('es-CL') : '–'}</td><td style="${TD};background:#F7F7F2"></td><td style="${TD};background:#F7F7F2"></td></tr>`; })()}`; }).join('');
   const temps = [...new Set([inicioTempRiego(hoy), tPrev])];
   cont.innerHTML = `${bloqueClima}
@@ -3660,19 +3662,19 @@ window.renderRiego = function() {
         <input type="date" id="rg-fecha" value="${f}" max="${hoy}" onchange="riegoCambiarFecha(this.value)" style="flex:1;min-width:0;margin:0">
         <button class="btn-add" style="padding:8px 12px;background:var(--fondo);color:var(--negro)" onclick="riegoMoverDia(1)" ${f >= hoy ? 'disabled' : ''}>▶</button>
       </div>
-      <div style="font-size:12px;color:var(--acero)">Lo regado el <strong>${etiqDia} ${fmtFechaRiego(f)}</strong>${fc ? ` (ETo ${fmtMmRiego(fc.eto)} mm · lluvia ${fmtMmRiego(fc.lluvia)} mm${fc.tmax != null ? ` · ${Math.round(fc.tmax)}°/${Math.round(fc.tmin)}°` : ''})` : ''}: mm en los pivotes, horas en el goteo, posturas en los carretes y ✓ en las pasadas del tendido. Deja vacío lo que no se regó.</div>
+      <div style="font-size:12px;color:var(--acero)">Lo regado el <strong>${etiqDia} ${fmtFechaRiego(f)}</strong>${fc ? ` (ETo ${fmtMmRiego(fc.eto)} mm · lluvia ${fmtMmRiego(fc.lluvia)} mm${fc.tmax != null ? ` · ${Math.round(fc.tmax)}°/${Math.round(fc.tmin)}°` : ''})` : ''}: mm en los pivotes, horas en el goteo, mm o velocidad de recogida (m/h) en los carretes y ✓ en las pasadas del tendido. Cada riego es para el potrero completo. Deja vacío lo que no se regó.</div>
       ${filasDia}
       <button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:10px" onclick="riegoGuardarDia()">💾 Guardar riegos del ${fmtFechaRiego(f)}</button>
     </div>
     <div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><div class="panel-title" style="margin:0">📅 Planilla: mm por día</div>
       <select data-no-mejorar onchange="riegoDias=Number(this.value);renderRiego()" style="width:auto;margin:0">${[7, 14, 31].map(n => `<option value="${n}"${n === riegoDias ? ' selected' : ''}>Últimos ${n} días</option>`).join('')}</select></div>
       <div id="rg-planilla" style="overflow-x:auto;border:1px solid var(--borde);border-radius:10px;margin-top:8px;-webkit-overflow-scrolling:touch"><table style="border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%"><thead><tr><th style="${TH}${SS}text-align:left;z-index:2;background:var(--fondo)">Potrero</th>${dias.map(d => `<th style="${TH}${d === hoy ? 'background:#ECF1E8;' : ''}">${diaSemRiego(d)}<div style="font-weight:600">${fmtFechaRiego(d)}</div></th>`).join('')}<th style="${TH}">Total mm</th></tr></thead><tbody>${hayC ? [['🌡️ Máx / mín', d => C[d] && C[d].tmax != null ? `${Math.round(C[d].tmax)}°/${Math.round(C[d].tmin)}°` : '–', ''], ['☀️ ETo (mm)', d => C[d] && C[d].eto != null ? fmtMmRiego(C[d].eto) : '–', fmtMmRiego(sumC('eto', dias[0], dias[dias.length - 1]))], ['🌧️ Lluvia (mm)', d => C[d] && Number(C[d].lluvia) > 0 ? fmtMmRiego(C[d].lluvia) : '·', fmtMmRiego(sumC('lluvia', dias[0], dias[dias.length - 1]))]].map(([t, fn, tot]) => `<tr><td style="position:sticky;left:0;z-index:1;background:#F7F7F2;padding:5px 8px;border-bottom:1px solid var(--borde);font-size:11.5px;color:var(--acero);font-weight:700;white-space:nowrap">${t}</td>${dias.map(d => `<td style="${TD};background:${d === hoy ? '#ECF1E8' : '#F7F7F2'};font-size:11px;color:var(--acero)">${fn(d)}</td>`).join('')}<td style="${TD};background:#F7F7F2;font-size:11px;font-weight:700;color:var(--acero)">${tot}</td></tr>`).join('') : ''}${filasPl}</tbody></table></div>
-      <div style="font-size:11px;color:var(--acero);margin-top:4px">Arriba, el clima de cada día. mm en el potrero; abajo, lo anotado (horas o posturas). "?" = falta configurar mm por hora o por postura. Toca un día para anotarlo o corregirlo.</div>
+      <div style="font-size:11px;color:var(--acero);margin-top:4px">Arriba, el clima de cada día. mm en el potrero; abajo, lo anotado (horas, m/h o pasadas). "?" = falta configurar mm por hora, o caudal y ancho de franja del carrete. Toca un día para anotarlo o corregirlo.</div>
     </div>
     <div class="panel"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><div class="panel-title" style="margin:0">📊 Temporada ${nombreTempRiego(tIni)}</div>
       <div style="display:flex;gap:6px"><select data-no-mejorar onchange="riegoTemp=this.value;renderRiego()" style="width:auto;margin:0">${temps.map(t => `<option value="${t}"${t === tIni ? ' selected' : ''}>Temporada ${nombreTempRiego(t)}</option>`).join('')}</select><button class="btn-add" style="padding:8px 12px" onclick="riegoExcel()">⬇️ Excel</button></div></div>
       <div style="font-size:12px;color:var(--acero);margin:4px 0 8px">Desde el 1 de septiembre. m³ = mm × ha × 10. Total aplicado: <strong>${Math.round(totM3).toLocaleString('es-CL')} m³</strong>.${hayC && tIni === inicioTempRiego(hoy) ? ` ETo de la temporada: <strong>${fmtMmRiego(sumC('eto', tIni, hoy))} mm</strong> · lluvia: <strong>${fmtMmRiego(sumC('lluvia', tIni, hoy))} mm</strong>.` : ''}</div>
-      <div style="overflow-x:auto;border:1px solid var(--borde);border-radius:10px"><table style="border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%"><thead><tr><th style="${TH}${SS}text-align:left;z-index:2;background:var(--fondo)">Potrero</th><th style="${TH}">Ha</th><th style="${TH}">Riegos</th><th style="${TH}">Horas, posturas<br>o pasadas</th><th style="${TH}">mm</th><th style="${TH}">m³</th><th style="${TH}">mm 7 días</th><th style="${TH}">Último</th></tr></thead><tbody>${filasRes}</tbody></table></div>
+      <div style="overflow-x:auto;border:1px solid var(--borde);border-radius:10px"><table style="border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%"><thead><tr><th style="${TH}${SS}text-align:left;z-index:2;background:var(--fondo)">Potrero</th><th style="${TH}">Ha</th><th style="${TH}">Riegos</th><th style="${TH}">Horas o<br>pasadas</th><th style="${TH}">mm</th><th style="${TH}">m³</th><th style="${TH}">mm 7 días</th><th style="${TH}">Último</th></tr></thead><tbody>${filasRes}</tbody></table></div>
       ${porCul.size > 1 ? `<div style="font-size:13px;font-weight:800;margin:12px 0 4px">Por cultivo</div><div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12px;width:100%"><thead><tr style="background:transparent"><th style="${TH};text-align:left;background:transparent">Cultivo</th><th style="${TH};background:transparent">Potreros</th><th style="${TH};background:transparent">Ha</th><th style="${TH};background:transparent">mm promedio</th><th style="${TH};background:transparent">m³</th></tr></thead><tbody>${[...porCul.entries()].map(([k, c]) => `<tr><td style="${TD};text-align:left">${escA(k)}</td><td style="${TD}">${c.n}</td><td style="${TD}">${fmtMmRiego(c.ha)}</td><td style="${TD};font-weight:800">${c.ha ? fmtMmRiego(c.m3 / c.ha / 10) : '–'}</td><td style="${TD}">${Math.round(c.m3).toLocaleString('es-CL')}</td></tr>`).join('')}</tbody></table></div>` : ''}
     </div>`;
   pots.forEach(rp => riegoCalcFila(rp.id));
@@ -3680,23 +3682,31 @@ window.renderRiego = function() {
 };
 window.riegoCalcFila = function(pid) {
   const rp = (riegoPots || []).find(x => x.id === pid), inp = document.getElementById('rg-v-' + pid), out = document.getElementById('rg-calc-' + pid); if (!rp || !inp || !out) return;
-  const v = leerValRiego('rg-v-' + pid), mm = mmDeValorRiego(rp, v);
+  const uCar = (document.getElementById('rg-lu-' + pid) || {}).value || 'mm', v = leerValRiego('rg-v-' + pid), mm = mmDeValorRiego(rp, v, uCar);
+  if (rp.metodo === 'carrete') { inp.placeholder = uCar === 'mh' ? 'm/h' : 'mm'; out.textContent = riegoTxtCarrete(rp, v, uCar); return; }
   out.textContent = v > 0 && rp.metodo !== 'pivote' && mm ? `= ${fmtMmRiego(mm)} mm · ${Math.round(mm * haRiego(rp) * 10).toLocaleString('es-CL')} m³` : v > 0 && rp.metodo === 'pivote' && haRiego(rp) ? `= ${Math.round(v * haRiego(rp) * 10).toLocaleString('es-CL')} m³` : '';
 };
+function riegoTxtCarrete(rp, v, uCar) {
+  if (!(v > 0)) return ''; const ha = haRiego(rp);
+  if (uCar !== 'mh') return ha ? `= ${Math.round(v * ha * 10).toLocaleString('es-CL')} m³ en ${fmtMmRiego(ha)} ha` : '';
+  const mm = mmDeVelocidadRiego(rp, v); if (mm == null) return 'Para pasar m/h a mm falta el caudal del cañón y el ancho de franja (⚙️ Potreros con riego)';
+  const largo = Number(rp.largoM) || 0;
+  return `= ${fmtMmRiego(mm)} mm · ${Math.round(mm * ha * 10).toLocaleString('es-CL')} m³${largo ? ` · ${largo} m en ${fmtMmRiego(largo / v)} h` : ''}`;
+}
 window.riegoCambiarFecha = function(f) { if (!/^\d{4}-\d{2}-\d{2}$/.test(f)) return; riegoFecha = f > hoyIsoInv() ? hoyIsoInv() : f; renderRiego(); };
 window.riegoMoverDia = function(n) { riegoCambiarFecha(sumarDiasRiego(riegoFecha || hoyIsoInv(), n)); };
-async function guardarRegRiego(rp, f, valor, nota) {
-  const ref = doc(db, 'riego_registros', `${rp.id}_${f}`), mm = mmDeValorRiego(rp, valor);
-  if (valor > 0) await setDoc(ref, { potreroId: rp.id, potrero: nomRiego(rp), ...(rp.lote ? { potreroCampo: rp.potrero, lote: rp.lote } : {}), metodo: rp.metodo || 'pivote', fecha: f, valor, unidad: metRiego(rp.metodo).u, mm: mm == null ? null : Math.round(mm * 100) / 100, ha: haRiego(rp) || null, nota: nota || '', por: currentUser || '', ts: Date.now() });
+async function guardarRegRiego(rp, f, valor, nota, uCar) {
+  const car = rp.metodo === 'carrete', uC = uCar === 'mh' ? 'mh' : 'mm', ref = doc(db, 'riego_registros', `${rp.id}_${f}`), mm = mmDeValorRiego(rp, valor, uC);
+  if (valor > 0) await setDoc(ref, { potreroId: rp.id, potrero: nomRiego(rp), ...(rp.lote ? { potreroCampo: rp.potrero, lote: rp.lote } : {}), metodo: rp.metodo || 'pivote', fecha: f, valor, unidad: car ? (uC === 'mh' ? 'm/h' : 'mm') : metRiego(rp.metodo).u, ...(car ? { laminaU: uC } : {}), mm: mm == null ? null : Math.round(mm * 100) / 100, ha: haRiego(rp) || null, nota: nota || '', por: currentUser || '', ts: Date.now() });
   else if (regRiego(rp.id, f)) await deleteDoc(ref);
 }
 window.riegoGuardarDia = async function() {
   const f = riegoFecha || hoyIsoInv(), pots = potsRiegoOrden().filter(p => p.activo !== false);
-  const cambios = pots.map(rp => ({ rp, v: leerValRiego('rg-v-' + rp.id), r: regRiego(rp.id, f) })).filter(x => (x.v > 0 && (!x.r || Number(x.r.valor) !== x.v)) || (!(x.v > 0) && x.r));
-  const raro = cambios.find(x => (x.rp.metodo === 'pivote' && x.v > 150) || (x.rp.metodo === 'goteo' && x.v > 24) || (x.rp.metodo === 'carrete' && x.v > 20));
-  if (raro) { toast(`Revisa ${nomRiego(raro.rp)}: ${txtValRiego(raro.rp, raro.v)} en un día parece mucho`, false); return; }
+  const cambios = pots.map(rp => ({ rp, v: leerValRiego('rg-v-' + rp.id), u: (document.getElementById('rg-lu-' + rp.id) || {}).value || 'mm', r: regRiego(rp.id, f) })).filter(x => (x.v > 0 && (!x.r || Number(x.r.valor) !== x.v || (x.rp.metodo === 'carrete' && (x.r.laminaU || 'mm') !== x.u))) || (!(x.v > 0) && x.r));
+  const raro = cambios.find(x => (x.rp.metodo === 'pivote' && x.v > 150) || (x.rp.metodo === 'goteo' && x.v > 24) || (x.rp.metodo === 'carrete' && x.u === 'mm' && x.v > 150));
+  if (raro) { toast(`Revisa ${nomRiego(raro.rp)}: ${txtValRiego(raro.rp, raro.v, '', raro.u)} en un día parece mucho`, false); return; }
   if (!cambios.length) { toast('No hay cambios para guardar', false); return; }
-  try { await Promise.all(cambios.map(x => guardarRegRiego(x.rp, f, x.v, x.r ? x.r.nota : ''))); toast(`✓ Riegos del ${fmtFechaRiego(f)} guardados (${cambios.length})`); }
+  try { await Promise.all(cambios.map(x => guardarRegRiego(x.rp, f, x.v, x.r ? x.r.nota : '', x.u))); toast(`✓ Riegos del ${fmtFechaRiego(f)} guardados (${cambios.length})`); }
   catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
 window.riegoCeldaInv = function(pid, f) {
@@ -3704,6 +3714,7 @@ window.riegoCeldaInv = function(pid, f) {
   const r = regRiego(pid, f), m = metRiego(rp.metodo), inp = 'width:100%;box-sizing:border-box;margin-bottom:8px', L = t => `<label style="font-size:12px;text-transform:none;letter-spacing:0;font-weight:600">${t}</label>`;
   modalElegirDteInv(`${m.ic} ${escA(nomRiego(rp))} · ${diaSemRiego(f)} ${fmtFechaRiego(f)}`, `${m.t}${haRiego(rp) ? ` · ${fmtMmRiego(haRiego(rp))} ha` : ''}`, [`
     ${rp.metodo === 'tendido' ? `<label style="display:flex;gap:8px;align-items:center;font-size:14px;text-transform:none;letter-spacing:0;font-weight:700;margin:4px 0 10px;cursor:pointer"><input type="checkbox" id="rc-v" ${r && Number(r.valor) > 0 ? 'checked' : ''} onchange="riegoCalcCelda('${pid}')" style="width:22px;height:22px;margin:0">Hubo pasada este día (${r && Number(r.valor) > 0 ? nPasadaRiego(rp, f) : nPasadaRiego(rp, f) + 1}ª de la temporada)</label>`
+      : rp.metodo === 'carrete' ? `${L('Aplicado en el potrero completo')}<div style="display:flex;gap:6px"><input type="number" id="rc-v" value="${r ? r.valor : ''}" step="any" inputmode="decimal" oninput="riegoCalcCelda('${pid}')" style="${inp};flex:1"><select id="rc-lu" data-no-mejorar onchange="riegoCalcCelda('${pid}')" style="${inp};width:110px;flex:none"><option value="mm"${!r || r.laminaU !== 'mh' ? ' selected' : ''}>mm</option><option value="mh"${r && r.laminaU === 'mh' ? ' selected' : ''}>m/h recogida</option></select></div>`
       : `${L(m.uLarga.charAt(0).toUpperCase() + m.uLarga.slice(1))}<input type="number" id="rc-v" value="${r ? r.valor : ''}" step="any" inputmode="decimal" oninput="riegoCalcCelda('${pid}')" style="${inp}">`}
     <div id="rc-calc" style="font-size:12px;color:#1D4ED8;font-weight:700;margin:-4px 0 8px"></div>
     ${L('Nota (opcional)')}<input type="text" id="rc-nota" value="${escA(r && r.nota ? r.nota : '')}" placeholder="Ej: con fertirriego, corte de luz" style="${inp}">
@@ -3713,20 +3724,21 @@ window.riegoCeldaInv = function(pid, f) {
 };
 window.riegoCalcCelda = function(pid) {
   const rp = (riegoPots || []).find(x => x.id === pid), el = document.getElementById('rc-calc'); if (!rp || !el) return;
-  const v = leerValRiego('rc-v'), mm = mmDeValorRiego(rp, v);
+  const uCar = (document.getElementById('rc-lu') || {}).value || 'mm', v = leerValRiego('rc-v'), mm = mmDeValorRiego(rp, v, uCar);
+  if (rp.metodo === 'carrete') { el.textContent = riegoTxtCarrete(rp, v, uCar); return; }
   el.textContent = v > 0 ? (mm == null ? (rp.metodo === 'tendido' ? 'Si configuras los mm por pasada, se suman a los mm del potrero.' : `Falta configurar ${rp.metodo === 'carrete' ? 'mm por postura' : 'mm por hora'} para calcular los mm.`) : `= ${fmtMmRiego(mm)} mm · ${Math.round(mm * haRiego(rp) * 10).toLocaleString('es-CL')} m³`) : '';
 };
 window.riegoGuardarCelda = async function(pid, f, borrar) {
   const rp = (riegoPots || []).find(x => x.id === pid); if (!rp) return;
   const v = borrar ? 0 : leerValRiego('rc-v');
-  try { await guardarRegRiego(rp, f, v, ((document.getElementById('rc-nota') || {}).value || '').trim()); const d = document.getElementById('dte-elegir'); if (d) d.remove(); toast(v > 0 ? '✓ Riego guardado' : '✓ Riego borrado'); }
+  try { await guardarRegRiego(rp, f, v, ((document.getElementById('rc-nota') || {}).value || '').trim(), (document.getElementById('rc-lu') || {}).value || 'mm'); const d = document.getElementById('dte-elegir'); if (d) d.remove(); toast(v > 0 ? '✓ Riego guardado' : '✓ Riego borrado'); }
   catch (err) { toast('No se pudo guardar: ' + err.message, false); }
 };
 window.riegoExcel = function() {
   const hoy = hoyIsoInv(), tIni = riegoTemp || inicioTempRiego(hoy), tFin = finTempRiego(tIni), pm = Object.fromEntries((riegoPots || []).map(p => [p.id, p]));
   const rs = (riegoRegs || []).filter(r => r.fecha >= tIni && r.fecha <= tFin && Number(r.valor) > 0).sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.potrero || '').localeCompare(String(b.potrero || '')));
-  const det = [['Fecha', 'Potrero', 'Método', 'Cultivo', 'Ha', 'Anotado', 'Unidad', 'mm', 'm³', 'Nota', 'Registró']].concat(rs.map(r => { const rp = pm[r.potreroId] || { potrero: r.potrero, metodo: r.metodo }, ha = haRiego(rp), mm = mmRegRiego(r); return [r.fecha, nomRiego(rp) || r.potrero || '', metRiego(rp.metodo).t, cultivoRiego(rp), ha, Number(r.valor), metRiego(rp.metodo).uLarga, Math.round(mm * 10) / 10, Math.round(mm * ha * 10), r.nota || '', r.por || '']; }));
-  const resu = [['Potrero', 'Método', 'Equipo', 'Cultivo', 'Ha', 'Riegos', 'Horas, posturas o pasadas', 'mm temporada', 'm³ temporada']].concat(potsRiegoOrden().map(rp => { const x = rs.filter(r => r.potreroId === rp.id), mm = x.reduce((a, r) => a + mmRegRiego(r), 0), ha = haRiego(rp); return [nomRiego(rp), metRiego(rp.metodo).t, equipoRiego(rp), cultivoRiego(rp), ha, x.length, rp.metodo === 'pivote' ? '' : x.reduce((a, r) => a + Number(r.valor), 0), Math.round(mm * 10) / 10, Math.round(mm * ha * 10)]; }));
+  const det = [['Fecha', 'Potrero', 'Método', 'Cultivo', 'Ha', 'Anotado', 'Unidad', 'mm', 'm³', 'Nota', 'Registró']].concat(rs.map(r => { const rp = pm[r.potreroId] || { potrero: r.potrero, metodo: r.metodo }, ha = haRiego(rp), mm = mmRegRiego(r); return [r.fecha, nomRiego(rp) || r.potrero || '', metRiego(rp.metodo).t, cultivoRiego(rp), ha, Number(r.valor), rp.metodo === 'carrete' ? (r.laminaU === 'mh' ? 'm/h (velocidad de recogida)' : 'mm') : metRiego(rp.metodo).uLarga, Math.round(mm * 10) / 10, Math.round(mm * ha * 10), r.nota || '', r.por || '']; }));
+  const resu = [['Potrero', 'Método', 'Equipo', 'Cultivo', 'Ha', 'Riegos', 'Horas o pasadas', 'mm temporada', 'm³ temporada']].concat(potsRiegoOrden().map(rp => { const x = rs.filter(r => r.potreroId === rp.id), mm = x.reduce((a, r) => a + mmRegRiego(r), 0), ha = haRiego(rp); return [nomRiego(rp), metRiego(rp.metodo).t, equipoRiego(rp), cultivoRiego(rp), ha, x.length, rp.metodo === 'pivote' || rp.metodo === 'carrete' ? '' : x.reduce((a, r) => a + Number(r.valor), 0), Math.round(mm * 10) / 10, Math.round(mm * ha * 10)]; }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(resu), 'Resumen'); XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(det), 'Riegos');
   XLSX.writeFile(wb, `riego-temporada-${nombreTempRiego(tIni)}.xlsx`);
 };
@@ -3739,14 +3751,14 @@ window.renderRiegoConfig = function() {
   if (!riegoLotesPedidos) { riegoLotesPedidos = true; cargarLotesTemporada().then(renderRiegoActivo).catch(() => {}); }
   const pots = potsRiegoOrden(), metodosDe = n => pots.filter(p => keyRiego(p) === n).map(p => metRiego(p.metodo).ic + ' ' + metRiego(p.metodo).t);
   const libres = [...(potrerosConfig || [])].sort((a, b) => (a.tipo === 'frutal') - (b.tipo === 'frutal') || String(a.nombre).localeCompare(String(b.nombre), 'es', { numeric: true }));
-  const param = rp => rp.metodo === 'carrete' ? (Number(rp.mmPostura) > 0 ? `${fmtMmRiego(rp.mmPostura)} mm por postura${haPosturaRiego(rp) > 0 ? ` de ${fmtMmRiego(haPosturaRiego(rp))} ha` : ''}` : '<span style="color:#B45309">falta mm por postura</span>') : rp.metodo === 'goteo' ? (Number(rp.mmHora) > 0 ? `${fmtMmRiego(rp.mmHora)} mm/h` : '<span style="color:#B45309">falta mm por hora</span>') : rp.metodo === 'tendido' ? (Number(rp.mmPasada) > 0 ? `${fmtMmRiego(rp.mmPasada)} mm por pasada` : 'se anotan pasadas') : 'se anotan mm';
+  const param = rp => rp.metodo === 'carrete' ? `se anotan mm o m/h${Number(rp.caudal) > 0 && Number(rp.anchoM) > 0 ? ` · cañón ${fmtMmRiego(rp.caudal)} m³/h, franja ${fmtMmRiego(rp.anchoM)} m` : ' · <span style="color:#B45309">para m/h falta caudal y ancho de franja</span>'}` : rp.metodo === 'goteo' ? (Number(rp.mmHora) > 0 ? `${fmtMmRiego(rp.mmHora)} mm/h` : '<span style="color:#B45309">falta mm por hora</span>') : rp.metodo === 'tendido' ? (Number(rp.mmPasada) > 0 ? `${fmtMmRiego(rp.mmPasada)} mm por pasada` : 'se anotan pasadas') : 'se anotan mm';
   cont.innerHTML = `<div class="panel"><div class="panel-title">💧 Potreros con riego</div>
     <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Los que aparecen en el registro diario. Toca uno para cambiar el método o sus datos.</div>
     ${pots.length ? pots.map(rp => { const m = metRiego(rp.metodo), ha = haRiego(rp), cul = cultivoRiego(rp);
       return `<div class="config-item" style="cursor:pointer;${rp.activo === false ? 'opacity:.55;' : ''}" onclick="riegoPotreroModal('${rp.id}')"><div style="min-width:0"><strong>${m.ic} ${escA(nomRiego(rp))}</strong> <span style="font-size:11px;color:var(--acero)">${m.t}${equipoRiego(rp) ? ' ' + escA(equipoRiego(rp)) : ''}${rp.activo === false ? ' · pausado' : ''}</span><div style="font-size:11.5px;color:var(--acero)">${ha ? fmtMmRiego(ha) + ' ha · ' : ''}${param(rp)}${cul ? ` · ${escA(cul)}` : ''}${rp.controlador ? ` · ${escA(rp.controlador)}` : ''}</div></div><span style="color:var(--acero)">✏️</span></div>`; }).join('') : '<div class="empty">Todavía no hay potreros en Riego.</div>'}
   </div>
   <div class="panel"><div class="panel-title">➕ Agregar potreros de Campo</div>
-    ${libres.length ? `<div style="font-size:12px;color:var(--acero);margin-bottom:6px">Marca los potreros (o sus divisiones, si están divididos en Campo), elige cómo se riegan y agrégalos. Si un potrero tiene dos métodos (por ejemplo pivote y carrete), agrégalo una vez con cada uno. Después configuras los mm por hora, por postura o por pasada.</div>
+    ${libres.length ? `<div style="font-size:12px;color:var(--acero);margin-bottom:6px">Marca los potreros (o sus divisiones, si están divididos en Campo), elige cómo se riegan y agrégalos. Si un potrero tiene dos métodos (por ejemplo pivote y carrete), agrégalo una vez con cada uno. Después configuras los mm por hora (goteo), el caudal y ancho de franja (carrete) o los mm por pasada (tendido).</div>
     <div style="max-height:320px;overflow-y:auto;border:1px solid var(--borde);border-radius:8px;padding:4px 8px;margin-bottom:8px">${libres.map(p => { const cul = p.tipo === 'frutal' ? p.cultivoPermanente : (cultivoActualPorPotrero[p.nombre] || {}).cultivo, ls = p.tipo === 'frutal' ? null : lotesDe(p.nombre, new Date().getFullYear());
       const fila = (key, nombre, ha, c, sub) => `<label style="display:flex;gap:8px;align-items:center;font-size:${sub ? '12.5' : '13'}px;text-transform:none;letter-spacing:0;font-weight:500;margin:6px 0 6px ${sub ? '24px' : '0'};cursor:pointer"><input type="checkbox" class="rgc-pot" value="${escA(key)}" style="width:auto;margin:0">${sub ? '↳ ' : ''}${escA(nombre)} <span style="color:var(--acero);font-size:11.5px">${Number(ha) ? fmtMmRiego(ha) + ' ha' : ''}${c ? ' · ' + escA(c) : ''}${metodosDe(key).length ? ` · <span style="color:var(--verde)">ya con ${metodosDe(key).join(' y ')}</span>` : ''}</span></label>`;
       return fila(p.nombre, p.nombre + (ls ? ' (entero)' : ''), p.hectareas, ls ? '' : cul, false) + (ls ? `<div style="font-size:11px;color:var(--acero);margin:-4px 0 0 24px">✂️ Dividido en Campo esta temporada: marca el potrero entero o solo las divisiones que riegas.</div>` + [...ls].sort((a, b) => cmpEs(a.nombre, b.nombre)).map(l => fila(p.nombre + SEP_LOTE + l.nombre, l.nombre, l.hectareas, l.cultivo, true)).join('') : '');
@@ -3760,7 +3772,7 @@ window.riegoAgregarPotreros = async function() {
   if (!sel.length) { toast('Marca uno o más potreros', false); return; }
   const rep = sel.filter(n => (riegoPots || []).some(p => keyRiego(p) === n && p.metodo === metodo)); sel = sel.filter(n => !rep.includes(n));
   if (!sel.length) { toast(`Ya están en Riego con ${metRiego(metodo).t}`, false); return; }
-  try { await Promise.all(sel.map(n => { const u = infoUnidad(n), l = u.lote ? (lotesDe(u.potrero, new Date().getFullYear()) || []).find(x => x.nombre === u.lote) : null; return addDoc(collection(db, 'riego_potreros'), { potrero: u.potrero, lote: u.lote || '', haLote: l ? Number(l.hectareas) || null : null, metodo, ha: null, mmHora: null, mmPostura: null, haPostura: null, controlador: '', activo: true, nota: '', por: currentUser || '', creado: Date.now() }); }));
+  try { await Promise.all(sel.map(n => { const u = infoUnidad(n), l = u.lote ? (lotesDe(u.potrero, new Date().getFullYear()) || []).find(x => x.nombre === u.lote) : null; return addDoc(collection(db, 'riego_potreros'), { potrero: u.potrero, lote: u.lote || '', haLote: l ? Number(l.hectareas) || null : null, metodo, ha: null, mmHora: null, caudal: null, controlador: '', activo: true, nota: '', por: currentUser || '', creado: Date.now() }); }));
     toast(`✓ ${sel.length} potrero${sel.length === 1 ? '' : 's'} en Riego (${metRiego(metodo).t})${rep.length ? ` · ${rep.length} ya estaba${rep.length === 1 ? '' : 'n'}` : ''}`); }
   catch (e) { toast('No se pudo agregar: ' + e.message, false); }
 };
@@ -3779,10 +3791,9 @@ window.riegoPotreroModal = function(id) {
     <div id="rp-box-postura"><div style="display:flex;gap:8px"><div style="flex:1;min-width:0">${L('Marca')}<select id="rp-marca-car" data-no-mejorar style="${inp}"><option value="">—</option>${[...new Set([...MARCAS_RIEGO.carrete, ...(rp.metodo === 'carrete' && rp.marca ? [rp.marca] : []), 'Otra'])].map(x => `<option${rp.metodo === 'carrete' && rp.marca === x ? ' selected' : ''}>${escA(x)}</option>`).join('')}</select></div>
       <div style="flex:1;min-width:0">${L('Largo manguera')}<select id="rp-largo" data-no-mejorar onchange="riegoHaPosturaCalc()" style="${inp}"><option value="">—</option>${[...new Set([...LARGOS_CARRETE, ...(Number(rp.largoM) > 0 ? [Number(rp.largoM)] : [])])].sort((a, b) => a - b).map(x => `<option value="${x}"${Number(rp.largoM) === x ? ' selected' : ''}>${x} m</option>`).join('')}</select></div>
       <div style="flex:1;min-width:0">${L('Ancho franja (m)')}<input type="number" id="rp-ancho" value="${v(Number(rp.anchoM) > 0 ? rp.anchoM : '')}" step="any" inputmode="decimal" placeholder="Ej: 70" oninput="riegoHaPosturaCalc()" style="${inp}"></div></div>
-      <div style="display:flex;gap:8px"><div style="flex:1;min-width:0">${L('mm por postura')}<input type="number" id="rp-mmp" value="${v(Number(rp.mmPostura) > 0 ? rp.mmPostura : '')}" step="any" inputmode="decimal" placeholder="lámina del carrete" style="${inp}"></div>
-      <div style="flex:1;min-width:0">${L('Ha por postura (opcional)')}<input type="number" id="rp-hap" value="${v(Number(rp.haPostura) > 0 ? rp.haPostura : '')}" step="any" inputmode="decimal" placeholder="franja regada" oninput="riegoHaPosturaCalc()" style="${inp}"></div></div>
+      ${L('Caudal del cañón (m³/h)')}<input type="number" id="rp-caudal" value="${v(Number(rp.caudal) > 0 ? rp.caudal : '')}" step="any" inputmode="decimal" placeholder="Ej: 40" oninput="riegoHaPosturaCalc()" style="${inp}">
       <div id="rp-hap-calc" style="font-size:11.5px;color:var(--verde);font-weight:700;margin:-4px 0 6px"></div>
-      <div style="font-size:11px;color:var(--acero);margin:-2px 0 8px">Con el largo de la manguera y el ancho de la franja se calculan las ha de cada postura (si no anotas las ha a mano). Así los mm se reparten en las hectáreas del potrero; sin ese dato, cada postura suma sus mm al potrero completo.</div></div>
+      <div style="font-size:11px;color:var(--acero);margin:-2px 0 8px">Cada riego del carrete se anota para el potrero completo: los mm aplicados o la velocidad de recogida (m/h). Para pasar m/h a mm: caudal × 1.000 ÷ (velocidad × ancho de franja). Ej.: 40 m³/h a 20 m/h con 70 m de franja = 28,6 mm.</div></div>
     ${L('Controlador o app')}<select id="rp-ctrl" data-no-mejorar style="${inp}"><option value="">—</option>${CONTROLADORES_RIEGO.map(c => `<option${rp.controlador === c ? ' selected' : ''}>${c}</option>`).join('')}</select>
     ${L('Nota (opcional)')}<input type="text" id="rp-nota" value="${v(rp.nota)}" placeholder="Ej: sector 1 y 2 del Talgil" style="${inp}">
     <label style="display:flex;gap:8px;align-items:center;font-size:13px;text-transform:none;letter-spacing:0;font-weight:600;margin:0 0 10px;cursor:pointer"><input type="checkbox" id="rp-activo" ${rp.activo !== false ? 'checked' : ''} style="width:auto;margin:0">Activo (aparece en el registro diario)</label>
@@ -3792,8 +3803,8 @@ window.riegoPotreroModal = function(id) {
 };
 window.riegoHaPosturaCalc = function() {
   const el = document.getElementById('rp-hap-calc'); if (!el) return;
-  const nv = k => Number(String((document.getElementById(k) || {}).value || '').replace(',', '.')) || 0, l = nv('rp-largo'), a = nv('rp-ancho');
-  el.textContent = !nv('rp-hap') && l > 0 && a > 0 ? `≈ ${fmtMmRiego(l * a / 10000)} ha por postura (${l} m × ${fmtMmRiego(a)} m)` : '';
+  const nv = k => Number(String((document.getElementById(k) || {}).value || '').replace(',', '.')) || 0, q = nv('rp-caudal'), a = nv('rp-ancho');
+  el.textContent = q > 0 && a > 0 ? [10, 20, 30, 40].map(vel => `${vel} m/h = ${fmtMmRiego(q * 1000 / (vel * a))} mm`).join(' · ') : '';
 };
 window.riegoMarcaCambio = function() {
   const mc = (document.getElementById('rp-marca-piv') || {}).value, c = document.getElementById('rp-ctrl'); if (!c) return;
@@ -3805,7 +3816,7 @@ window.riegoGuardarPotrero = async function(id) {
   const g = k => ((document.getElementById(k) || {}).value || '').trim(), n = k => Number(g(k).replace(',', '.')) || null;
   const met = g('rp-met') || 'pivote', rp0 = (riegoPots || []).find(x => x.id === id), dup = rp0 && (riegoPots || []).some(x => x.id !== id && keyRiego(x) === keyRiego(rp0) && x.metodo === met);
   if (dup) { toast(`${nomRiego(rp0)} ya tiene ${metRiego(met).t} en Riego`, false); return; }
-  const data = { metodo: met, ha: n('rp-ha'), mmHora: n('rp-mmh'), mmPostura: n('rp-mmp'), haPostura: n('rp-hap'), mmPasada: n('rp-mmpa'), tipoPivote: met === 'pivote' ? g('rp-tpiv') : '', marca: met === 'pivote' ? g('rp-marca-piv') : met === 'carrete' ? g('rp-marca-car') : '', largoM: met === 'carrete' ? n('rp-largo') : null, anchoM: met === 'carrete' ? n('rp-ancho') : null, controlador: g('rp-ctrl'), nota: g('rp-nota'), activo: !!(document.getElementById('rp-activo') || {}).checked, por: currentUser || '', ts: Date.now() };
+  const data = { metodo: met, ha: n('rp-ha'), mmHora: n('rp-mmh'), caudal: met === 'carrete' ? n('rp-caudal') : null, mmPasada: n('rp-mmpa'), tipoPivote: met === 'pivote' ? g('rp-tpiv') : '', marca: met === 'pivote' ? g('rp-marca-piv') : met === 'carrete' ? g('rp-marca-car') : '', largoM: met === 'carrete' ? n('rp-largo') : null, anchoM: met === 'carrete' ? n('rp-ancho') : null, controlador: g('rp-ctrl'), nota: g('rp-nota'), activo: !!(document.getElementById('rp-activo') || {}).checked, por: currentUser || '', ts: Date.now() };
   try { await setDoc(doc(db, 'riego_potreros', id), data, { merge: true }); const d = document.getElementById('dte-elegir'); if (d) d.remove(); toast('✓ Guardado'); } catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
 window.riegoQuitarPotrero = async function(id) {
