@@ -172,8 +172,11 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <h2><span>📋 Pesadas de hoy</span><button class="btn chico" id="bBorrarPes" onclick="borrarPesadas()" style="display:none">Borrar</button></h2>
       <div id="estSubida" class="aviso amarillo" style="margin-bottom:8px"></div>
       <button class="btn verde" id="bSubir" style="width:100%;margin-bottom:10px" onclick="subirYActualizar()">⬆️ Subir registros y actualizar</button>
+      <div id="alarmaGuardado" class="aviso rojo" style="display:none"></div>
       <div id="resumen" class="nota" style="margin-bottom:8px"></div>
       <div style="overflow-x:auto"><table><thead><tr><th>Hora</th><th></th><th>Cosechero</th><th class="n">Neto</th><th>Cuartel</th></tr></thead><tbody id="tPes"></tbody></table></div>
+      <div class="fila" style="margin-top:10px"><button class="btn chico" onclick="respaldoCelular()">💾 Guardar respaldo de este celular</button></div>
+      <div class="nota" style="margin-top:6px">Cada pesada queda guardada al instante en dos copias dentro del celular y se sube sola a la app apenas hay señal; en la app las pesadas no se pueden borrar. El respaldo es un archivo (se abre en Excel) que queda en Descargas: úsalo si el celular va a estar mucho tiempo sin señal.</div>
     </div>
 
     <div class="card">
@@ -253,7 +256,19 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       </div>
       <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="aMin"> avisar si queda bajo el mínimo del envase (no registra hasta completar)</label>
       <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="guardarAjustes()">Guardar ajustes</button></div>
-      <div class="nota" style="margin-top:6px">Registra cuando el peso queda quieto ese tiempo y la balanza marca ESTABLE. Para la siguiente pesada, la balanza debe volver bajo el peso de detección. Con señal (datos o WiFi), cada celular sube sus registros al entrar, al recuperar la señal y cada tantos minutos. Rige para todos los celulares.</div>
+      <div class="nota" style="margin-top:6px" id="notaAjustes">Registra cuando el peso queda quieto ese tiempo y la balanza marca ESTABLE. Para la siguiente pesada, la balanza debe volver bajo el peso de detección. Con señal (datos o WiFi), cada celular sube sus registros al entrar, al recuperar la señal y cada tantos minutos. Rige para todos los celulares.</div>
+    </div>
+    <div class="card">
+      <h2><span>💾 Respaldos</span></h2>
+      <div class="grid2">
+        <div><label class="l">Pesadas desde</label><input type="date" id="rDesde"></div>
+        <div><label class="l">Hasta</label><input type="date" id="rHasta"></div>
+      </div>
+      <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="respaldoCompleto()">⬇️ Descargar respaldo (Excel)</button></div>
+      <div class="nota" style="margin-top:6px">Un Excel con los cosecheros (con banco y cuenta) y todas las pesadas de esas fechas, de todos los celulares. Conviene bajarlo al final de cada semana.</div>
+      <div class="fila" style="margin-top:12px"><button class="btn" onclick="elegirRespaldoCel()">⬆️ Subir respaldo de un celular</button>
+        <input type="file" id="fileResp" accept=".csv,text/csv" style="display:none" onchange="subirRespaldoCel(this.files[0])"></div>
+      <div class="nota" style="margin-top:6px">Si un celular no pudo subir sus pesadas (por ejemplo, se le borraron los datos del navegador pero alcanzó a guardar su respaldo), sube aquí ese archivo. Las pesadas que ya estaban en la app no se duplican.</div>
     </div>
   </section>
 </main>
@@ -302,9 +317,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 // Comandos: R = pedir peso · T = tara · Z = cero
 // ─────────────────────────────────────────────────────────────────────────────
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '2.7';
+const VERSION = '2.8';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -332,7 +347,7 @@ const NOTIFY_PREF = '49535343-1e4d-4bd9-ba61-23c647249616', WRITE_PREF = '495353
 // ── Almacenamiento local (con try/catch: puede no estar disponible) ──
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('cerezas_' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set(k, v) { try { localStorage.setItem('cerezas_' + k, JSON.stringify(v)); } catch (e) {} }
+  set(k, v) { try { localStorage.setItem('cerezas_' + k, JSON.stringify(v)); return true; } catch (e) { return false; } }
 };
 let sesion = LS.get('sesion', null);              // { nombre, rol: 'admin' | 'pesador', origen }
 let dev = Object.assign({ cuartel: '', envase: '', voz: '', vel: 1, camCont: false, pedir: false }, LS.get('dev', {}));
@@ -602,7 +617,12 @@ async function guardarCosechero(id) {
 }
 async function borrarCosechero(id) {
   const c = cosecheros.find(x => x.id === id); if (!c) return;
-  if (!confirm(`¿Borrar a ${etiquetaCos(c)}? Si ya entregó fruta, mejor desmárcalo como activo para no perder su historial. Su número no se vuelve a usar.`)) return;
+  // Si ya tiene kilos registrados no se puede borrar: solo desactivar (así nunca se pierde su detalle)
+  if (pesadas.some(p => p.cosecheroId === id || (c.codigo && p.cod === c.codigo))) { toast('Tiene pesadas registradas: no se puede borrar. Desmárcalo como activo.'); return; }
+  if (!navigator.onLine) { toast('Sin señal no puedo revisar si tiene pesadas. Desmárcalo como activo o inténtalo con internet.'); return; }
+  try { const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('cosecheroId', '==', id), limit(1))), 15000); if (!s.empty) { toast('Tiene pesadas registradas: no se puede borrar. Desmárcalo como activo.'); return; } }
+  catch (e) { toast('No pude revisar si tiene pesadas (' + e.message + '). No se borró.'); return; }
+  if (!confirm(`¿Borrar a ${etiquetaCos(c)}? No tiene pesadas registradas. Su número no se vuelve a usar.`)) return;
   cerrarHoja();
   await escribir(deleteDoc(doc(db, 'cerezas_cosecheros', id)), 'Cosechero borrado');
   if (pagoC[id]) escribir(deleteDoc(doc(db, 'cerezas_cosecheros_pago', id)));
@@ -962,7 +982,7 @@ function logCrudo(txt, bytes) { diag.crudo.push(hora(Date.now()) + ' ' + JSON.st
 let tDiag = 0;
 function pintarDiag() { if (tDiag) return; tDiag = setTimeout(() => { tDiag = 0; $('diag').textContent = textoDiag(); }, 300); }
 function textoDiag() {
-  return `Cerezas v${VERSION} · ${navigator.userAgent}\nConexión: ${con.modo || '—'} · ${con.nombre || '—'}\nTramas leídas: ${diag.tramas} · no entendidas: ${diag.malas}\n\n— Eventos —\n${diag.info.join('\n')}\n\n— Datos crudos (texto [hex]) —\n${diag.crudo.join('\n')}`;
+  return `Cerezas v${VERSION} · ${navigator.userAgent}\nAlmacenamiento: ${almacenamiento || '—'}\nConexión: ${con.modo || '—'} · ${con.nombre || '—'}\nTramas leídas: ${diag.tramas} · no entendidas: ${diag.malas}\n\n— Eventos —\n${diag.info.join('\n')}\n\n— Datos crudos (texto [hex]) —\n${diag.crudo.join('\n')}`;
 }
 function copiarDiag() { const t = textoDiag(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Diagnóstico copiado: pégalo en el chat'), () => { $('diag').textContent = t; toast('Mantén apretado el texto para copiarlo'); }); }
 function limpiarDiag() { diag.info = []; diag.crudo = []; diag.tramas = 0; diag.malas = 0; pintarDiag(); }
@@ -1177,7 +1197,8 @@ function registrar(n) {
   const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', numero: c && c.numero ? c.numero : null, nombre: c ? c.nombre : cod, cuadrilla: c ? (c.cuadrilla || '') : '',
     cuartel: cu ? cu.nombre : '', variedad: v ? v.nombre : '', especie: v ? (v.especie || '') : '', envase: e.nombre, tara: e.tara,
     bruto: ult.kg, neto: Math.round(n * 100) / 100, netoBalanza: !!ult.neto, pesador: sesion ? sesion.nombre : '', balanza: b ? b.nombre : (con.nombre || '') };
-  pesadas.push(p); LS.set('pesadas', pesadas); ultimoRegistrado = { cod, ts: ahora }; programarSubida();
+  pesadas.push(p); guardarLocal(); ultimoRegistrado = { cod, ts: ahora };
+  enviarPesada(p); programarSubida();
   est.fase = 'retirar'; est.cos = null; est.avisado = null; est.avisoKg = null;
   flujo('ok', `✓ ${p.nombre} · ${fmtKg(p.neto)} kg`, 'Retira la bandeja para la siguiente pesada');
   decir(`${p.nombre}, ${fmtVoz(p.neto)} kilos`); vibrar(150);
@@ -1315,10 +1336,10 @@ async function subirRegistros(manual) {
   try {
     for (let i = 0; i < lista.length; i += 400) {
       const parte = lista.slice(i, i + 400), lote = writeBatch(db), ahora = Date.now();
-      parte.forEach(p => { const d = Object.assign({}, p); delete d.subida; lote.set(doc(db, 'cerezas_pesadas', p.id), Object.assign(d, { dispositivo, subidaTs: ahora, subidaPor: sesion.nombre, version: VERSION })); });
+      parte.forEach(p => lote.set(doc(db, 'cerezas_pesadas', p.id), datosPesada(p, ahora)));
       await conTimeout(lote.commit(), 30000);
       parte.forEach(p => { p.subida = ahora; }); ok += parte.length;
-      LS.set('pesadas', pesadas);
+      guardarLocal();
     }
     ultimaSubida = Date.now(); LS.set('ultimaSubida', ultimaSubida); setTimeout(() => latido(), 0);
     if (manual || ok > 0) toast(`✓ ${ok} ${ok === 1 ? 'registro subido' : 'registros subidos'} a la app`);
@@ -1326,6 +1347,101 @@ async function subirRegistros(manual) {
   } catch (e) { if (manual) toast(`No se pudo subir${ok ? ' todo (' + ok + ' subidos)' : ''}: ${e.message}`); }
   finally { subiendo = false; pintarPesadas(); }
 }
+// ── Seguridad de los registros ──
+// 1) Cada pesada se guarda al instante en el celular (localStorage) y 2) en la cola sin señal de Firestore
+// (IndexedDB), que la sube sola cuando hay internet aunque la página se haya cerrado. Si no se pudo guardar
+// en el celular, suena una alarma y se avisa en rojo.
+function datosPesada(p, ahora) { const d = Object.assign({}, p); delete d.subida; return Object.assign(d, { dispositivo, subidaTs: ahora || Date.now(), subidaPor: sesion ? sesion.nombre : '', version: VERSION }); }
+function enviarPesada(p) {
+  try { setDoc(doc(db, 'cerezas_pesadas', p.id), datosPesada(p)).then(() => { p.subida = Date.now(); ultimaSubida = p.subida; LS.set('ultimaSubida', ultimaSubida); guardarLocal(); pintarPesadas(); }).catch(e => console.warn('enviarPesada', e)); }
+  catch (e) { console.warn('enviarPesada', e); }
+}
+function guardarLocal() {
+  if (LS.set('pesadas', pesadas)) { $('alarmaGuardado').style.display = 'none'; return true; }
+  // Sin espacio: se sueltan las ya subidas más antiguas (quedan en la app) y se reintenta
+  const subidas = pesadas.filter(p => p.subida).sort((a, b) => a.ts - b.ts);
+  while (subidas.length) { const x = subidas.shift(); pesadas = pesadas.filter(p => p !== x); if (subidas.length % 50 === 0 && LS.set('pesadas', pesadas)) { $('alarmaGuardado').style.display = 'none'; return true; } }
+  if (LS.set('pesadas', pesadas)) { $('alarmaGuardado').style.display = 'none'; return true; }
+  $('alarmaGuardado').style.display = 'block';
+  $('alarmaGuardado').innerHTML = '<b>⚠️ El celular no pudo guardar las últimas pesadas.</b> Busca señal y aprieta "Subir registros", o guarda un respaldo ahora.';
+  decir('Atención, el celular no pudo guardar. Suba los registros.'); vibrar([300, 100, 300]);
+  return false;
+}
+// Pide al navegador que no borre los datos de esta página aunque falte espacio
+let almacenamiento = '';
+async function protegerAlmacenamiento() {
+  try {
+    if (navigator.storage && navigator.storage.persist) { const ok = (await navigator.storage.persisted()) || (await navigator.storage.persist()); almacenamiento = ok ? 'protegido' : 'no protegido'; }
+    if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); almacenamiento += ` · ${Math.round((e.usage || 0) / 1048576)} de ${Math.round((e.quota || 0) / 1048576)} MB`; }
+    logInfo('Almacenamiento: ' + almacenamiento);
+  } catch (e) {}
+}
+// Respaldo del celular: archivo CSV (se abre en Excel) con todas las pesadas guardadas en el celular
+const COLS_RESP = ['id', 'dia', 'hora', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'subida'];
+const celdaCsv = v => { const t = v == null ? '' : String(v); return /[;"\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+function descargar(nombre, contenido, tipo) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([contenido], { type: tipo })); a.download = nombre; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
+function respaldoCelular() {
+  if (!pesadas.length) { toast('No hay pesadas guardadas en este celular'); return; }
+  const filas = pesadas.slice().sort((a, b) => a.ts - b.ts).map(p => COLS_RESP.map(k => k === 'hora' ? hora(p.ts) : k === 'subida' ? (p.subida ? 'sí' : 'NO') : k === 'tara' || k === 'bruto' || k === 'neto' ? String(p[k]).replace('.', ',') : p[k]).map(celdaCsv).join(';'));
+  const f = new Date(), sello = `${hoyIso()}_${String(f.getHours()).padStart(2, '0')}${String(f.getMinutes()).padStart(2, '0')}`;
+  descargar(`cerezas-respaldo_${(sesion && sesion.nombre || 'celular').replace(/\s+/g, '-')}_${sello}.csv`, '﻿' + COLS_RESP.join(';') + '\n' + filas.join('\n'), 'text/csv;charset=utf-8');
+  toast(`💾 Respaldo con ${pesadas.length} pesadas guardado en Descargas`);
+}
+// Subir el respaldo de un celular (solo admin): sube las pesadas con su mismo id, así no se duplican
+function elegirRespaldoCel() { if (!esAdmin()) return; $('fileResp').value = ''; $('fileResp').click(); }
+function leerCsv(txt) {
+  const filas = []; let fila = [], celda = '', comillas = false;
+  txt = txt.replace(/^﻿/, '');
+  for (let i = 0; i < txt.length; i++) {
+    const c = txt[i];
+    if (comillas) { if (c === '"') { if (txt[i + 1] === '"') { celda += '"'; i++; } else comillas = false; } else celda += c; }
+    else if (c === '"') comillas = true;
+    else if (c === ';') { fila.push(celda); celda = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && txt[i + 1] === '\n') i++; fila.push(celda); filas.push(fila); fila = []; celda = ''; }
+    else celda += c;
+  }
+  if (celda || fila.length) { fila.push(celda); filas.push(fila); }
+  return filas.filter(f => f.some(x => x !== ''));
+}
+async function subirRespaldoCel(f) {
+  if (!f) return;
+  try {
+    const filas = leerCsv(await f.text()), cab = filas.shift() || [], ix = k => cab.indexOf(k);
+    if (ix('id') < 0 || ix('neto') < 0 || ix('ts') < 0) { toast('Ese archivo no es un respaldo de Cerezas'); return; }
+    const numero = v => { const n = Number(String(v || '').replace(',', '.')); return isFinite(n) ? n : null; };
+    const ps = filas.map(r => { const o = {}; cab.forEach((k, i) => { o[k] = r[i]; }); return o; }).filter(o => o.id && o.ts).map(o => ({
+      id: o.id, ts: Number(o.ts), dia: o.dia, cod: o.cod, cosecheroId: o.cosecheroId || '', numero: numero(o.numero), nombre: o.nombre, cuadrilla: o.cuadrilla || '', cuartel: o.cuartel || '', variedad: o.variedad || '', especie: o.especie || '',
+      envase: o.envase || '', tara: numero(o.tara), bruto: numero(o.bruto), neto: numero(o.neto), netoBalanza: o.netoBalanza === 'true', pesador: o.pesador || '', balanza: o.balanza || '' }));
+    if (!ps.length) { toast('El archivo no tiene pesadas'); return; }
+    if (!confirm(`Subir ${ps.length} pesadas del respaldo "${f.name}"? Las que ya están en la app no se duplican.`)) return;
+    const ahora = Date.now();
+    for (let i = 0; i < ps.length; i += 400) { const lote = writeBatch(db); ps.slice(i, i + 400).forEach(p => lote.set(doc(db, 'cerezas_pesadas', p.id), Object.assign({}, p, { dispositivo: 'respaldo', subidaTs: ahora, subidaPor: sesion.nombre + ' (respaldo)', version: VERSION }), { merge: true })); await conTimeout(lote.commit(), 30000); }
+    toast(`✓ ${ps.length} pesadas del respaldo están en la app`);
+  } catch (e) { toast('No se pudo subir el respaldo: ' + e.message); }
+}
+// Respaldo completo (solo admin): Excel con cosecheros (con banco y cuenta) y las pesadas de todas las fechas elegidas
+async function respaldoCompleto() {
+  if (!esAdmin()) return;
+  const d1 = $('rDesde').value, d2 = $('rHasta').value || hoyIso();
+  if (!d1) { toast('Elige desde qué fecha'); return; }
+  if (!navigator.onLine) { toast('Se necesita internet para bajar todo desde la app'); return; }
+  toast('Preparando respaldo…');
+  try {
+    if (!window.XLSX) await cargarScript(XLSX_URL);
+    const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('dia', '>=', d1), where('dia', '<=', d2))), 60000);
+    const ps = s.docs.map(d => d.data()).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const hojaCos = cosecheros.slice().sort((a, b) => (a.numero || 1e9) - (b.numero || 1e9)).map(c => ({ 'N°': c.numero || '', 'Nombre y apellido': c.nombre, RUT: c.rut || '', Cuadrilla: c.cuadrilla || '', Banco: (pagoC[c.id] || {}).banco || '', 'N° de cuenta': (pagoC[c.id] || {}).cuenta || '', 'Código QR': c.codigo || '', Activo: c.activo === false ? 'no' : 'sí' }));
+    const hojaPes = ps.map(p => ({ Fecha: p.dia, Hora: hora(p.ts), 'N°': p.numero || '', Cosechero: p.nombre, Cuadrilla: p.cuadrilla || '', Cuartel: p.cuartel || '', Variedad: p.variedad || '', Envase: p.envase || '', 'Tara (kg)': p.tara, 'Bruto (kg)': p.bruto, 'Neto (kg)': p.neto, Pesador: p.pesador || '', Balanza: p.balanza || '', Id: p.id || '' }));
+    const tot = {}; ps.forEach(p => { const k = p.cosecheroId || p.cod; tot[k] = tot[k] || { 'N°': p.numero || '', Cosechero: p.nombre, Cuadrilla: p.cuadrilla || '', Entregas: 0, 'Kilos netos': 0 }; tot[k].Entregas++; tot[k]['Kilos netos'] = Math.round((tot[k]['Kilos netos'] + (Number(p.neto) || 0)) * 100) / 100; });
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Object.values(tot).sort((a, b) => (a['N°'] || 1e9) - (b['N°'] || 1e9))), 'Kilos por cosechero');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hojaPes), 'Pesadas');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hojaCos), 'Cosecheros');
+    XLSX.writeFile(wb, `cerezas-respaldo_${d1}_al_${d2}.xlsx`);
+    toast(`✓ Respaldo: ${hojaCos.length} cosecheros y ${ps.length} pesadas`);
+  } catch (e) { toast('No se pudo preparar el respaldo: ' + e.message); }
+}
+
 // ── Estado de cada celular (lo ven los administradores arriba en Pesar) ──
 const modeloCel = (() => { const m = /Android [\d.]+; ([^;)]+)/.exec(navigator.userAgent); return m ? m[1].trim() : /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'navegador'; })();
 function latido(extra) {
@@ -1392,13 +1508,15 @@ window.addEventListener('offline', estadoRed);
 Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
+  respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel,
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
   cerrarCamara, camForm });
 
 (async function iniciar() {
-  compat(); estadoRed(); pintarJornada(); pintarPesadas(); pintarFlujo();
+  compat(); estadoRed(); pintarJornada(); pintarPesadas(); pintarFlujo(); protegerAlmacenamiento();
+  { const d = new Date(Date.now() - 6 * 86400000); $('rDesde').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); $('rHasta').value = hoyIso(); }
   $('chkCont').checked = !!dev.camCont; $('chkPedir').checked = !!dev.pedir; $('velVoz').value = dev.vel;
   cargarVoces(); if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = cargarVoces;
   const conPase = await usarPase();
