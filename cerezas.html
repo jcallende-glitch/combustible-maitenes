@@ -205,7 +205,12 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
         <button class="btn pri" onclick="editarCosechero()">➕ Agregar</button>
         <button class="btn verde" onclick="abrirSerie()">📷 Registrar credenciales</button>
       </div>
-      <div class="nota" style="margin-top:6px">"Registrar credenciales" abre la cámara: escaneas una credencial, escribes el nombre y sigues con la siguiente.</div>
+      <div class="fila" style="margin-top:8px">
+        <button class="btn" onclick="elegirArchivoCos()">📄 Importar planilla (Excel o PDF)</button>
+        <button class="btn chico" onclick="planillaEjemplo()">⬇️ Planilla de ejemplo</button>
+        <input type="file" id="fileCos" accept=".xlsx,.xls,.csv,.pdf,application/pdf" style="display:none" onchange="leerArchivoCos(this.files[0])">
+      </div>
+      <div class="nota" style="margin-top:6px">Importa la lista desde Excel, CSV o PDF (nombre y apellido, RUT, cuadrilla, banco, cuenta y, si la tiene, la credencial). El número se asigna solo. Después, con "Registrar credenciales", escaneas cada credencial y eliges a la persona de la lista.</div>
       <input id="busCos" placeholder="🔎 Buscar por nombre, RUT o código" style="margin-top:10px" oninput="pintarCosecheros()">
       <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="chkInact" onchange="pintarCosecheros()"> mostrar inactivos</label>
       <div id="listaCos" style="margin-top:6px"></div>
@@ -263,7 +268,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
   <video id="videoSerie" playsinline muted></video>
   <div id="serieForm" style="display:none;margin-top:10px">
     <div class="nota">Código: <code id="serieCod" style="font-family:var(--mono);word-break:break-all"></code></div>
-    <label class="l">Nombre</label><input id="serieNombre" autocomplete="off" onkeydown="if(event.key==='Enter')serieGuardar()">
+    <label class="l">Nombre</label><input id="serieNombre" list="dlSinCred" autocomplete="off" placeholder="escribe o elige de la lista" oninput="serieElegido()" onkeydown="if(event.key==='Enter')serieGuardar()"><datalist id="dlSinCred"></datalist>
+    <div id="serieHint" class="nota" style="margin-top:4px"></div>
     <label class="l">RUT (opcional)</label><input id="serieRut" autocomplete="off" placeholder="12.345.678-9" onkeydown="if(event.key==='Enter')serieGuardar()">
     <div class="fila" style="margin-top:10px"><button class="btn" onclick="serieSaltar()">Saltar</button><button class="btn verde" onclick="serieGuardar()">Guardar y seguir</button></div>
   </div>
@@ -285,7 +291,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 //                           envases[{id,nombre,tara (kg; se ingresa en gramos),min,max,activo}], balanzas[{id,nombre}],
 //                           pesadores[{nombre,balanza}], ajustes{estabS,umbral,esperaQr,avisoMin,subirMin} }
 //   config/pines_cerezas  { nombre: pin }   (PIN de cada pesador)
-//   cerezas_cosecheros    { nombre, rut, codigo (texto del QR), activo, creado, por, editado }
+//   cerezas_cosecheros    { numero (correlativo 1..X, automático), nombre, rut, cuadrilla, codigo (texto del QR), activo, creado, por, editado }
+//   cerezas_cosecheros_pago/{id del cosechero}  { banco, cuenta } (aparte: solo lo cargan los administradores)
 //   cerezas_celulares/{dispositivo}  estado de cada celular: pesador, balanza, pendientes, última subida, visto, alias
 //   cerezas_pesadas/{id}  una por bandeja (id único creado en el celular): cosechero, cuartel, variedad, envase,
 //                         tara, bruto, neto, pesador, balanza, dispositivo, ts, dia (sin número de carga: puede confundir
@@ -297,7 +304,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '2.5';
+const VERSION = '2.7';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -339,6 +346,7 @@ let sobrepesos = LS.get('sobrepesos', {});
 const CFG_VACIA = { especies: ['Cereza'], variedades: [], cuarteles: [], envases: [], balanzas: [], pesadores: [], ajustes: { estabS: 1, umbral: 0.5, esperaQr: 90, avisoMin: false, subirMin: 5 } };
 let cfgC = normalizarCfg(LS.get('cfg', null));
 let cosecheros = LS.get('cosecheros', []);       // copia para mostrar al tiro; Firestore la reemplaza
+let pagoC = {};                                    // banco y cuenta por cosechero (solo admin)
 let pinesC = {};                                   // PIN de pesadores (solo se carga para el admin)
 function normalizarCfg(d) {
   const c = JSON.parse(JSON.stringify(CFG_VACIA));
@@ -465,8 +473,10 @@ function suscribir() {
   }, e => console.warn('config/cerezas', e)));
   subs.push(onSnapshot(collection(db, 'cerezas_cosecheros'), s => {
     cosecheros = s.docs.map(d => Object.assign({ id: d.id }, d.data())); LS.set('cosecheros', cosecheros); pintarCosecheros(); pintarJornada();
+    if (esAdmin() && !s.metadata?.fromCache) numerarFaltantes();
   }, e => { console.warn('cerezas_cosecheros', e); if (esAdmin()) toast('No se pudo leer cosecheros: ' + e.message); }));
   suscribirPesadasHoy();
+  if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_cosecheros_pago'), s => { pagoC = {}; s.docs.forEach(d => { pagoC[d.id] = d.data(); }); }, e => console.warn('pago', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_celulares'), s => { celulares = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarCelulares(); }, e => console.warn('cerezas_celulares', e)));
   if (esAdmin()) subs.push(onSnapshot(doc(db, 'config', 'pines_cerezas'), s => { pinesC = s.exists() ? s.data() : {}; pintarPesadores(); }, e => console.warn('pines_cerezas', e)));
   revisarAcceso();
@@ -525,44 +535,77 @@ function pintarJornada() {
 }
 
 // ═════════════════════════════ COSECHEROS ═════════════════════════════
+const BANCOS = ['BancoEstado', 'Banco de Chile', 'Santander', 'BCI', 'Scotiabank', 'Itaú', 'BICE', 'Security', 'Banco Falabella', 'Banco Ripley', 'Consorcio', 'Banco Internacional', 'Coopeuch', 'Tenpo', 'Mercado Pago', 'MACH'];
+const siguienteNumero = () => cosecheros.reduce((m, c) => Math.max(m, Number(c.numero) || 0), 0) + 1;
+const cuadrillas = () => [...new Set(cosecheros.map(c => (c.cuadrilla || '').trim()).filter(Boolean))].sort(cmpEs);
+const etiquetaCos = c => (c.numero ? '#' + c.numero + ' · ' : '') + c.nombre;
+// Los cosecheros que todavía no tienen número reciben el siguiente, en el orden en que se crearon
+let numerando = false;
+async function numerarFaltantes() {
+  if (numerando) return;
+  const faltan = cosecheros.filter(c => !Number(c.numero) && !String(c.id).startsWith('tmp-')).sort((a, b) => (a.creado || 0) - (b.creado || 0));
+  if (!faltan.length) return;
+  numerando = true;
+  try {
+    let n = siguienteNumero();
+    for (let i = 0; i < faltan.length; i += 400) { const lote = writeBatch(db); faltan.slice(i, i + 400).forEach(c => { c.numero = n; lote.update(doc(db, 'cerezas_cosecheros', c.id), { numero: n++ }); }); await conTimeout(lote.commit(), 30000); }
+  } catch (e) { console.warn('numerar', e); }
+  numerando = false;
+}
 function pintarCosecheros() {
   if (!$('listaCos')) return;
-  const q = norm($('busCos').value), inact = $('chkInact').checked;
+  const q = norm($('busCos').value), qn = q.replace(/^#/, ''), inact = $('chkInact').checked;
   const activos = cosecheros.filter(c => c.activo !== false);
   $('cosCuenta').textContent = `${activos.length} activos · ${activos.filter(c => c.codigo).length} con credencial`;
-  const lista = cosecheros.filter(c => (inact || c.activo !== false) && (!q || norm(c.nombre).includes(q) || norm(c.rut).replace(/[.\-]/g, '').includes(q.replace(/[.\-]/g, '')) || norm(c.codigo).includes(q))).sort((a, b) => cmpEs(a.nombre, b.nombre));
-  $('listaCos').innerHTML = lista.length ? lista.map(c => `<div class="item" onclick="editarCosechero('${esc(c.id)}')"><div style="min-width:0"><div class="t">${esc(c.nombre)}${c.activo === false ? '<span class="chip">inactivo</span>' : ''}${!c.codigo ? '<span class="chip rojo">sin credencial</span>' : ''}${sobrepesos[c.codigo] ? `<span class="chip rojo">${sobrepesos[c.codigo]} sobrepeso</span>` : ''}</div><div class="s">${c.rut ? esc(formatoRut(c.rut)) + ' · ' : ''}${c.codigo ? 'QR ' + esc(c.codigo.length > 24 ? '…' + c.codigo.slice(-24) : c.codigo) : ''}</div></div><span class="d">›</span></div>`).join('')
-    : `<div class="vacio">${cosecheros.length ? 'Nadie coincide con la búsqueda.' : 'Todavía no hay cosecheros. Agrégalos uno a uno o con "Registrar credenciales".'}</div>`;
+  const lista = cosecheros.filter(c => (inact || c.activo !== false) && (!q || String(c.numero) === qn || norm(c.nombre).includes(q) || norm(c.rut).replace(/[.\-]/g, '').includes(q.replace(/[.\-]/g, '')) || norm(c.codigo).includes(q) || norm(c.cuadrilla).includes(q)))
+    .sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
+  $('listaCos').innerHTML = lista.length ? lista.map(c => `<div class="item" onclick="editarCosechero('${esc(c.id)}')"><div style="font-family:var(--mono);font-weight:700;font-size:13px;color:var(--acero);min-width:34px;text-align:right">${c.numero ? '#' + c.numero : ''}</div><div style="min-width:0"><div class="t">${esc(c.nombre)}${c.activo === false ? '<span class="chip">inactivo</span>' : ''}${!c.codigo ? '<span class="chip rojo">sin credencial</span>' : ''}${sobrepesos[c.codigo] ? `<span class="chip rojo">${sobrepesos[c.codigo]} sobrepeso</span>` : ''}</div><div class="s">${[c.rut ? esc(formatoRut(c.rut)) : '', c.cuadrilla ? 'Cuadrilla ' + esc(c.cuadrilla) : '', c.codigo ? 'QR ' + esc(c.codigo.length > 24 ? '…' + c.codigo.slice(-24) : c.codigo) : ''].filter(Boolean).join(' · ')}</div></div><span class="d">›</span></div>`).join('')
+    : `<div class="vacio">${cosecheros.length ? 'Nadie coincide con la búsqueda.' : 'Todavía no hay cosecheros. Agrégalos uno a uno, impórtalos desde una planilla o con "Registrar credenciales".'}</div>`;
 }
 function editarCosechero(id, codigoNuevo) {
   if (!esAdmin()) return;
-  const c = id ? cosecheros.find(x => x.id === id) : null;
+  const c = id ? cosecheros.find(x => x.id === id) : null, pg = c ? (pagoC[c.id] || {}) : {};
   const cod = c ? (c.codigo || '') : (codigoNuevo || '');
-  abrirHoja(`<h3>${c ? 'Editar cosechero' : 'Nuevo cosechero'}</h3>
-    <label class="l">Nombre</label><input id="fNombre" value="${esc(c ? c.nombre : '')}" autocomplete="off">
-    <label class="l">RUT</label><input id="fRut" value="${esc(c && c.rut ? formatoRut(c.rut) : '')}" placeholder="12.345.678-9" autocomplete="off" onblur="this.value=formatoRut(this.value)">
+  abrirHoja(`<h3>${c ? 'Editar cosechero' : 'Nuevo cosechero'} <span style="font-family:var(--mono);color:var(--acero);font-size:15px">#${c && c.numero ? c.numero : siguienteNumero()}</span></h3>
+    <div class="nota">El número es correlativo y se asigna solo.</div>
+    <label class="l">Nombre y apellido</label><input id="fNombre" value="${esc(c ? c.nombre : '')}" autocomplete="off">
+    <div class="grid2"><div><label class="l">RUT</label><input id="fRut" value="${esc(c && c.rut ? formatoRut(c.rut) : '')}" placeholder="12.345.678-9" autocomplete="off" onblur="this.value=formatoRut(this.value)"></div>
+      <div><label class="l">Cuadrilla</label><input id="fCua" list="dlCua" value="${esc(c ? c.cuadrilla || '' : '')}" autocomplete="off"><datalist id="dlCua">${cuadrillas().map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <div><label class="l">Banco</label><input id="fBan" list="dlBan" value="${esc(pg.banco || '')}" autocomplete="off"><datalist id="dlBan">${BANCOS.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+      <div><label class="l">N° de cuenta</label><input id="fCta" value="${esc(pg.cuenta || '')}" inputmode="numeric" autocomplete="off"></div></div>
     <label class="l">Credencial (código QR)</label>
     <div class="fila"><input id="fCod" value="${esc(cod)}" placeholder="escanea o escribe el código" style="flex:1;min-width:0;font-family:var(--mono);font-size:13px"><button class="btn chico verde" onclick="escanearPara('fCod')">📷</button></div>
     <video id="videoForm" playsinline muted></video>
     ${c ? `<label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="fActivo"${c.activo !== false ? ' checked' : ''}> activo (los inactivos no pueden entregar)</label>` : ''}
-    <div class="fila" style="margin-top:14px">${c ? `<button class="btn rojo" onclick="borrarCosechero('${esc(c.id)}')">Borrar</button>` : ''}<button class="btn" onclick="cerrarCamara(camForm); cerrarHoja()">Cancelar</button><button class="btn pri" onclick="guardarCosechero('${c ? esc(c.id) : ''}')">Guardar</button></div>`);
+    <div class="nota" style="margin-top:8px">Banco y cuenta solo los ven los administradores; no se cargan en los celulares de los pesadores.</div>
+    <div class="fila" style="margin-top:14px">${c ? `<button class="btn rojo" onclick="borrarCosechero('${esc(c.id)}')">Borrar</button>` : ''}<button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="guardarCosechero('${c ? esc(c.id) : ''}')">Guardar</button></div>`);
 }
 async function guardarCosechero(id) {
-  const nombre = $('fNombre').value.trim().replace(/\s+/g, ' '), rut = $('fRut').value.trim(), codigo = $('fCod').value.trim();
+  const nombre = $('fNombre').value.trim().replace(/\s+/g, ' '), rut = $('fRut').value.trim(), codigo = $('fCod').value.trim(), cuadrilla = $('fCua').value.trim();
+  const banco = $('fBan').value.trim(), cuenta = $('fCta').value.trim();
   if (!nombre) { toast('Falta el nombre'); return; }
   if (rut && !rutValido(rut) && !confirm('El RUT ' + rut + ' no parece válido (dígito verificador). ¿Guardar igual?')) return;
-  if (codigo) { const otro = porCodigo(codigo); if (otro && otro.id !== id) { toast('Esa credencial ya es de ' + otro.nombre); return; } }
-  const datos = { nombre, rut: rut ? formatoRut(rut) : '', codigo, editado: Date.now(), por: sesion.nombre };
+  if (codigo) { const otro = porCodigo(codigo); if (otro && otro.id !== id) { toast('Esa credencial ya es de ' + etiquetaCos(otro)); return; } }
+  if (rut) { const otro = cosecheros.find(c => c.id !== id && limpiarRut(c.rut) === limpiarRut(rut)); if (otro && !confirm(`Ese RUT ya es de ${etiquetaCos(otro)}. ¿Guardar igual?`)) return; }
+  const datos = { nombre, rut: rut ? formatoRut(rut) : '', cuadrilla, codigo, editado: Date.now(), por: sesion.nombre };
   const act = $('fActivo'); if (act) datos.activo = act.checked;
-  cerrarCamara(camForm); cerrarHoja();
-  if (id) await escribir(updateDoc(doc(db, 'cerezas_cosecheros', id), datos), 'Cosechero guardado');
-  else await escribir(addDoc(collection(db, 'cerezas_cosecheros'), Object.assign(datos, { activo: true, creado: Date.now() })), 'Cosechero agregado');
+  const pg = id ? (pagoC[id] || {}) : {}, cambiaPago = (pg.banco || '') !== banco || (pg.cuenta || '') !== cuenta;
+  cerrarHoja();
+  if (id) {
+    await escribir(updateDoc(doc(db, 'cerezas_cosecheros', id), datos), 'Cosechero guardado');
+    if (cambiaPago) escribir(setDoc(doc(db, 'cerezas_cosecheros_pago', id), { banco, cuenta, editado: Date.now(), por: sesion.nombre }, { merge: true }));
+  } else {
+    const ref = doc(collection(db, 'cerezas_cosecheros')), numero = siguienteNumero();
+    await escribir(setDoc(ref, Object.assign(datos, { numero, activo: true, creado: Date.now() })), `Cosechero #${numero} agregado`);
+    if (banco || cuenta) escribir(setDoc(doc(db, 'cerezas_cosecheros_pago', ref.id), { banco, cuenta, editado: Date.now(), por: sesion.nombre }));
+  }
 }
 async function borrarCosechero(id) {
   const c = cosecheros.find(x => x.id === id); if (!c) return;
-  if (!confirm(`¿Borrar a ${c.nombre}? Si ya entregó fruta, mejor desmárcalo como activo para no perder su historial.`)) return;
-  cerrarCamara(camForm); cerrarHoja();
+  if (!confirm(`¿Borrar a ${etiquetaCos(c)}? Si ya entregó fruta, mejor desmárcalo como activo para no perder su historial. Su número no se vuelve a usar.`)) return;
+  cerrarHoja();
   await escribir(deleteDoc(doc(db, 'cerezas_cosecheros', id)), 'Cosechero borrado');
+  if (pagoC[id]) escribir(deleteDoc(doc(db, 'cerezas_cosecheros_pago', id)));
 }
 // Escanear una credencial dentro del formulario
 function escanearPara(inputId) {
@@ -583,22 +626,196 @@ function serieLeido(cod) {
   const otro = porCodigo(cod);
   if (otro) { $('serieMsg').innerHTML = `Esa credencial ya es de <b>${esc(otro.nombre)}</b>. Escanea otra.`; vibrar([60, 60, 60]); return; }
   serie.cod = cod; vibrar(80); beep();
-  $('serieCod').textContent = cod; $('serieNombre').value = ''; $('serieRut').value = '';
-  $('serieMsg').textContent = 'Credencial nueva: escribe el nombre.'; $('serieForm').style.display = 'block';
+  $('serieCod').textContent = cod; $('serieNombre').value = ''; $('serieRut').value = ''; $('serieHint').textContent = '';
+  const sin = cosecheros.filter(c => !c.codigo && c.activo !== false).sort((a, b) => cmpEs(a.nombre, b.nombre));
+  $('dlSinCred').innerHTML = sin.map(c => `<option value="${esc(c.nombre)}">${[c.numero ? '#' + c.numero : '', c.rut ? formatoRut(c.rut) : '', c.cuadrilla ? 'Cuadrilla ' + c.cuadrilla : ''].filter(Boolean).map(esc).join(' · ')}</option>`).join('');
+  $('serieMsg').textContent = sin.length ? `Credencial nueva: elige a la persona (${sin.length} sin credencial) o escribe un nombre nuevo.` : 'Credencial nueva: escribe el nombre.'; $('serieForm').style.display = 'block';
   setTimeout(() => $('serieNombre').focus(), 50);
+}
+const sinCredencialLlamado = nombre => cosecheros.find(c => !c.codigo && norm(c.nombre) === norm(nombre)) || null;
+function serieElegido() {
+  const c = sinCredencialLlamado($('serieNombre').value);
+  $('serieHint').innerHTML = c ? `✓ Ya está en la lista${c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}: se le asigna esta credencial.` : '';
+  if (c && c.rut && !$('serieRut').value) $('serieRut').value = formatoRut(c.rut);
 }
 async function serieGuardar() {
   const nombre = $('serieNombre').value.trim().replace(/\s+/g, ' '), rut = $('serieRut').value.trim();
   if (!nombre) { toast('Falta el nombre'); return; }
+  const existente = sinCredencialLlamado(nombre);
+  if (existente && !String(existente.id).startsWith('tmp-')) {
+    const cod = serie.cod, datos = { codigo: cod, editado: Date.now(), por: sesion.nombre }; if (rut && !existente.rut) datos.rut = formatoRut(rut);
+    escribir(updateDoc(doc(db, 'cerezas_cosecheros', existente.id), datos)); existente.codigo = cod;
+    serie.n++; serie.cod = null; $('serieForm').style.display = 'none';
+    $('serieMsg').innerHTML = `✓ Credencial asignada a <b>${esc(etiquetaCos(existente))}</b>. Escanea la siguiente.`; $('serieCuenta').textContent = serie.n + ' registrada(s) en esta tanda';
+    return;
+  }
   if (rut && !rutValido(rut) && !confirm('El RUT no parece válido. ¿Guardar igual?')) return;
   const cod = serie.cod;
-  escribir(addDoc(collection(db, 'cerezas_cosecheros'), { nombre, rut: rut ? formatoRut(rut) : '', codigo: cod, activo: true, creado: Date.now(), editado: Date.now(), por: sesion.nombre }));
-  cosecheros.push({ id: 'tmp-' + uid(), nombre, codigo: cod, activo: true }); // para no volver a pedirla mientras llega la confirmación
+  const numero = siguienteNumero();
+  escribir(addDoc(collection(db, 'cerezas_cosecheros'), { numero, nombre, rut: rut ? formatoRut(rut) : '', cuadrilla: '', codigo: cod, activo: true, creado: Date.now(), editado: Date.now(), por: sesion.nombre }));
+  cosecheros.push({ id: 'tmp-' + uid(), numero, nombre, codigo: cod, activo: true }); // para no volver a pedirla mientras llega la confirmación
   serie.n++; serie.cod = null; $('serieForm').style.display = 'none';
-  $('serieMsg').innerHTML = `✓ <b>${esc(nombre)}</b> registrado. Escanea la siguiente.`; $('serieCuenta').textContent = serie.n + ' registrada(s) en esta tanda';
+  $('serieMsg').innerHTML = `✓ <b>#${numero} ${esc(nombre)}</b> registrado. Escanea la siguiente.`; $('serieCuenta').textContent = serie.n + ' registrada(s) en esta tanda';
 }
 function serieSaltar() { serie.cod = null; $('serieForm').style.display = 'none'; $('serieMsg').textContent = 'Apunta la cámara a una credencial.'; }
 function cerrarSerie() { cerrarCamara(camSerie); $('capa-serie').classList.remove('on'); }
+
+// ── Importar cosecheros desde Excel, CSV o PDF ──
+const RUT_RE = /\b\d{1,2}\.?\d{3}\.?\d{3}\s*-?\s*[\dkK]\b/;
+const ENCAB_RE = /^(n[°ºo.]*\s*)?(nombres?|apellidos?|rut|run|c[oó]digo|qr|credencial|tarjeta|trabajador(es)?|cosechero(s)?|nombre completo|nombre y apellidos?|cuadrilla|banco|cuenta|cta|n[°º]?\s*(de\s*)?cuenta)\b/i;
+const XLSX_URL = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+const PDFJS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+let imp = null;
+function elegirArchivoCos() { if (!esAdmin()) return; $('fileCos').value = ''; $('fileCos').click(); }
+async function leerArchivoCos(f) {
+  if (!f) return;
+  toast('Leyendo ' + f.name + '…');
+  try {
+    let filas = (/\.pdf$/i.test(f.name) || f.type === 'application/pdf') ? await filasDePdf(f) : await filasDeExcel(f);
+    filas = filas.map(r => (r || []).map(c => String(c == null ? '' : c).replace(/\s+/g, ' ').trim())).filter(r => r.some(Boolean));
+    if (!filas.length) { toast('No encontré datos en el archivo'); return; }
+    prepararImport(f.name, filas);
+  } catch (e) { toast('No se pudo leer el archivo: ' + e.message); }
+}
+async function filasDeExcel(f) {
+  if (!window.XLSX) await cargarScript(XLSX_URL);
+  const wb = XLSX.read(await f.arrayBuffer(), { type: 'array', raw: /\.csv$/i.test(f.name) });
+  let mejor = [];
+  wb.SheetNames.forEach(n => { const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' }); if (r.length > mejor.length) mejor = r; });
+  return mejor;
+}
+// PDF: arma filas y columnas con la posición del texto (sirve para listados con tabla)
+async function filasDePdf(f) {
+  if (!window.pdfjsLib) await cargarScript(PDFJS_URL);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise;
+  const lineas = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const tc = await (await pdf.getPage(i)).getTextContent();
+    const items = tc.items.filter(t => t.str && t.str.trim()).map(t => ({ s: t.str.trim(), x: t.transform[4], y: t.transform[5], w: t.width || 0, h: Math.abs(t.transform[3]) || 10 }));
+    const ls = [];
+    items.forEach(t => { const l = ls.find(l => Math.abs(l.y - t.y) <= t.h * 0.45); if (l) l.items.push(t); else ls.push({ y: t.y, items: [t] }); });
+    ls.sort((a, b) => b.y - a.y).forEach(l => {
+      l.items.sort((a, b) => a.x - b.x);
+      const celdas = []; let prev = null;
+      l.items.forEach(t => {
+        const hueco = prev ? t.x - (prev.x + prev.w) : 99;
+        if (prev && hueco < t.h * 0.9) { const c = celdas[celdas.length - 1]; c.s += (hueco > t.h * 0.12 ? ' ' : '') + t.s; c.fin = t.x + t.w; }
+        else celdas.push({ s: t.s, x: t.x, fin: t.x + t.w });
+        prev = t;
+      });
+      lineas.push(celdas);
+    });
+  }
+  // Columnas: las del encabezado si lo hay; si no, las posiciones donde más se repite el comienzo de texto
+  const enc = lineas.find(l => l.length >= 2 && l.some(c => ENCAB_RE.test(c.s)));
+  let anclas;
+  if (enc) anclas = enc.map(c => (c.x + c.fin) / 2);
+  else {
+    const cnt = {}; lineas.forEach(l => l.forEach(c => { const k = Math.round(c.x / 10); cnt[k] = (cnt[k] || 0) + 1; }));
+    anclas = Object.entries(cnt).filter(([, n]) => n >= Math.max(2, lineas.length * 0.3)).map(([k]) => k * 10).sort((a, b) => a - b).filter((a, i, arr) => !i || a - arr[i - 1] > 15);
+    if (!anclas.length) return lineas.map(l => l.map(c => c.s));
+  }
+  return lineas.map(l => {
+    const r = anclas.map(() => '');
+    l.forEach(c => { const centro = enc ? (c.x + c.fin) / 2 : c.x; let mejor = 0, d = Infinity; anclas.forEach((a, i) => { const dd = Math.abs(centro - a); if (dd < d) { d = dd; mejor = i; } }); r[mejor] = r[mejor] ? r[mejor] + ' ' + c.s : c.s; });
+    return r;
+  });
+}
+function prepararImport(archivo, filas) {
+  const ncol = Math.max(...filas.map(r => r.length));
+  let ie = filas.slice(0, 15).findIndex(r => r.filter(c => ENCAB_RE.test(c)).length >= 1 && r.filter(Boolean).length >= 2);
+  const cab = ie >= 0 ? filas[ie] : [];
+  const nombreCol = i => (cab[i] || '').trim() || 'Columna ' + String.fromCharCode(65 + i);
+  const datos = filas.slice(ie + 1);
+  const busca = re => { for (let i = 0; i < ncol; i++) if (re.test(cab[i] || '')) return i; return -1; };
+  const masRut = () => { let m = -1, n = 0; for (let i = 0; i < ncol; i++) { const k = datos.filter(r => RUT_RE.test(r[i] || '')).length; if (k > n) { n = k; m = i; } } return n >= datos.length * 0.3 ? m : -1; };
+  const map = { rut: busca(/^(rut|run)\b/i), ape: -1, nom: -1, cod: busca(/c[oó]digo|qr|credencial|tarjeta/i), cua: busca(/cuadrilla|grupo/i), ban: busca(/banco/i), cta: busca(/cuenta|\bcta\b/i) };
+  map.nom = (() => { for (let i = 0; i < ncol; i++) if (/nombre|trabajador|cosechero/i.test(cab[i] || '') && !/^apellido/i.test(cab[i] || '')) return i; return -1; })();
+  map.ape = (() => { for (let i = 0; i < ncol; i++) if (/^apellido/i.test(cab[i] || '') && i !== map.nom) return i; return -1; })();
+  if (map.rut < 0) map.rut = masRut();
+  if (map.nom < 0) { let m = -1, n = 0; for (let i = 0; i < ncol; i++) { if ([map.rut, map.ape, map.cod, map.cua, map.ban, map.cta].includes(i)) continue; const k = datos.filter(r => /^[\p{L}][\p{L} .'-]+ [\p{L}]/u.test(r[i] || '') && !RUT_RE.test(r[i] || '')).length; if (k > n) { n = k; m = i; } } map.nom = m; }
+  const nombres = datos.map(r => r[map.nom] || '').filter(Boolean);
+  imp = { archivo, cab: Array.from({ length: ncol }, (_, i) => nombreCol(i)), datos, map, titulo: nombres.filter(x => x === x.toUpperCase()).length > nombres.length * 0.6, actualizar: true };
+  pintarImport();
+}
+const PARTICULAS = ['de', 'del', 'la', 'las', 'los', 'y', 'da', 'van', 'von'];
+function tituloNombre(s) { return s.toLowerCase().split(' ').map((w, i) => i && PARTICULAS.includes(w) ? w : w.replace(/(^|[-'])(\p{L})/gu, (m, a, b) => a + b.toUpperCase())).join(' '); }
+function filasImport() {
+  const m = imp.map, vistos = new Set(), res = [];
+  imp.datos.forEach(r => {
+    let nombre = [m.nom >= 0 ? r[m.nom] : '', m.ape >= 0 ? r[m.ape] : ''].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    if (ENCAB_RE.test(nombre) && (!m.rut || m.rut < 0 || !RUT_RE.test(r[m.rut] || ''))) return; // encabezado repetido (PDF de varias páginas)
+    if (imp.titulo) nombre = tituloNombre(nombre);
+    const rutTxt = m.rut >= 0 ? ((r[m.rut] || '').match(RUT_RE) || [''])[0] : '', rut = rutTxt ? formatoRut(rutTxt) : '';
+    const codigo = m.cod >= 0 ? (r[m.cod] || '').trim() : '', cuadrilla = m.cua >= 0 ? (r[m.cua] || '').trim() : '', banco = m.ban >= 0 ? (r[m.ban] || '').trim() : '', cuenta = m.cta >= 0 ? (r[m.cta] || '').trim() : '';
+    const f = { nombre, rut, codigo, cuadrilla, banco, cuenta, rutMalo: !!rut && !rutValido(rut) };
+    if (!nombre) { f.estado = 'omitido'; f.motivo = 'sin nombre'; }
+    else {
+      const clave = limpiarRut(rut) || norm(nombre);
+      const ex = (codigo && porCodigo(codigo)) || (rut && cosecheros.find(c => limpiarRut(c.rut) === limpiarRut(rut))) || cosecheros.find(c => norm(c.nombre) === norm(nombre));
+      if (vistos.has(clave) || (codigo && vistos.has('c:' + codigo))) { f.estado = 'omitido'; f.motivo = 'repetido en el archivo'; }
+      else if (ex) {
+        f.estado = 'existe'; f.ex = ex; f.cambios = {};
+        if (rut && !ex.rut) f.cambios.rut = rut;
+        if (cuadrilla && !ex.cuadrilla) f.cambios.cuadrilla = cuadrilla;
+        const pe = pagoC[ex.id] || {}; f.pago = {}; if (banco && !pe.banco) f.pago.banco = banco; if (cuenta && !pe.cuenta) f.pago.cuenta = cuenta;
+        if (codigo && !ex.codigo) { const otro = porCodigo(codigo); if (otro && otro.id !== ex.id) { f.motivo = 'la credencial es de ' + otro.nombre; } else f.cambios.codigo = codigo; }
+      } else if (codigo && porCodigo(codigo)) { f.estado = 'omitido'; f.motivo = 'la credencial ya es de ' + porCodigo(codigo).nombre; }
+      else f.estado = 'nuevo';
+      vistos.add(clave); if (codigo) vistos.add('c:' + codigo);
+    }
+    res.push(f);
+  });
+  return res;
+}
+function pintarImport() {
+  const sel = (k, opc) => `<select data-k="${k}" onchange="cambiarImport(this)">${opc ? '<option value="-1">— no tiene —</option>' : ''}${imp.cab.map((c, i) => `<option value="${i}"${imp.map[k] === i ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  const fs = filasImport(), nuevos = fs.filter(f => f.estado === 'nuevo'), act = fs.filter(f => f.estado === 'existe' && (Object.keys(f.cambios).length || Object.keys(f.pago || {}).length)), ya = fs.filter(f => f.estado === 'existe'), om = fs.filter(f => f.estado === 'omitido'), malos = fs.filter(f => f.rutMalo && f.estado !== 'omitido');
+  const nAct = imp.actualizar ? act.length : 0;
+  abrirHoja(`<h3>📄 Importar cosecheros</h3>
+    <div class="nota">${esc(imp.archivo)} · ${imp.datos.length} filas. Revisa qué columna es cada dato.</div>
+    <div class="grid2"><div><label class="l">Nombre (y apellido)</label>${sel('nom', false)}</div><div><label class="l">Apellidos (si van aparte)</label>${sel('ape', true)}</div>
+      <div><label class="l">RUT</label>${sel('rut', true)}</div><div><label class="l">Cuadrilla</label>${sel('cua', true)}</div>
+      <div><label class="l">Banco</label>${sel('ban', true)}</div><div><label class="l">N° de cuenta</label>${sel('cta', true)}</div>
+      <div><label class="l">Credencial (código QR)</label>${sel('cod', true)}</div></div>
+    <div class="nota" style="margin-top:6px">Los nuevos reciben número correlativo desde el #${siguienteNumero()}, en el orden del archivo.</div>
+    <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" data-k="titulo" onchange="cambiarImport(this)"${imp.titulo ? ' checked' : ''}> Nombres con mayúscula inicial (JUAN PÉREZ → Juan Pérez)</label>
+    <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" data-k="actualizar" onchange="cambiarImport(this)"${imp.actualizar ? ' checked' : ''}> Completar lo que les falte a los que ya están: RUT, cuadrilla, banco, cuenta o credencial (no borra nada)</label>
+    <div class="aviso ${nuevos.length || nAct ? 'verde' : 'amarillo'}" style="margin:10px 0 8px"><b>${nuevos.length} nuevos</b> · ${ya.length} ya están${nAct ? ` (a ${nAct} se les completan datos)` : ''}${om.length ? ` · ${om.length} se omiten` : ''}${malos.length ? `<br><span style="color:var(--rojo)">${malos.length} con RUT que no cuadra (se importan igual)</span>` : ''}</div>
+    <div style="overflow-x:auto;max-height:38vh"><table><thead><tr><th>N°</th><th>Nombre</th><th>RUT</th><th>Cuadrilla</th><th>Banco · cuenta</th><th>Credencial</th><th></th></tr></thead><tbody>
+    ${(() => { let n = siguienteNumero(); fs.forEach(f => { f.num = f.estado === 'nuevo' ? n++ : (f.ex ? f.ex.numero : ''); }); return ''; })()}${fs.slice(0, 200).map(f => `<tr><td class="nota">${f.num ? '#' + f.num : ''}</td><td>${esc(f.nombre) || '—'}</td><td style="white-space:nowrap${f.rutMalo ? ';color:var(--rojo)' : ''}">${esc(f.rut)}</td><td>${esc(f.cuadrilla)}</td><td style="font-size:11.5px">${esc([f.banco, f.cuenta].filter(Boolean).join(' · '))}</td><td style="font-family:var(--mono);font-size:11px">${esc(f.codigo)}</td><td class="nota" style="white-space:nowrap">${f.estado === 'nuevo' ? '<b style="color:var(--verde)">nuevo</b>' : f.estado === 'existe' ? ((Object.keys(f.cambios).length || Object.keys(f.pago || {}).length) && imp.actualizar ? 'completa datos' : 'ya está') + (f.motivo ? ' · ' + esc(f.motivo) : '') : esc(f.motivo || 'se omite')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="confirmarImport()"${nuevos.length + nAct ? '' : ' disabled'}>Importar ${nuevos.length}${nAct ? ' y completar ' + nAct : ''}</button></div>`);
+}
+function cambiarImport(el) { const k = el.dataset.k; if (k === 'titulo' || k === 'actualizar') imp[k] = el.checked; else imp.map[k] = Number(el.value); pintarImport(); }
+async function confirmarImport() {
+  const fs = filasImport(), nuevos = fs.filter(f => f.estado === 'nuevo');
+  const act = imp.actualizar ? fs.filter(f => f.estado === 'existe' && (Object.keys(f.cambios).length || Object.keys(f.pago || {}).length) && !String(f.ex.id).startsWith('tmp-')) : [];
+  if (!nuevos.length && !act.length) return;
+  cerrarHoja(); toast('Importando…');
+  const ahora = Date.now(), base = { editado: ahora, por: sesion.nombre }; let n = siguienteNumero();
+  const ops = [];
+  nuevos.forEach(f => { const ref = doc(collection(db, 'cerezas_cosecheros')); ops.push(l => l.set(ref, Object.assign({ numero: n++, nombre: f.nombre, rut: f.rut, cuadrilla: f.cuadrilla, codigo: f.codigo, activo: true, creado: ahora, origen: 'planilla' }, base)));
+    if (f.banco || f.cuenta) ops.push(l => l.set(doc(db, 'cerezas_cosecheros_pago', ref.id), Object.assign({ banco: f.banco, cuenta: f.cuenta }, base))); });
+  act.forEach(f => { if (Object.keys(f.cambios).length) ops.push(l => l.update(doc(db, 'cerezas_cosecheros', f.ex.id), Object.assign({}, f.cambios, base)));
+    if (Object.keys(f.pago || {}).length) ops.push(l => l.set(doc(db, 'cerezas_cosecheros_pago', f.ex.id), Object.assign({}, f.pago, base), { merge: true })); });
+  try {
+    for (let i = 0; i < ops.length; i += 400) {
+      const lote = writeBatch(db); ops.slice(i, i + 400).forEach(o => o(lote));
+      if (navigator.onLine) await conTimeout(lote.commit(), 30000); else lote.commit().catch(e => toast('No se pudo importar: ' + e.message));
+    }
+    toast(`✓ ${nuevos.length} cosecheros agregados${nuevos.length ? ` (#${n - nuevos.length} al #${n - 1})` : ''}${act.length ? ` y ${act.length} completados` : ''}${navigator.onLine ? '' : ' · se suben al volver la señal'}`);
+  } catch (e) { toast('No se pudo importar: ' + e.message); }
+}
+async function planillaEjemplo() {
+  try {
+    if (!window.XLSX) await cargarScript(XLSX_URL);
+    const ws = XLSX.utils.aoa_to_sheet([['Nombre y apellido', 'RUT', 'Cuadrilla', 'Banco', 'N° de cuenta', 'Código QR'], ['Juan Pérez Soto', '12.345.678-5', '1', 'BancoEstado', '12345678', ''], ['María José González', '11.111.111-1', '2', 'Banco de Chile', '00-123-45678-90', '']]);
+    ws['!cols'] = [{ wch: 24 }, { wch: 14 }, { wch: 10 }, { wch: 16 }, { wch: 18 }, { wch: 22 }];
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Cosecheros'); XLSX.writeFile(wb, 'cosecheros.xlsx');
+  } catch (e) { toast('No se pudo crear la planilla: ' + e.message); }
+}
 
 // ═════════════════════════════ CONFIGURACIÓN ═════════════════════════════
 function pintarConfig() {
@@ -957,7 +1174,7 @@ function evaluar() {
 function registrar(n) {
   const e = envaseActual(), cod = est.cos, c = porCodigo(cod), cu = cuartelActual(), v = cu ? variedadDe(cu.variedad) : null, b = sesion ? balanzaDe(sesion.nombre) : null;
   const ahora = Date.now();
-  const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod,
+  const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', numero: c && c.numero ? c.numero : null, nombre: c ? c.nombre : cod, cuadrilla: c ? (c.cuadrilla || '') : '',
     cuartel: cu ? cu.nombre : '', variedad: v ? v.nombre : '', especie: v ? (v.especie || '') : '', envase: e.nombre, tara: e.tara,
     bruto: ult.kg, neto: Math.round(n * 100) / 100, netoBalanza: !!ult.neto, pesador: sesion ? sesion.nombre : '', balanza: b ? b.nombre : (con.nombre || '') };
   pesadas.push(p); LS.set('pesadas', pesadas); ultimoRegistrado = { cod, ts: ahora }; programarSubida();
@@ -991,8 +1208,8 @@ function usarCodigo(cod, origen) {
   if (c.activo === false) { est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([60, 60, 60]); decir(c.nombre + ', inactivo'); flujoFijo('mal', `${c.nombre} está inactivo`, 'No puede entregar. Habla con el administrador.'); $('qrInfo').textContent = ''; return; }
   est.cos = cod; est.desde = ahora; est.avisado = null; est.avisoKg = null; est.spContado = false; est.fijoHasta = 0; if (est.fase !== 'retirar') est.fase = 'qr';
   vibrar(80); beep();
-  $('cosActivo').textContent = '👤 ' + c.nombre;
-  $('qrInfo').innerHTML = `${esc(c.nombre)}${c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${sobrepesos[cod] ? ` · <span style="color:var(--rojo)">${sobrepesos[cod]} sobrepeso(s)</span>` : ''}`;
+  $('cosActivo').textContent = '👤 ' + etiquetaCos(c);
+  $('qrInfo').innerHTML = `${esc(etiquetaCos(c))}${c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${c.cuadrilla ? ' · Cuadrilla ' + esc(c.cuadrilla) : ''}${sobrepesos[cod] ? ` · <span style="color:var(--rojo)">${sobrepesos[cod]} sobrepeso(s)</span>` : ''}`;
   if (est.fase === 'retirar') flujo('ok', 'Retira la bandeja anterior', c.nombre + ' queda listo para pesar');
   else pintarFlujo();
   if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
@@ -1175,6 +1392,7 @@ window.addEventListener('offline', estadoRed);
 Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
+  elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
   cerrarCamara, camForm });
