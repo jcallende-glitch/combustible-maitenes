@@ -121,6 +121,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     <div class="card" id="cardCel" style="display:none">
       <h2><span>📱 Celulares en terreno</span><span id="celResumen" class="nota" style="text-transform:none;letter-spacing:0;font-family:var(--sans)"></span></h2>
       <div id="listaCel"></div>
+      <div id="envioTop" class="nota" style="margin-top:8px"></div>
       <div class="nota" style="margin-top:6px">Quién está con cada celular, su última subida y lo que le falta subir. Toca uno para ponerle nombre (ej. Celular 1).</div>
     </div>
     <div class="card">
@@ -259,6 +260,21 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div class="nota" style="margin-top:6px" id="notaAjustes">Registra cuando el peso queda quieto ese tiempo y la balanza marca ESTABLE. Para la siguiente pesada, la balanza debe volver bajo el peso de detección. Con señal (datos o WiFi), cada celular sube sus registros al entrar, al recuperar la señal y cada tantos minutos. Rige para todos los celulares.</div>
     </div>
     <div class="card">
+      <h2><span>📤 Envío automático del registro</span></h2>
+      <label class="l" style="margin-top:0">Correos que reciben el PDF y el respaldo</label>
+      <textarea id="iCorreos" rows="2" placeholder="nombre@correo.cl, otro@correo.cl" style="width:100%;font-family:var(--sans);font-size:15px;padding:9px 10px;border:1px solid var(--borde);border-radius:8px"></textarea>
+      <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="iWsp"> resumen por WhatsApp (al mismo número de los avisos del combustible)</label>
+      <div class="grid2">
+        <div><label class="l">Enviar como máximo cada</label><select id="iCada"><option value="15">15 min</option><option value="30">30 min</option><option value="60">1 hora</option><option value="120">2 horas</option><option value="240">4 horas</option></select></div>
+        <div><label class="l">Cierre del día</label><select id="iCierre"><option value="1">A las 21:30</option><option value="0">No enviar</option></select></div>
+      </div>
+      <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="guardarInforme()">Guardar</button><button class="btn" id="bEnviarAhora" onclick="revisarEnvio('manual')">📤 Enviar ahora</button></div>
+      <div class="fila" style="margin-top:8px"><button class="btn" id="bPdfDia" onclick="prepararPdfDia()">📄 PDF del día para compartir</button></div>
+      <div id="envioAviso"></div>
+      <div id="envioEstado" class="aviso" style="margin:10px 0 0"></div>
+      <div class="nota" style="margin-top:6px">Cada vez que un celular sube registros, si ya pasó ese tiempo desde el último envío, se manda el registro acumulado del día: un PDF con los kilos por cosechero y el detalle de cada entrega, y un CSV de respaldo que se puede volver a subir a la app (Respaldos, abajo). El último envío del día es el completo. No lleva RUT, banco ni cuenta. "PDF del día" lo arma ahora para mandarlo por WhatsApp o donde quieras.</div>
+    </div>
+    <div class="card">
       <h2><span>💾 Respaldos</span></h2>
       <div class="grid2">
         <div><label class="l">Pesadas desde</label><input type="date" id="rDesde"></div>
@@ -317,9 +333,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 // Comandos: R = pedir peso · T = tara · Z = cero
 // ─────────────────────────────────────────────────────────────────────────────
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '2.8';
+const VERSION = '2.9';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -358,7 +374,10 @@ if (!dispositivo) { dispositivo = 'c' + Math.random().toString(36).slice(2, 10);
 let ultimaSubida = LS.get('ultimaSubida', 0), subiendo = false, tAutoSubida = 0;
 let sobrepesos = LS.get('sobrepesos', {});
 
-const CFG_VACIA = { especies: ['Cereza'], variedades: [], cuarteles: [], envases: [], balanzas: [], pesadores: [], ajustes: { estabS: 1, umbral: 0.5, esperaQr: 90, avisoMin: false, subirMin: 5 } };
+const CFG_VACIA = { especies: ['Cereza'], variedades: [], cuarteles: [], envases: [], balanzas: [], pesadores: [], ajustes: { estabS: 1, umbral: 0.5, esperaQr: 90, avisoMin: false, subirMin: 5 },
+  informe: { correos: [], wsp: false, cadaMin: 60, cierre: true } };
+// WhatsApp de los avisos del combustible (CallMeBot): mismo número y clave que usa la app principal
+const WA_PHONE = '56983419231', WA_KEY = '8974364';
 let cfgC = normalizarCfg(LS.get('cfg', null));
 let cosecheros = LS.get('cosecheros', []);       // copia para mostrar al tiro; Firestore la reemplaza
 let pagoC = {};                                    // banco y cuenta por cosechero (solo admin)
@@ -368,6 +387,7 @@ function normalizarCfg(d) {
   if (!d) return c;
   ['especies', 'variedades', 'cuarteles', 'envases', 'balanzas', 'pesadores'].forEach(k => { if (Array.isArray(d[k])) c[k] = d[k]; });
   c.ajustes = Object.assign({}, CFG_VACIA.ajustes, d.ajustes || {});
+  c.informe = Object.assign({}, CFG_VACIA.informe, d.informe || {}); if (!Array.isArray(c.informe.correos)) c.informe.correos = [];
   if (!c.especies.length) c.especies = ['Cereza'];
   return c;
 }
@@ -491,19 +511,22 @@ function suscribir() {
     if (esAdmin() && !s.metadata?.fromCache) numerarFaltantes();
   }, e => { console.warn('cerezas_cosecheros', e); if (esAdmin()) toast('No se pudo leer cosecheros: ' + e.message); }));
   suscribirPesadasHoy();
+  subs.push(onSnapshot(doc(db, 'config', 'cerezas_envio'), s => { envio = s.exists() ? s.data() : {}; pintarEnvio(); }, e => console.warn('cerezas_envio', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_cosecheros_pago'), s => { pagoC = {}; s.docs.forEach(d => { pagoC[d.id] = d.data(); }); }, e => console.warn('pago', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_celulares'), s => { celulares = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarCelulares(); }, e => console.warn('cerezas_celulares', e)));
   if (esAdmin()) subs.push(onSnapshot(doc(db, 'config', 'pines_cerezas'), s => { pinesC = s.exists() ? s.data() : {}; pintarPesadores(); }, e => console.warn('pines_cerezas', e)));
-  revisarAcceso();
+  revisarAcceso(); revisarCorreoListo();
 }
 function desuscribir() { subs.forEach(u => { try { u(); } catch (e) {} }); subs = []; if (subHoy) { try { subHoy(); } catch (e) {} subHoy = null; } }
 // Pesadas de hoy ya subidas por todos los celulares (para el total del día; se actualiza con señal)
-let subHoy = null, diaSub = '', remotas = new Map();
+// (se guardan completas: con ellas se arma el informe del día que se envía por correo, sin leer nada extra)
+let subHoy = null, diaSub = '', remotas = new Map(), remotasServidor = false;
 function suscribirPesadasHoy() {
   if (subHoy) { try { subHoy(); } catch (e) {} }
-  diaSub = hoyIso(); remotas = new Map();
-  subHoy = onSnapshot(query(collection(db, 'cerezas_pesadas'), where('dia', '==', diaSub)), s => {
-    remotas = new Map(s.docs.map(d => { const x = d.data(); return [d.id, { cod: x.cod, neto: Number(x.neto) || 0, ts: x.ts, dispositivo: x.dispositivo || '' }]; }));
+  diaSub = hoyIso(); remotas = new Map(); remotasServidor = false;
+  subHoy = onSnapshot(query(collection(db, 'cerezas_pesadas'), where('dia', '==', diaSub)), { includeMetadataChanges: true }, s => {
+    remotasServidor = !(s.metadata && s.metadata.fromCache);
+    remotas = new Map(s.docs.map(d => { const x = d.data(); return [d.id, Object.assign({}, x, { id: d.id, neto: Number(x.neto) || 0, dispositivo: x.dispositivo || '' })]; }));
     pintarPesadas(); pintarFlujo();
   }, e => console.warn('cerezas_pesadas', e));
 }
@@ -847,6 +870,11 @@ function pintarConfig() {
   $('txtEspecies').textContent = 'Especies: ' + cfgC.especies.join(', ');
   pintarPesadores();
   $('listaBal').innerHTML = cfgC.balanzas.map(b => it('editarBalanza', b.id, esc(b.nombre), cfgC.pesadores.filter(p => p.balanza === b.id).map(p => esc(p.nombre)).join(', ') || 'sin pesador asignado', false)).join('') || '<div class="vacio">Sin balanzas (ej. HUB03124).</div>';
+  const inf = cfgC.informe, foco = document.activeElement;
+  if (foco !== $('iCorreos')) $('iCorreos').value = (inf.correos || []).join(', ');
+  if (foco !== $('iCada')) $('iCada').value = String([15, 30, 60, 120, 240].includes(Number(inf.cadaMin)) ? Number(inf.cadaMin) : 60);
+  if (foco !== $('iCierre')) $('iCierre').value = inf.cierre === false ? '0' : '1';
+  $('iWsp').checked = !!inf.wsp; pintarEnvio();
   const a = cfgC.ajustes; $('aEst').value = a.estabS; $('aUmb').value = a.umbral; $('aQr').value = a.esperaQr; $('aSub').value = a.subirMin; $('aMin').checked = !!a.avisoMin;
 }
 function pintarPesadores() {
@@ -1343,7 +1371,7 @@ async function subirRegistros(manual) {
     }
     ultimaSubida = Date.now(); LS.set('ultimaSubida', ultimaSubida); setTimeout(() => latido(), 0);
     if (manual || ok > 0) toast(`✓ ${ok} ${ok === 1 ? 'registro subido' : 'registros subidos'} a la app`);
-    limpiarAntiguas();
+    limpiarAntiguas(); programarEnvio();
   } catch (e) { if (manual) toast(`No se pudo subir${ok ? ' todo (' + ok + ' subidos)' : ''}: ${e.message}`); }
   finally { subiendo = false; pintarPesadas(); }
 }
@@ -1353,7 +1381,7 @@ async function subirRegistros(manual) {
 // en el celular, suena una alarma y se avisa en rojo.
 function datosPesada(p, ahora) { const d = Object.assign({}, p); delete d.subida; return Object.assign(d, { dispositivo, subidaTs: ahora || Date.now(), subidaPor: sesion ? sesion.nombre : '', version: VERSION }); }
 function enviarPesada(p) {
-  try { setDoc(doc(db, 'cerezas_pesadas', p.id), datosPesada(p)).then(() => { p.subida = Date.now(); ultimaSubida = p.subida; LS.set('ultimaSubida', ultimaSubida); guardarLocal(); pintarPesadas(); }).catch(e => console.warn('enviarPesada', e)); }
+  try { setDoc(doc(db, 'cerezas_pesadas', p.id), datosPesada(p)).then(() => { p.subida = Date.now(); ultimaSubida = p.subida; LS.set('ultimaSubida', ultimaSubida); guardarLocal(); pintarPesadas(); programarEnvio(); }).catch(e => console.warn('enviarPesada', e)); }
   catch (e) { console.warn('enviarPesada', e); }
 }
 function guardarLocal() {
@@ -1442,6 +1470,102 @@ async function respaldoCompleto() {
   } catch (e) { toast('No se pudo preparar el respaldo: ' + e.message); }
 }
 
+// ── Envío automático del registro del día (correo con PDF + CSV, y resumen por WhatsApp) ──
+// Cuando un celular sube registros, si pasaron al menos "cada" minutos desde el último envío, ese celular (o un
+// administrador con la app abierta) manda a /api/cerezas-informe las pesadas del día que ya tiene en memoria (las de
+// todos los celulares, que llegan por la suscripción): así no se gastan lecturas extra. Un solo celular envía cada vez
+// (reserva en config/cerezas_envio). A las 21:30 Netlify hace solo el envío de cierre si quedó algo sin enviar.
+const COLS_INF = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo'];
+let envio = {}, enviandoInf = false, ultimoIntentoEnvio = 0, tEnvio = 0, correoListo = null, pdfDia = null;
+function pesadasDelDia(dia) {
+  const m = new Map();
+  remotas.forEach((r, id) => { if (r.dia === dia) m.set(id, r); });
+  pesadas.forEach(p => { if (p.dia === dia) { const r = m.get(p.id) || {}; m.set(p.id, Object.assign({}, r, p, { dispositivo: r.dispositivo || dispositivo })); } });
+  return [...m.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+}
+const envioActivo = () => { const i = cfgC.informe; return !!(i && ((i.correos || []).length || i.wsp)); };
+const miAlias = () => { const c = celulares.find(x => x.id === dispositivo); return (c && c.alias) || modeloCel; };
+const cuerpoInf = (dia, ps, extra) => JSON.stringify(Object.assign({ dia, por: sesion ? sesion.nombre : '', alias: miAlias(), dispositivo, cols: COLS_INF, filas: ps.map(p => COLS_INF.map(k => p[k] == null ? null : p[k])) }, extra));
+function programarEnvio() { clearTimeout(tEnvio); tEnvio = setTimeout(() => revisarEnvio('auto'), 20000); }
+setInterval(() => revisarEnvio('auto'), 180000);
+async function revisarEnvio(motivo) {
+  const manual = motivo === 'manual';
+  if (!sesion || enviandoInf) return;
+  if (!envioActivo()) { if (manual) toast('Primero agrega un correo o activa WhatsApp, y guarda'); return; }
+  if (!navigator.onLine) { if (manual) toast('Sin señal: inténtalo cuando haya internet'); return; }
+  const dia = hoyIso(), ahora = Date.now(), e = envio || {}, cada = (Number(cfgC.informe.cadaMin) || 60) * 60000;
+  if (!manual) {
+    if (!remotasServidor || ahora - (e.ultimo || 0) < cada || ahora - (e.reservado || 0) < 180000 || ahora - ultimoIntentoEnvio < 300000) return;
+    if (e.error && ahora - (e.intento || 0) < 900000) return;   // si falló (ej. falta la clave del correo), espera 15 min
+  }
+  const ps = pesadasDelDia(dia);
+  if (!manual && (!ps.length || (e.dia === dia && (e.n || 0) >= ps.length))) return;
+  ultimoIntentoEnvio = ahora; enviandoInf = true; pintarEnvio();
+  const ref = doc(db, 'config', 'cerezas_envio');
+  try {
+    if (!manual) {
+      const mio = await conTimeout(runTransaction(db, async tx => {
+        const s = await tx.get(ref), x = s.exists() ? s.data() : {}, t = Date.now();
+        if (t - (x.reservado || 0) < 180000 || t - (x.ultimo || 0) < cada || (x.dia === dia && (x.n || 0) >= ps.length)) return false;
+        tx.set(ref, { reservado: t, reservadoPor: dispositivo }, { merge: true }); return true;
+      }), 15000);
+      if (!mio) return;
+    }
+    const r = await conTimeout(fetch('/api/cerezas-informe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: cuerpoInf(dia, ps, { motivo }) }), 45000);
+    const j = await r.json().catch(() => ({ ok: false, error: 'el servidor respondió ' + r.status }));
+    if (manual) toast(j.ok ? `✓ Enviado: ${j.n} pesadas${j.correo && j.correo.ok ? ` a ${j.correos} ${j.correos === 1 ? 'correo' : 'correos'}` : ''}${j.wsp && j.wsp.ok ? (j.correo && j.correo.ok ? ' y' : ' por') + ' WhatsApp' : ''}${j.error ? ' · ' + j.error : ''}` : 'No se pudo enviar: ' + (j.error || 'error'));
+  } catch (err) {
+    if (manual) toast('No se pudo enviar: ' + err.message);
+    if (!manual) setDoc(ref, { reservado: 0, reservadoPor: '' }, { merge: true }).catch(() => {});
+  } finally { enviandoInf = false; pintarEnvio(); }
+}
+function pintarEnvio() {
+  const e = envio || {}, act = envioActivo();
+  const f = t => new Date(t).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const canales = [e.correoOk ? `${e.correos || ''} ${e.correos === 1 ? 'correo' : 'correos'}` : '', e.wspOk ? 'WhatsApp' : ''].filter(Boolean).join(' y ');
+  const ult = e.ultimo ? `Último envío <b>${f(e.ultimo)}</b>: ${e.n || 0} pesadas, ${fmtKg(e.kg || 0, 1)} kg${canales ? ' por ' + canales : ''}${e.motivo === 'cierre' ? ' (cierre del día)' : e.por ? ' · desde ' + esc(e.por) + (e.alias ? ' (' + esc(e.alias) + ')' : '') : ''}` : 'Todavía no se ha enviado el registro.';
+  const err = e.error ? `<br><b>⚠️ ${e.intento ? f(e.intento) + ': ' : ''}${esc(e.error)}</b>` : '';
+  const el = $('envioEstado');
+  if (el) { el.className = 'aviso ' + (!act ? 'amarillo' : e.error ? 'rojo' : e.ultimo ? 'verde' : 'amarillo'); el.innerHTML = act ? ult + err + (enviandoInf ? '<br>Enviando…' : '') : 'Desactivado: agrega un correo o activa WhatsApp, y guarda.'; }
+  if ($('bEnviarAhora')) { $('bEnviarAhora').disabled = enviandoInf; $('bEnviarAhora').textContent = enviandoInf ? 'Enviando…' : '📤 Enviar ahora'; }
+  if ($('envioAviso')) $('envioAviso').innerHTML = act && (cfgC.informe.correos || []).length && correoListo === false ? '<div class="aviso amarillo" style="margin:10px 0 0">Falta poner en Netlify la clave del servicio de correo (BREVO_API_KEY y CEREZAS_REMITENTE). Mientras tanto solo sale el WhatsApp.</div>' : '';
+  if ($('envioTop')) $('envioTop').innerHTML = act ? '📤 ' + ult + (e.error ? ` <b style="color:var(--rojo)">· ⚠️ ${esc(e.error)}</b>` : '') : '📤 Envío automático del registro desactivado (⚙️ Configuración).';
+}
+async function revisarCorreoListo() {
+  if (!esAdmin() || correoListo != null || !navigator.onLine) return;
+  try { const r = await conTimeout(fetch('/api/cerezas-informe'), 15000); const j = await r.json(); correoListo = !!j.correoListo; pintarEnvio(); } catch (e) {}
+}
+function guardarInforme() {
+  if (!esAdmin()) return;
+  const partes = $('iCorreos').value.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+  const malos = partes.filter(x => !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(x));
+  if (malos.length) { toast('Revisa estos correos: ' + malos.join(', ')); return; }
+  if (partes.length > 20) { toast('Máximo 20 correos'); return; }
+  const inf = { correos: [...new Set(partes.map(x => x.toLowerCase()))], wsp: $('iWsp').checked, cadaMin: Number($('iCada').value) || 60, cierre: $('iCierre').value === '1', wspTel: WA_PHONE, wspKey: WA_KEY };
+  $('iCorreos').blur(); guardarCfg({ informe: inf }, inf.correos.length || inf.wsp ? 'Envío automático guardado' : 'Envío automático desactivado');
+}
+// PDF del día armado en el servidor, para compartir con el botón del celular (WhatsApp, correo, etc.)
+// Dos toques: el primero lo prepara y el segundo comparte (el celular exige un toque reciente para compartir)
+async function prepararPdfDia() {
+  const b = $('bPdfDia');
+  if (pdfDia) { const f = pdfDia; pdfDia = null; b.textContent = '📄 PDF del día para compartir'; return compartirArchivo(f); }
+  if (!navigator.onLine) { toast('Se necesita internet para armar el PDF'); return; }
+  const dia = hoyIso(); b.disabled = true; b.textContent = 'Preparando PDF…';
+  try {
+    const r = await conTimeout(fetch('/api/cerezas-informe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: cuerpoInf(dia, pesadasDelDia(dia), { soloPdf: true }) }), 45000);
+    if (!r.ok) throw new Error('el servidor respondió ' + r.status);
+    const m = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '');
+    pdfDia = new File([await r.blob()], m ? m[1] : `cerezas_${dia}.pdf`, { type: 'application/pdf' });
+    b.textContent = '📲 Compartir PDF (listo)'; toast('PDF listo: toca "Compartir PDF"');
+  } catch (e) { b.textContent = '📄 PDF del día para compartir'; toast('No se pudo preparar el PDF: ' + e.message); }
+  finally { b.disabled = false; }
+}
+async function compartirArchivo(f) {
+  try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f], title: f.name }); return; } }
+  catch (e) { if (e.name === 'AbortError') return; }
+  descargar(f.name, f, f.type); toast('Guardado en Descargas: ' + f.name);
+}
+
 // ── Estado de cada celular (lo ven los administradores arriba en Pesar) ──
 const modeloCel = (() => { const m = /Android [\d.]+; ([^;)]+)/.exec(navigator.userAgent); return m ? m[1].trim() : /iPhone/.test(navigator.userAgent) ? 'iPhone' : 'navegador'; })();
 function latido(extra) {
@@ -1508,7 +1632,7 @@ window.addEventListener('offline', estadoRed);
 Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
-  respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel,
+  respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
