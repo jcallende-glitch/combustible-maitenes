@@ -173,7 +173,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div id="estSubida" class="aviso amarillo" style="margin-bottom:8px"></div>
       <button class="btn verde" id="bSubir" style="width:100%;margin-bottom:10px" onclick="subirYActualizar()">⬆️ Subir registros y actualizar</button>
       <div id="resumen" class="nota" style="margin-bottom:8px"></div>
-      <div style="overflow-x:auto"><table><thead><tr><th>Hora</th><th></th><th>Cosechero</th><th class="n">Carga</th><th class="n">Neto</th><th>Cuartel</th></tr></thead><tbody id="tPes"></tbody></table></div>
+      <div style="overflow-x:auto"><table><thead><tr><th>Hora</th><th></th><th>Cosechero</th><th class="n">Neto</th><th>Cuartel</th></tr></thead><tbody id="tPes"></tbody></table></div>
     </div>
 
     <div class="card">
@@ -288,7 +288,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 //   cerezas_cosecheros    { nombre, rut, codigo (texto del QR), activo, creado, por, editado }
 //   cerezas_celulares/{dispositivo}  estado de cada celular: pesador, balanza, pendientes, última subida, visto, alias
 //   cerezas_pesadas/{id}  una por bandeja (id único creado en el celular): cosechero, cuartel, variedad, envase,
-//                         tara, bruto, neto, carga, pesador, balanza, dispositivo, ts, dia. Se suben con "Subir registros"
+//                         tara, bruto, neto, pesador, balanza, dispositivo, ts, dia (sin número de carga: puede confundir
+//                         si los celulares no están sincronizados; los reportes ordenan por hora). Se suben con "Subir registros"
 //                         (y solas cuando hay señal); en el celular quedan marcadas con subida = fecha.
 // Balanza LP7516: trama "ST,GS,+0012.5kg\r\n" (ST estable / US moviendo · GS bruto / NT neto)
 // Comandos: R = pedir peso · T = tara · Z = cero
@@ -296,7 +297,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '2.3';
+const VERSION = '2.4';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -469,8 +470,7 @@ function suscribir() {
   revisarAcceso();
 }
 function desuscribir() { subs.forEach(u => { try { u(); } catch (e) {} }); subs = []; if (subHoy) { try { subHoy(); } catch (e) {} subHoy = null; } }
-// Pesadas de hoy ya subidas por todos los celulares: así el número de carga del día cuenta también
-// lo que pesaron los otros celulares (se actualiza cada vez que el celular tiene señal)
+// Pesadas de hoy ya subidas por todos los celulares (para el total del día; se actualiza con señal)
 let subHoy = null, diaSub = '', remotas = new Map();
 function suscribirPesadasHoy() {
   if (subHoy) { try { subHoy(); } catch (e) {} }
@@ -924,7 +924,6 @@ setInterval(() => { if (!sesion) return; refrescarPeso(); evaluar(); if (con.mod
 // Mensaje que queda unos segundos en pantalla (credencial no registrada, inactivo)
 function flujoFijo(cls, txt, sub, ms) { est.fijoHasta = Date.now() + (ms || 6000); flujo(cls, txt, sub); }
 function flujo(cls, txt, sub) { $('flujo').className = 'flujo ' + cls; $('flujo').innerHTML = esc(txt) + (sub ? `<div class="sub">${esc(sub)}</div>` : ''); }
-function cargasHoy(cod) { const h = hoyIso(), ids = new Set(pesadas.filter(p => p.cod === cod && p.dia === h).map(p => p.id)); remotas.forEach((r, id) => { if (r.cod === cod) ids.add(id); }); return ids.size; }
 function evaluar() {
   const umbral = Number(aj().umbral) || 0.5, n = ult ? netoDe(ult) : null, hay = n != null && n >= umbral, e = envaseActual();
   if (est.fase === 'retirar') {
@@ -953,19 +952,19 @@ function evaluar() {
 }
 function registrar(n) {
   const e = envaseActual(), cod = est.cos, c = porCodigo(cod), cu = cuartelActual(), v = cu ? variedadDe(cu.variedad) : null, b = sesion ? balanzaDe(sesion.nombre) : null;
-  const carga = cargasHoy(cod) + 1, ahora = Date.now();
-  const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod, carga,
+  const ahora = Date.now();
+  const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod,
     cuartel: cu ? cu.nombre : '', variedad: v ? v.nombre : '', especie: v ? (v.especie || '') : '', envase: e.nombre, tara: e.tara,
     bruto: ult.kg, neto: Math.round(n * 100) / 100, netoBalanza: !!ult.neto, pesador: sesion ? sesion.nombre : '', balanza: b ? b.nombre : (con.nombre || '') };
   pesadas.push(p); LS.set('pesadas', pesadas); ultimoRegistrado = { cod, ts: ahora }; programarSubida();
   est.fase = 'retirar'; est.cos = null; est.avisado = null; est.avisoKg = null;
-  flujo('ok', `✓ ${p.nombre} · carga ${carga} · ${fmtKg(p.neto)} kg`, 'Retira la bandeja para la siguiente pesada');
-  decir(`${p.nombre}, carga ${carga} de hoy, ${fmtVoz(p.neto)} kilos`); vibrar(150);
+  flujo('ok', `✓ ${p.nombre} · ${fmtKg(p.neto)} kg`, 'Retira la bandeja para la siguiente pesada');
+  decir(`${p.nombre}, ${fmtVoz(p.neto)} kilos`); vibrar(150);
   pintarPesadas(); $('cosActivo').textContent = '';
 }
 function pintarFlujo() {
   if (est.fase === 'retirar' || (est.fase === 'libre' && Date.now() < est.fijoHasta)) return;
-  if (est.fase === 'qr') { const c = porCodigo(est.cos), ultP = pesadas.filter(p => p.cod === est.cos).slice(-1)[0]; flujo('qr', `${c ? c.nombre : est.cos} · pon la bandeja en la balanza`, `carga ${cargasHoy(est.cos) + 1} de hoy${ultP ? ' · anterior hace ' + Math.round((Date.now() - ultP.ts) / 60000) + ' min' : ''}`); return; }
+  if (est.fase === 'qr') { const c = porCodigo(est.cos), ultP = pesadas.filter(p => p.cod === est.cos).slice(-1)[0]; flujo('qr', `${c ? c.nombre : est.cos} · pon la bandeja en la balanza`, ultP ? 'anterior en esta balanza hace ' + Math.round((Date.now() - ultP.ts) / 60000) + ' min' : ''); return; }
   flujo('libre', 'Escanea el QR del cosechero', con.modo ? '' : 'Primero conecta la balanza');
 }
 
@@ -1059,12 +1058,12 @@ function decir(txt) {
     speechSynthesis.speak(u);
   } catch (e) {}
 }
-function probarVoz() { decir('Juan Pérez, carga 7 de hoy, 6,2 kilos'); }
+function probarVoz() { decir('Juan Pérez, 6,2 kilos'); }
 
 // ── Pesadas (en este celular) ──
 function pintarPesadas() {
   const h = hoyIso(), ps = pesadas.filter(p => p.dia === h);
-  $('tPes').innerHTML = ps.slice().reverse().map(p => `<tr><td>${hora(p.ts).slice(0, 5)}</td><td title="${p.subida ? 'subida' : 'falta subir'}">${p.subida ? '✓' : '⏳'}</td><td>${esc(p.nombre)}</td><td class="n">${p.carga}</td><td class="n"><b>${fmtKg(p.neto)}</b></td><td>${esc(p.cuartel || '—')}</td></tr>`).join('') || '<tr><td colspan="6" class="nota">Todavía no hay pesadas hoy.</td></tr>';
+  $('tPes').innerHTML = ps.slice().reverse().map(p => `<tr><td>${hora(p.ts).slice(0, 5)}</td><td title="${p.subida ? 'subida' : 'falta subir'}">${p.subida ? '✓' : '⏳'}</td><td>${esc(p.nombre)}</td><td class="n"><b>${fmtKg(p.neto)}</b></td><td>${esc(p.cuartel || '—')}</td></tr>`).join('') || '<tr><td colspan="5" class="nota">Todavía no hay pesadas hoy.</td></tr>';
   const porCos = {}; ps.forEach(p => { porCos[p.cod] = porCos[p.cod] || { n: 0, kg: 0, nombre: p.nombre }; porCos[p.cod].n++; porCos[p.cod].kg += p.neto; });
   const tot = ps.reduce((a, p) => a + p.neto, 0);
   const otras = [...remotas.entries()].filter(([id]) => !ps.some(p => p.id === id));
