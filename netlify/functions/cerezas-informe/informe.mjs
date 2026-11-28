@@ -13,6 +13,7 @@ export const json = (obj, status = 200) => new Response(JSON.stringify(obj), { s
 const conTiempo = ms => (typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
 
 // ─────────────── Fechas y números (hora de Chile) ───────────────
+export const horaLocalChile = (t = Date.now()) => Number(new Intl.DateTimeFormat('en-GB', { timeZone: ZONA, hour: '2-digit', hourCycle: 'h23' }).format(new Date(t)));
 export const diaChile = (t = Date.now()) => new Intl.DateTimeFormat('en-CA', { timeZone: ZONA, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(t));
 const horaChile = (t, seg) => new Date(t).toLocaleTimeString('es-CL', { timeZone: ZONA, hour: '2-digit', minute: '2-digit', second: seg ? '2-digit' : undefined, hourCycle: 'h23' });
 const diaLargo = dia => { const [a, m, d] = dia.split('-'); return `${d}-${m}-${a}`; };
@@ -211,7 +212,7 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const pes = [...porPes.values()].sort((a, b) => cmpEs(a.pesador, b.pesador));
   const celulares = new Set(ps.map(p => p.dispositivo).filter(Boolean)).size;
   const hhmm = horaChile(ahora), fecha = diaLargo(dia), cierre = motivo === 'cierre';
-  const envia = cierre ? 'el cierre automático de las 21:30' : [por, alias].filter(Boolean).join(' · ') || 'la app';
+  const envia = cierre ? 'el cierre automático del día' : [por, alias].filter(Boolean).join(' · ') || 'la app';
   const etiqueta = c => (c.numero ? '#' + c.numero + ' · ' : '') + (c.nombre || '');
 
   // PDF

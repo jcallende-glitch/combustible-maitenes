@@ -2,7 +2,8 @@
 // La llama el celular que acaba de subir registros (o un administrador con "Enviar ahora"), con las pesadas del día que
 // ya tiene en memoria (así no se gastan lecturas extra de Firestore). Los destinatarios NO vienen del celular: se leen
 // de config/cerezas → informe. Arma PDF + CSV, envía el correo (Brevo) y el resumen por WhatsApp (CallMeBot) y deja el
-// resultado en config/cerezas_envio.
+// resultado en config/cerezas_envio. El cierre del día lo hace netlify/functions/cerezas-cierre (cada hora desde la hora
+// de cierre configurada).
 //   GET  → { correoListo }  (si están puestas las claves del correo en Netlify)
 //   POST { dia, cols, filas, motivo, por, alias, dispositivo, soloPdf }
 import { json, fsGet, pesadasDeFilas, armarInforme, enviarInforme, guardarEstado, correoListo } from './informe.mjs';

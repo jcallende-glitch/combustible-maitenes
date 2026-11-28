@@ -1,18 +1,22 @@
-// Netlify Scheduled Function: cierre diario de Cerezas, todos los días a las 00:30 UTC (21:30 en Chile con horario de
-// verano, que es cuando se cosecha). Si quedaron pesadas del día subidas a la app después del último envío, manda el
-// registro completo del día por correo y WhatsApp. Si el último envío ya tenía todo, no hace nada.
-// Lecturas de Firestore: 3 si no hay nada que enviar; si hay, además una por cada pesada del día (una vez al día).
-import { fsGet, fsContarDia, fsPesadasDia, diaChile, armarInforme, enviarInforme, guardarEstado } from '../cerezas-informe/informe.mjs';
+// Netlify Scheduled Function: cierre diario de Cerezas. Corre cada hora (a los 5 minutos) y, desde la hora de cierre
+// configurada en la app (Configuración → Envío automático; por defecto 16:00, hora de Chile), manda el registro
+// completo del día por correo y WhatsApp si hay pesadas subidas a la app después del último envío. Si un celular sube
+// más tarde, en la vuelta siguiente se manda otra vez con todo. Si el último envío ya tenía todo, no hace nada.
+// Lecturas de Firestore: 1 por vuelta antes de la hora de cierre; después, 3 por vuelta; y si hay algo nuevo, además
+// una por cada pesada del día.
+import { fsGet, fsContarDia, fsPesadasDia, diaChile, horaLocalChile, armarInforme, enviarInforme, guardarEstado } from '../cerezas-informe/informe.mjs';
 
-export const config = { schedule: '30 0 * * *' };
+export const config = { schedule: '5 * * * *' };
 
 export default async function handler() {
   try {
     const cfg = await fsGet('config/cerezas'), ci = (cfg && cfg.informe) || {};
-    if (ci.cierre === false || (!(Array.isArray(ci.correos) && ci.correos.length) && !ci.wsp)) { console.log('Cierre: sin envío configurado'); return; }
+    if (ci.cierre === false || (!(Array.isArray(ci.correos) && ci.correos.length) && !ci.wsp)) return;
+    const horaCierre = Number(ci.horaCierre) >= 1 && Number(ci.horaCierre) <= 23 ? Number(ci.horaCierre) : 16;
+    if (horaLocalChile() < horaCierre) return;
     const dia = diaChile(), estado = (await fsGet('config/cerezas_envio')) || {};
     const n = await fsContarDia(dia);
-    if (!n) { console.log(`Cierre ${dia}: sin pesadas`); return; }
+    if (!n) return;
     if (estado.dia === dia && (estado.n || 0) >= n) { console.log(`Cierre ${dia}: el último envío ya tenía las ${n} pesadas`); return; }
     const pesadas = await fsPesadasDia(dia);
     const inf = armarInforme({ dia, pesadas, motivo: 'cierre' });
