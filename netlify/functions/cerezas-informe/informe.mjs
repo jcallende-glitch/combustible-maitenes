@@ -70,15 +70,15 @@ export async function fsPesadasDia(dia) {
 }
 
 // ─────────────── Pesadas ───────────────
-export const COLS = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo'];
+export const COLS = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso'];
 const NUMEROS = ['ts', 'numero', 'tara', 'bruto', 'neto'];
 export function limpiarPesada(o) {
   const p = {};
   COLS.forEach(k => {
     const v = o[k];
     if (NUMEROS.includes(k)) { const n = v == null || v === '' ? null : Number(v); p[k] = isFinite(n) ? n : null; }
-    else if (k === 'netoBalanza') p[k] = v === true || v === 'true';
-    else p[k] = v == null ? '' : String(v).slice(0, 120);
+    else if (k === 'netoBalanza' || k === 'anulada') p[k] = v === true || v === 'true';
+    else p[k] = v == null ? '' : String(v).slice(0, k === 'obs' ? 600 : 120);
   });
   return p;
 }
@@ -131,8 +131,8 @@ class Pdf {
   constructor() { this.paginas = []; this.alto = 841.89; this.anchoPag = 595.28; this.m = 36; this.nueva(); }
   nueva() { this.ops = []; this.paginas.push(this.ops); this.y = this.alto - this.m; }
   texto(x, y, t, o = {}) {
-    const size = o.size || 9, bold = !!o.bold;
-    let s = o.max ? recortar(t, o.max, bold, size) : String(t == null ? '' : t);
+    const size = o.size || 9, bold = !!o.bold, t0 = String(t == null ? '' : t).replace(/→/g, '->');
+    let s = o.max ? recortar(t0, o.max, bold, size) : t0;
     if (o.der) x -= ancho(s, bold, size);
     const col = o.color || [0, 0, 0];
     this.ops.push(`${col.map(n2).join(' ')} rg BT /${bold ? 'F2' : 'F1'} ${size} Tf ${n2(x)} ${n2(y)} Td ${cadenaPdf(s)} Tj ET`);
@@ -187,12 +187,13 @@ class Pdf {
 }
 
 // ─────────────── Informe ───────────────
-const COLS_CSV = ['id', 'dia', 'hora', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'subida'];
+const COLS_CSV = ['id', 'dia', 'hora', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'subida', 'anulada', 'obs', 'aviso'];
 const celdaCsv = v => { const t = v == null ? '' : String(v); return /[;"\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
 const MOTIVOS = { auto: 'envío automático', manual: 'envío manual', cierre: 'cierre del día', salida: 'al salir un pesador' };
 
 export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.now() }) {
-  const ps = pesadas.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0));
+  const todas = pesadas.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)), ps = todas.filter(p => !p.anulada);
+  const conObs = todas.filter(p => p.anulada || p.obs || p.aviso);
   const totKg = r2(ps.reduce((a, p) => a + (Number(p.neto) || 0), 0));
   const llave = p => p.cosecheroId || p.cod || p.nombre;
   const porCos = new Map(), porCua = new Map(), porPes = new Map();
@@ -242,16 +243,22 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
     const filas = [];
     cos.forEach(c => {
       filas.push({ estilo: 'grupo', texto: etiqueta(c) + (c.cuadrilla ? ' · cuadrilla ' + c.cuadrilla : '') });
-      c.ps.forEach(p => filas.push({ c: [horaChile(p.ts, true), p.cuartel || '', p.envase || '', kg(p.bruto), gramos(p.tara), kg(p.neto), p.pesador || ''] }));
+      c.ps.forEach(p => filas.push({ c: [horaChile(p.ts, true) + (p.obs ? ' *' : '') + (p.aviso ? ' !' : ''), p.cuartel || '', p.envase || '', kg(p.bruto), gramos(p.tara), kg(p.neto), p.pesador || ''] }));
       filas.push({ c: ['', '', `${c.n} ${c.n === 1 ? 'entrega' : 'entregas'}`, '', '', kg(c.kg), ''], estilo: 'sub' });
     });
     pdf.tabla([{ t: 'Hora', w: 52 }, { t: 'Cuartel', w: 110 }, { t: 'Envase', w: 90 }, { t: 'Bruto kg', w: 58, der: true }, { t: 'Tara', w: 52, der: true }, { t: 'Neto kg', w: 58, der: true }, { t: 'Pesador', w: 103 }], filas, { size: 8 });
+  }
+  if (conObs.length) {
+    pdf.titulo('Observaciones: correcciones, anuladas y entregas antes de tiempo');
+    pdf.y -= 2; pdf.texto(pdf.m, pdf.y, '* = corregida · ! = antes del tiempo mínimo. Las anuladas no suman en ningún total.', { size: 7.5, color: [0.35, 0.35, 0.35] }); pdf.y -= 8;
+    pdf.tabla([{ t: 'Hora', w: 45 }, { t: 'Cosechero', w: 120 }, { t: 'Neto kg', w: 50, der: true }, { t: 'Estado', w: 50 }, { t: 'Detalle', w: 258 }],
+      conObs.map(p => ({ c: [horaChile(p.ts), p.nombre || '', kg(p.neto), p.anulada ? 'anulada' : 'válida', [p.obs, p.aviso].filter(Boolean).join(' · ')] })), { size: 7.5 });
   }
   const pdfBuf = pdf.bytes((i, n) => `Cerezas Los Maitenes · ${fecha} · generado ${hhmm} · página ${i} de ${n}`);
 
   // CSV de respaldo (se puede subir en Configuración → Respaldos → Subir respaldo de un celular)
   const coma = v => v == null ? '' : String(v).replace('.', ',');
-  const csv = '﻿' + COLS_CSV.join(';') + '\n' + ps.map(p => COLS_CSV.map(k => k === 'hora' ? horaChile(p.ts, true) : k === 'subida' ? 'sí' : ['tara', 'bruto', 'neto'].includes(k) ? coma(p[k]) : p[k]).map(celdaCsv).join(';')).join('\n');
+  const csv = '﻿' + COLS_CSV.join(';') + '\n' + todas.map(p => COLS_CSV.map(k => k === 'hora' ? horaChile(p.ts, true) : k === 'subida' ? 'sí' : k === 'anulada' ? (p.anulada ? 'sí' : '') : ['tara', 'bruto', 'neto'].includes(k) ? coma(p[k]) : p[k]).map(celdaCsv).join(';')).join('\n');
 
   // Correo
   const td = 'padding:4px 8px;border-bottom:1px solid #eee', th = 'padding:5px 8px;background:#f3ece6;text-align:left', der = ';text-align:right';
@@ -262,6 +269,7 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
 <div style="color:#666;font-size:13px;margin-bottom:12px">Registro acumulado hasta las ${esc(hhmm)} (todo lo subido a la app por los celulares). Generado por ${esc(envia)}.</div>
 <div style="font-size:15px;margin-bottom:14px"><b>${esc(kg(totKg))} kg netos</b> · ${ps.length} entregas · ${cos.length} cosecheros · ${celulares} ${celulares === 1 ? 'celular' : 'celulares'}</div>
 ${ps.length ? `<b>Por cuartel</b>${tablaH(['Cuartel', 'Variedad', '>Entregas', '>Kilos netos'], cua.map(u => filaH([u.cuartel, u.variedad, { n: u.n }, { n: kg(u.kg) }])))}
+${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">${conObs.filter(p => p.anulada).length} anuladas, ${conObs.filter(p => p.obs && !p.anulada).length} corregidas y ${conObs.filter(p => p.aviso).length} antes de tiempo: el detalle está al final del PDF.</div>` : ''}
 <b>Kilos por cosechero</b>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos'], cos.map(c => filaH([{ n: c.numero || '' }, c.nombre, c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }])).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }], true)]))}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
 <div style="color:#666;font-size:12px;border-top:1px solid #ddd;padding-top:8px">Adjuntos: <b>PDF</b> con el detalle de cada entrega de cada cosechero y <b>CSV</b> de respaldo (se abre en Excel). Si alguna vez se perdieran registros, ese CSV se puede volver a subir en Cerezas → Configuración → Respaldos → "Subir respaldo de un celular", sin duplicar nada.<br>Cada correo trae todo el día hasta esa hora: el último del día es el completo.</div></div>`;
   const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros\n\n` + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg`).join('\n');
@@ -273,7 +281,7 @@ ${ps.length ? `<b>Por cuartel</b>${tablaH(['Cuartel', 'Variedad', '>Entregas', '
 
   const base = `cerezas_${dia}_${hhmm.replace(':', '')}`;
   return {
-    dia, n: ps.length, kg: totKg, cosecheros: cos.length, celulares, hhmm,
+    dia, n: ps.length, nTotal: todas.length, kg: totKg, cosecheros: cos.length, celulares, hhmm,
     asunto: `🍒 Cerezas ${fecha}${cierre ? ' · cierre del día' : ' · hasta las ' + hhmm}: ${kg(totKg)} kg, ${ps.length} entregas`,
     html, texto, wsp, pdf: pdfBuf, nombrePdf: base + '.pdf', csv: Buffer.from(csv, 'utf8'), nombreCsv: base + '_respaldo.csv',
   };
@@ -326,7 +334,7 @@ export async function guardarEstado(inf, res, extra) {
   const algunoOk = !!((res.correo && res.correo.ok) || (res.wsp && res.wsp.ok));
   const errores = [res.correo && !res.correo.ok ? 'Correo: ' + res.correo.error : '', res.wsp && !res.wsp.ok ? 'WhatsApp: ' + res.wsp.error : ''].filter(Boolean).join(' · ');
   const d = Object.assign({ intento: Date.now(), error: errores, reservado: 0, reservadoPor: '' }, extra || {});
-  if (algunoOk) Object.assign(d, { ultimo: Date.now(), dia: inf.dia, n: inf.n, kg: inf.kg, correoOk: !!(res.correo && res.correo.ok), wspOk: !!(res.wsp && res.wsp.ok), correos: res.correos });
+  if (algunoOk) Object.assign(d, { ultimo: Date.now(), dia: inf.dia, n: inf.n, nTotal: inf.nTotal, kg: inf.kg, correoOk: !!(res.correo && res.correo.ok), wspOk: !!(res.wsp && res.wsp.ok), correos: res.correos });
   try { await fsPatch('config/cerezas_envio', d); } catch (e) { console.warn('guardarEstado', e.message); }
   return { algunoOk, errores };
 }

@@ -33,7 +33,7 @@ export default async function handler(req) {
     const ci = (cfg && cfg.informe) || {};
     if (!(Array.isArray(ci.correos) && ci.correos.length) && !ci.wsp) return json({ ok: false, error: 'No hay destinatarios configurados (Configuración → Envío automático)' });
     // Dos celulares que suben casi al mismo tiempo: solo envía el primero
-    if (motivo !== 'manual' && estado && estado.ultimo && Date.now() - estado.ultimo < 120000 && estado.dia === dia && (estado.n || 0) >= pesadas.length) return json({ ok: false, omitido: true, error: 'Ya se envió hace menos de 2 minutos' });
+    if (motivo !== 'manual' && estado && estado.ultimo && Date.now() - estado.ultimo < 120000 && estado.dia === dia && (estado.nTotal || estado.n || 0) >= pesadas.length) return json({ ok: false, omitido: true, error: 'Ya se envió hace menos de 2 minutos' });
     const inf = armarInforme({ dia, pesadas, por, alias, motivo });
     const res = await enviarInforme(inf, ci);
     const { algunoOk, errores } = await guardarEstado(inf, res, { por, alias, dispositivo, motivo });

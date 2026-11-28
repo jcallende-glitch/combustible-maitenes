@@ -177,6 +177,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div id="resumen" class="nota" style="margin-bottom:8px"></div>
       <div style="overflow-x:auto"><table><thead><tr><th>Hora</th><th></th><th>Cosechero</th><th class="n">Neto</th><th>Cuartel</th></tr></thead><tbody id="tPes"></tbody></table></div>
       <div class="fila" style="margin-top:10px"><button class="btn chico" onclick="respaldoCelular()">💾 Guardar respaldo de este celular</button></div>
+      <div class="nota" style="margin-top:6px">Toca una pesada para corregir el cuartel o el envase, o anularla si quedó repetida. ✏️ = corregida · ⏱️ = entregó antes del tiempo mínimo.</div>
       <div class="nota" style="margin-top:6px">Cada pesada queda guardada al instante en dos copias dentro del celular y se sube sola a la app apenas hay señal; en la app las pesadas no se pueden borrar. El respaldo es un archivo (se abre en Excel) que queda en Descargas: úsalo si el celular va a estar mucho tiempo sin señal.</div>
     </div>
 
@@ -272,6 +273,27 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div class="nota" style="margin-top:6px" id="notaAjustes">Registra cuando el peso queda quieto ese tiempo y la balanza marca ESTABLE. Para la siguiente pesada, la balanza debe volver bajo el peso de detección. Con señal (datos o WiFi), cada celular sube sus registros al entrar, al recuperar la señal y cada tantos minutos. Rige para todos los celulares.</div>
     </div>
     <div class="card">
+      <h2><span>⚠️ Sobrepeso</span></h2>
+      <label class="l" style="margin-top:0">Primer sobrepeso (lo dice la voz)</label><input id="sp1" autocomplete="off">
+      <label class="l">Segundo sobrepeso</label><input id="sp2" autocomplete="off">
+      <label class="l">Tercero y siguientes</label><input id="sp3" autocomplete="off">
+      <div class="grid2"><div><label class="l">Bloquear desde el</label><select id="spBloq"><option value="0">No bloquear</option><option value="2">2° sobrepeso</option><option value="3">3° sobrepeso</option><option value="4">4° sobrepeso</option><option value="5">5° sobrepeso</option></select></div></div>
+      <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="guardarSobrepesoCfg()">Guardar</button><button class="btn" onclick="probarSobrepeso()">🔊 Probar</button></div>
+      <div class="nota" style="margin-top:6px">Se cuentan por cosechero y por día, sumando todas las balanzas (las de otros celulares llegan cuando hay señal). {kilos} y {nombre} se reemplazan al decirlo. Bloqueado: no puede entregar más ese día; un administrador lo desbloquea escaneando su tarjeta.</div>
+    </div>
+    <div class="card">
+      <h2><span>⏳ Tiempo mínimo entre bandejas</span></h2>
+      <label class="nota" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="tmAct"> activo: si vuelve antes de su tiempo, avisa por voz y no deja pesar</label>
+      <div class="grid2">
+        <div><label class="l">Tiempo manual (min)</label><input type="number" step="0.5" min="0" id="tmMan"></div>
+        <div><label class="l">Bandejas con tiempo manual</label><input type="number" step="1" min="0" id="tmPrim"></div>
+        <div><label class="l">Margen bajo su promedio (%)</label><input type="number" step="5" min="0" max="90" id="tmMar"></div>
+        <div><label class="l">No contar pausas de más de (min)</label><input type="number" step="5" min="5" id="tmMax"></div>
+      </div>
+      <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="guardarTiempoCfg()">Guardar</button><button class="btn" onclick="abrirTiempos()">Promedios y reinicio</button></div>
+      <div class="nota" style="margin-top:6px">Las primeras bandejas de un cosechero nuevo (o reiniciado) usan el tiempo manual; después, su promedio de la temporada menos el margen (ej. promedio 16 min con 25 % → mínimo 12 min). Sin señal, cada celular solo conoce sus propias pesadas: una entrega antes de tiempo en otra balanza queda marcada ⏱️ al juntarse.</div>
+    </div>
+    <div class="card">
       <h2><span>📤 Envío automático del registro</span></h2>
       <label class="l" style="margin-top:0">Correos que reciben el PDF y el respaldo</label>
       <textarea id="iCorreos" rows="2" placeholder="nombre@correo.cl, otro@correo.cl" style="width:100%;font-family:var(--sans);font-size:15px;padding:9px 10px;border:1px solid var(--borde);border-radius:8px"></textarea>
@@ -357,9 +379,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 // Comandos: R = pedir peso · T = tara · Z = cero
 // ─────────────────────────────────────────────────────────────────────────────
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.1';
+const VERSION = '3.2';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -396,9 +418,12 @@ let pesadas = LS.get('pesadas', []);
 let dispositivo = LS.get('dispositivo', null);
 if (!dispositivo) { dispositivo = 'c' + Math.random().toString(36).slice(2, 10); LS.set('dispositivo', dispositivo); }
 let ultimaSubida = LS.get('ultimaSubida', 0), subiendo = false, tAutoSubida = 0;
-let sobrepesos = LS.get('sobrepesos', {});
+// Sobrepesos del día: los de este celular (spLocal) y los de todos (spRemotos, por la suscripción del día)
+let spLocal = (LS.get('sp', []) || []).filter(x => x && x.dia), spRemotos = new Map();
 
-const CFG_VACIA = { especies: ['Cereza'], variedades: [], cuarteles: [], envases: [], balanzas: [], pesadores: [], bloqueadas: [], cuadrillas: [], ajustes: { estabS: 1, umbral: 0.5, esperaQr: 90, avisoMin: false, subirMin: 5 },
+const CFG_VACIA = { especies: ['Cereza'], variedades: [], cuarteles: [], envases: [], balanzas: [], pesadores: [], bloqueadas: [], cuadrillas: [], ajustes: { estabS: 1, umbral: 0.5, esperaQr: 90, avisoMin: false, subirMin: 5,
+    sobrepeso: { t1: 'Primer sobrepeso, {kilos} kilos. Saque fruta', t2: 'Segundo sobrepeso, {kilos} kilos. Saque fruta', t3: 'Tercer sobrepeso, {nombre}. Hable con el supervisor', bloqueaEn: 0 },
+    tiempo: { activo: true, manualMin: 10, primeras: 3, margenPct: 25, maxMin: 60 } },
   informe: { correos: [], wsp: false, cadaMin: 60, cierre: true, horaCierre: 16 } };
 // WhatsApp de los avisos del combustible (CallMeBot): mismo número y clave que usa la app principal
 const WA_PHONE = '56983419231', WA_KEY = '8974364';
@@ -411,6 +436,8 @@ function normalizarCfg(d) {
   if (!d) return c;
   ['especies', 'variedades', 'cuarteles', 'envases', 'balanzas', 'pesadores', 'bloqueadas', 'cuadrillas'].forEach(k => { if (Array.isArray(d[k])) c[k] = d[k]; });
   c.ajustes = Object.assign({}, CFG_VACIA.ajustes, d.ajustes || {});
+  c.ajustes.sobrepeso = Object.assign({}, CFG_VACIA.ajustes.sobrepeso, (d.ajustes || {}).sobrepeso || {});
+  c.ajustes.tiempo = Object.assign({}, CFG_VACIA.ajustes.tiempo, (d.ajustes || {}).tiempo || {});
   c.informe = Object.assign({}, CFG_VACIA.informe, d.informe || {}); if (!Array.isArray(c.informe.correos)) c.informe.correos = [];
   if (!c.especies.length) c.especies = ['Cereza'];
   return c;
@@ -539,15 +566,17 @@ function suscribir() {
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_cosecheros_pago'), s => { pagoC = {}; s.docs.forEach(d => { pagoC[d.id] = d.data(); }); }, e => console.warn('pago', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_celulares'), s => { celulares = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarCelulares(); }, e => console.warn('cerezas_celulares', e)));
   if (esAdmin()) subs.push(onSnapshot(doc(db, 'config', 'pines_cerezas'), s => { pinesC = s.exists() ? s.data() : {}; pintarPesadores(); }, e => console.warn('pines_cerezas', e)));
-  revisarAcceso(); revisarCorreoListo();
+  revisarAcceso(); revisarCorreoListo(); cargarTiempos();
 }
-function desuscribir() { subs.forEach(u => { try { u(); } catch (e) {} }); subs = []; if (subHoy) { try { subHoy(); } catch (e) {} subHoy = null; } }
+function desuscribir() { subs.forEach(u => { try { u(); } catch (e) {} }); subs = []; [subHoy, subSpHoy].forEach(u => { try { u && u(); } catch (e) {} }); subHoy = null; subSpHoy = null; }
 // Pesadas de hoy ya subidas por todos los celulares (para el total del día; se actualiza con señal)
 // (se guardan completas: con ellas se arma el informe del día que se envía por correo, sin leer nada extra)
-let subHoy = null, diaSub = '', remotas = new Map(), remotasServidor = false;
+let subHoy = null, subSpHoy = null, diaSub = '', remotas = new Map(), remotasServidor = false;
 function suscribirPesadasHoy() {
   if (subHoy) { try { subHoy(); } catch (e) {} }
-  diaSub = hoyIso(); remotas = new Map(); remotasServidor = false;
+  if (subSpHoy) { try { subSpHoy(); } catch (e) {} }
+  diaSub = hoyIso(); remotas = new Map(); remotasServidor = false; spRemotos = new Map();
+  subSpHoy = onSnapshot(query(collection(db, 'cerezas_sobrepesos'), where('dia', '==', diaSub)), s => { spRemotos = new Map(s.docs.map(d => [d.id, d.data()])); }, e => console.warn('cerezas_sobrepesos', e));
   subHoy = onSnapshot(query(collection(db, 'cerezas_pesadas'), where('dia', '==', diaSub)), { includeMetadataChanges: true }, s => {
     remotasServidor = !(s.metadata && s.metadata.fromCache);
     remotas = new Map(s.docs.map(d => { const x = d.data(); return [d.id, Object.assign({}, x, { id: d.id, neto: Number(x.neto) || 0, dispositivo: x.dispositivo || '' })]; }));
@@ -649,7 +678,7 @@ function pintarCosecheros() {
   $('cosCuenta').textContent = `${activos.length} activos · ${activos.filter(c => c.codigo).length} con tarjeta`;
   const lista = cosecheros.filter(c => (inact || c.activo !== false) && enCua(c) && (!q || String(c.numero) === qn || norm(c.nombre).includes(q) || norm(c.rut).replace(/[.\-]/g, '').includes(q.replace(/[.\-]/g, '')) || norm(c.codigo).includes(q) || norm(c.cuadrilla).includes(q)))
     .sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
-  $('listaCos').innerHTML = lista.length ? lista.map(c => `<div class="item" onclick="editarCosechero('${esc(c.id)}')"><div style="font-family:var(--mono);font-weight:700;font-size:13px;color:var(--acero);min-width:34px;text-align:right">${c.numero ? '#' + c.numero : ''}</div><div style="min-width:0"><div class="t">${esc(c.nombre)}${c.activo === false ? '<span class="chip">inactivo</span>' : ''}${!c.codigo ? '<span class="chip rojo">sin tarjeta</span>' : ''}${sobrepesos[c.codigo] ? `<span class="chip rojo">${sobrepesos[c.codigo]} sobrepeso</span>` : ''}</div><div class="s">${[c.rut ? esc(formatoRut(c.rut)) : '', esc(txtCua(c.cuadrilla)), esc(txtTarjeta(c.codigo))].filter(Boolean).join(' · ')}</div></div><span class="d">›</span></div>`).join('')
+  $('listaCos').innerHTML = lista.length ? lista.map(c => `<div class="item" onclick="editarCosechero('${esc(c.id)}')"><div style="font-family:var(--mono);font-weight:700;font-size:13px;color:var(--acero);min-width:34px;text-align:right">${c.numero ? '#' + c.numero : ''}</div><div style="min-width:0"><div class="t">${esc(c.nombre)}${c.activo === false ? '<span class="chip">inactivo</span>' : ''}${!c.codigo ? '<span class="chip rojo">sin tarjeta</span>' : ''}${sobrepesosDe(c.codigo) ? `<span class="chip rojo">${sobrepesosDe(c.codigo)} sobrepeso hoy</span>` : ''}</div><div class="s">${[c.rut ? esc(formatoRut(c.rut)) : '', esc(txtCua(c.cuadrilla)), esc(txtTarjeta(c.codigo))].filter(Boolean).join(' · ')}</div></div><span class="d">›</span></div>`).join('')
     : `<div class="vacio">${cosecheros.length ? 'Nadie coincide con la búsqueda.' : 'Todavía no hay cosecheros. Agrégalos uno a uno, impórtalos desde una planilla o con "Registrar credenciales".'}</div>`;
 }
 function editarCosechero(id, codigoNuevo) {
@@ -1034,6 +1063,9 @@ function pintarConfig() {
   if (foco !== $('iCada')) $('iCada').value = String([15, 30, 60, 120, 240].includes(Number(inf.cadaMin)) ? Number(inf.cadaMin) : 60);
   if (foco !== $('iCierre')) $('iCierre').value = inf.cierre === false ? 'no' : String(Number(inf.horaCierre) || 16);
   $('iWsp').checked = !!inf.wsp; pintarEnvio();
+  const sp = cfgC.ajustes.sobrepeso, tmc = cfgC.ajustes.tiempo, fija = (id, v) => { if (foco !== $(id)) $(id).value = v; };
+  fija('sp1', sp.t1 || ''); fija('sp2', sp.t2 || ''); fija('sp3', sp.t3 || ''); fija('spBloq', String(Number(sp.bloqueaEn) || 0));
+  $('tmAct').checked = !!tmc.activo; fija('tmMan', tmc.manualMin); fija('tmPrim', tmc.primeras); fija('tmMar', tmc.margenPct); fija('tmMax', tmc.maxMin);
   const a = cfgC.ajustes; $('aEst').value = a.estabS; $('aUmb').value = a.umbral; $('aQr').value = a.esperaQr; $('aSub').value = a.subirMin; $('aMin').checked = !!a.avisoMin;
 }
 function pintarPesadores() {
@@ -1195,9 +1227,41 @@ async function borrarPesador() {
   guardarCfg({ pesadores: cfgC.pesadores.filter(x => x.nombre !== nombre) }, 'Pesador quitado');
 }
 function guardarAjustes() {
-  const a = { estabS: num($('aEst').value), umbral: num($('aUmb').value), esperaQr: num($('aQr').value), subirMin: num($('aSub').value), avisoMin: $('aMin').checked };
+  const a = Object.assign({}, cfgC.ajustes, { estabS: num($('aEst').value), umbral: num($('aUmb').value), esperaQr: num($('aQr').value), subirMin: num($('aSub').value), avisoMin: $('aMin').checked });
   if (!(a.estabS >= 0.2 && a.estabS <= 10) || !(a.umbral > 0 && a.umbral < 20) || !(a.esperaQr >= 10) || !(a.subirMin >= 1 && a.subirMin <= 120)) { toast('Revisa los valores (subir: de 1 a 120 min)'); return; }
   guardarCfg({ ajustes: a }, 'Ajustes guardados');
+}
+
+function guardarSobrepesoCfg() {
+  const sp = { t1: $('sp1').value.trim(), t2: $('sp2').value.trim(), t3: $('sp3').value.trim(), bloqueaEn: Number($('spBloq').value) || 0 };
+  if (!sp.t1 || !sp.t2 || !sp.t3) { toast('Escribe los tres avisos'); return; }
+  guardarCfg({ ajustes: Object.assign({}, cfgC.ajustes, { sobrepeso: sp }) }, 'Avisos de sobrepeso guardados');
+}
+function probarSobrepeso() { const n = [$('sp1'), $('sp2'), $('sp3')][(probarSobrepeso.i = ((probarSobrepeso.i || 0) % 3) + 1) - 1].value; decir(n.replace(/\{kilos\}/g, '7,85').replace(/\{nombre\}/g, 'Juan Pérez')); }
+function guardarTiempoCfg() {
+  const t = { activo: $('tmAct').checked, manualMin: num($('tmMan').value), primeras: Math.round(num($('tmPrim').value)), margenPct: num($('tmMar').value), maxMin: num($('tmMax').value) };
+  if (!(t.manualMin >= 0 && t.manualMin <= 120) || !(t.primeras >= 0 && t.primeras <= 20) || !(t.margenPct >= 0 && t.margenPct <= 90) || !(t.maxMin >= 5 && t.maxMin <= 600)) { toast('Revisa los valores'); return; }
+  guardarCfg({ ajustes: Object.assign({}, cfgC.ajustes, { tiempo: t }) }, 'Tiempo mínimo guardado');
+}
+async function abrirTiempos() {
+  if (!esAdmin()) return;
+  await cargarTiempos();
+  const lista = cosecheros.filter(c => c.activo !== false).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9));
+  abrirHoja(`<h3>⏳ Promedios entre bandejas</h3>
+    <div class="nota">Promedio de la temporada (desde el último reinicio) y el mínimo que se le exige hoy.</div>
+    <div class="fila" style="margin:8px 0"><label class="nota" style="display:flex;gap:6px;align-items:center"><input type="checkbox" onchange="document.querySelectorAll('.chkT').forEach(x=>x.checked=this.checked)"> marcar todos</label></div>
+    <div style="overflow-x:auto;max-height:45vh"><table><thead><tr><th></th><th>N°</th><th>Cosechero</th><th class="n">Entregas</th><th class="n">Promedio</th><th class="n">Mínimo</th></tr></thead><tbody>
+    ${lista.map(c => { const t = tiempos[c.id] || {}; return `<tr><td><input type="checkbox" class="chkT" value="${esc(c.id)}"></td><td class="nota">${c.numero ? '#' + c.numero : ''}</td><td>${esc(c.nombre)}</td><td class="n">${t.entregas || 0}</td><td class="n">${t.n ? fmtMin(t.suma / t.n) + ' min' : '—'}</td><td class="n">${tiempoMinimo(c) ? fmtMin(tiempoMinimo(c)) + ' min' : '—'}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cerrar</button><button class="btn rojo" onclick="reiniciarTiempos()">Reiniciar marcados</button></div>`);
+}
+async function reiniciarTiempos() {
+  const ids = [...document.querySelectorAll('.chkT:checked')].map(x => x.value);
+  if (!ids.length) { toast('Marca a quién reiniciar'); return; }
+  if (!confirm(`¿Reiniciar el promedio de ${ids.length} ${ids.length === 1 ? 'cosechero' : 'cosecheros'}? Vuelven a usar el tiempo manual en sus primeras bandejas.`)) return;
+  const ahora = Date.now();
+  for (let i = 0; i < ids.length; i += 400) { const lote = writeBatch(db); ids.slice(i, i + 400).forEach(id => { const d = { suma: 0, n: 0, entregas: 0, reset: ahora, resetPor: sesion.nombre }; tiempos[id] = d; lote.set(doc(db, 'cerezas_tiempos', id), d); }); await escribir(lote.commit()); }
+  cerrarHoja(); toast(`✓ Promedio reiniciado: ${ids.length}`);
 }
 
 // ═════════════════════════════ BALANZA ═════════════════════════════
@@ -1403,10 +1467,16 @@ function evaluar() {
   if (!e) { if (nuevoAviso('sinenv')) { flujo('mal', 'Falta configurar el envase', 'No se puede registrar sin envase'); decir('Falta configurar el envase'); } return; }
   if (n > e.max) {
     if (nuevoAviso('max')) {
-      if (!est.spContado) { est.spContado = true; sobrepesos[est.cos] = (sobrepesos[est.cos] || 0) + 1; LS.set('sobrepesos', sobrepesos); }
-      const c = porCodigo(est.cos);
-      flujo('mal', `Sobrepeso: ${fmtKg(n)} kg (máx. ${fmtKgV(e.max)})`, 'Saca fruta y vuelve a pesar · sobrepeso n° ' + sobrepesos[est.cos] + (c ? ' de ' + c.nombre : ''));
-      decir(`Sobrepeso, ${fmtVoz(n)} kilos. Saque fruta`); vibrar([120, 80, 120]);
+      const c = porCodigo(est.cos), sp = aj().sobrepeso;
+      if (!est.spContado) { est.spContado = true; registrarSobrepeso(c, est.cos, n, e); }
+      const k = sobrepesosDe(est.cos), bloq = bloqueadoSp(est.cos);
+      const texto = (k <= 1 ? sp.t1 : k === 2 ? sp.t2 : sp.t3) || 'Sobrepeso, {kilos} kilos';
+      decir(texto.replace(/\{kilos\}/g, fmtVoz(n)).replace(/\{nombre\}/g, c ? c.nombre : '')); vibrar([120, 80, 120]);
+      if (bloq) {
+        flujoFijo('mal', `Sobrepeso n° ${k}: ${c ? c.nombre : ''} bloqueado por hoy`, 'No puede seguir entregando hoy. Retira la bandeja y avisa al supervisor.', 15000);
+        est.cos = null; est.fase = 'retirar'; $('cosActivo').textContent = ''; return;
+      }
+      flujo('mal', `Sobrepeso n° ${k}: ${fmtKg(n)} kg (máx. ${fmtKgV(e.max)})`, 'Saca fruta y vuelve a pesar' + (c ? ' · ' + c.nombre : ''));
     }
     return;
   }
@@ -1418,11 +1488,13 @@ function evaluar() {
 }
 function registrar(n) {
   const e = envaseActual(), cod = est.cos, c = porCodigo(cod), cu = cuartelActual(), v = cu ? variedadDe(cu.variedad) : null, b = sesion ? balanzaDe(sesion.nombre) : null;
-  const ahora = Date.now();
+  const ahora = Date.now(), prev = c ? ultimaEntrega(c) : 0, tm = c ? tiempoMinimo(c) : 0;
   const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', numero: c && c.numero ? c.numero : null, nombre: c ? c.nombre : cod, cuadrilla: c ? (c.cuadrilla || '') : '',
     cuartel: cu ? cu.nombre : '', variedad: v ? v.nombre : '', especie: v ? (v.especie || '') : '', envase: e.nombre, tara: e.tara,
     bruto: ult.kg, neto: Math.round(n * 100) / 100, netoBalanza: !!ult.neto, pesador: sesion ? sesion.nombre : '', balanza: b ? b.nombre : (con.nombre || '') };
+  if (tm && prev && ahora - prev < tm * 60000) p.aviso = `antes de tiempo: ${Math.round((ahora - prev) / 60000)} de ${fmtMin(tm)} min`;
   pesadas.push(p); guardarLocal(); ultimoRegistrado = { cod, ts: ahora };
+  if (c) sumarTiempo(c, prev ? (ahora - prev) / 60000 : null);
   enviarPesada(p); programarSubida();
   est.fase = 'retirar'; est.cos = null; est.avisado = null; est.avisoKg = null;
   flujo('ok', `✓ ${p.nombre} · ${fmtKg(p.neto)} kg`, 'Retira la bandeja para la siguiente pesada');
@@ -1430,9 +1502,107 @@ function registrar(n) {
   pintarPesadas(); $('cosActivo').textContent = '';
 }
 function pintarFlujo() {
-  if (est.fase === 'retirar' || (est.fase === 'libre' && Date.now() < est.fijoHasta)) return;
+  // No tapar un aviso vigente (sobrepeso, bajo el mínimo, falta QR) mientras la bandeja siga en la balanza
+  if (est.fase === 'retirar' || (est.fase === 'libre' && Date.now() < est.fijoHasta) || est.avisado) return;
   if (est.fase === 'qr') { const c = porCodigo(est.cos), ultP = pesadas.filter(p => p.cod === est.cos).slice(-1)[0]; flujo('qr', `${c ? c.nombre : est.cos} · pon la bandeja en la balanza`, ultP ? 'anterior en esta balanza hace ' + Math.round((Date.now() - ultP.ts) / 60000) + ' min' : ''); return; }
   flujo('libre', 'Escanea el QR del cosechero', con.modo ? '' : 'Primero conecta la balanza');
+}
+
+// ── Sobrepeso escalonado (por cosechero y por día, compartido entre celulares) ──
+function eventosSp(cod) { const m = new Map(); spRemotos.forEach((x, id) => { if (x.cod === cod) m.set(id, x); }); spLocal.forEach(x => { if (x.cod === cod && x.dia === hoyIso()) m.set(x.id, x); }); return [...m.values()].sort((a, b) => a.ts - b.ts); }
+const sobrepesosDe = cod => !cod ? 0 : eventosSp(cod).filter(x => x.tipo !== 'perdon').length;
+function bloqueadoSp(cod) {
+  const lim = Number(aj().sobrepeso.bloqueaEn) || 0; if (!lim || !cod) return false;
+  const ev = eventosSp(cod), sps = ev.filter(x => x.tipo !== 'perdon');
+  if (sps.length < lim) return false;
+  const ultSp = sps[sps.length - 1].ts, perdon = ev.filter(x => x.tipo === 'perdon').pop();
+  return !(perdon && perdon.ts >= ultSp);
+}
+function guardarEventoSp(x) {
+  spLocal = spLocal.filter(y => y.dia === hoyIso()).concat([x]); LS.set('sp', spLocal);
+  try { setDoc(doc(db, 'cerezas_sobrepesos', x.id), x).catch(e => console.warn('sobrepeso', e)); } catch (e) {}
+}
+function registrarSobrepeso(c, cod, kg, e) {
+  guardarEventoSp({ id: uid(), tipo: 'sobrepeso', ts: Date.now(), dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod, numero: c && c.numero ? c.numero : null, cuadrilla: c ? c.cuadrilla || '' : '',
+    kg: Math.round(kg * 100) / 100, max: e ? e.max : null, envase: e ? e.nombre : '', pesador: sesion ? sesion.nombre : '', dispositivo });
+}
+function perdonarSp(cod) {
+  if (!esAdmin()) return; const c = porCodigo(cod);
+  guardarEventoSp({ id: uid(), tipo: 'perdon', ts: Date.now(), dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod, pesador: sesion.nombre, dispositivo });
+  toast((c ? c.nombre : 'Cosechero') + ' desbloqueado por hoy'); $('qrInfo').textContent = ''; usarCodigo(cod, 'forzar');
+}
+// ── Tiempo mínimo entre bandejas ──
+// Las primeras entregas (desde que se reinicia) usan el tiempo manual; después, el promedio de la temporada de ese
+// cosechero menos el margen. El promedio está en cerezas_tiempos/{cosechero} (suma y n de minutos entre entregas del
+// mismo día; no cuenta pausas más largas que "maxMin").
+let tiempos = {}, tTiempos = 0;
+const fmtMin = m => (Math.round(m * 10) / 10).toLocaleString('es-CL', { maximumFractionDigits: 1 });
+async function cargarTiempos() {
+  clearTimeout(tTiempos); tTiempos = setTimeout(cargarTiempos, 3600000);
+  if (!navigator.onLine) return;
+  try { const s = await conTimeout(getDocs(collection(db, 'cerezas_tiempos')), 20000); const t = {}; s.docs.forEach(d => { t[d.id] = d.data(); }); tiempos = t; } catch (e) { console.warn('tiempos', e); }
+}
+function tiempoMinimo(c) {
+  const t = aj().tiempo; if (!t || !t.activo || !c) return 0;
+  const s = tiempos[c.id] || {}, prim = Number(t.primeras) || 0;
+  if ((s.entregas || 0) < prim || !(s.n > 0)) return Number(t.manualMin) || 0;
+  return Math.max(1, (s.suma / s.n) * (1 - (Number(t.margenPct) || 0) / 100));
+}
+function ultimaEntrega(c) {
+  let u = 0; const h = hoyIso();
+  pesadas.forEach(p => { if (p.dia === h && !p.anulada && (p.cosecheroId === c.id || (c.codigo && p.cod === c.codigo)) && p.ts > u) u = p.ts; });
+  remotas.forEach(r => { if (r.dia === h && !r.anulada && (r.cosecheroId === c.id || (c.codigo && r.cod === c.codigo)) && r.ts > u) u = r.ts; });
+  return u;
+}
+function sumarTiempo(c, minutos) {
+  const t = aj().tiempo, d = { entregas: increment(1) }, tm = tiempoMinimo(c);   // las entregas antes de tiempo (pesar igual) y las de menos de 1 min no cuentan para el promedio
+  const loc = tiempos[c.id] = Object.assign({ suma: 0, n: 0, entregas: 0 }, tiempos[c.id] || {});
+  loc.entregas++;
+  if (minutos != null && minutos >= 1 && (!tm || minutos >= tm) && minutos <= (Number(t.maxMin) || 60)) { d.suma = increment(Math.round(minutos * 100) / 100); d.n = increment(1); loc.suma += minutos; loc.n++; }
+  try { setDoc(doc(db, 'cerezas_tiempos', c.id), d, { merge: true }).catch(e => console.warn('tiempos', e)); } catch (e) {}
+}
+// ── Correcciones del pesador: cuartel o envase mal elegido, o pesada repetida (se anula, no se borra) ──
+function corregirPesada(id) {
+  const p = pesadas.find(x => x.id === id); if (!p) return;
+  if (p.dia !== hoyIso()) { toast('Solo se corrigen las pesadas de hoy'); return; }
+  const cuarteles = cfgC.cuarteles.filter(c => c.activo !== false || c.nombre === p.cuartel), envases = cfgC.envases.filter(e => e.activo !== false || e.nombre === p.envase);
+  abrirHoja(`<h3>✏️ Corregir pesada</h3>
+    <div class="aviso ${p.anulada ? 'rojo' : 'amarillo'}" style="margin:6px 0 4px">${hora(p.ts).slice(0, 5)} · <b>${esc(p.nombre)}</b> · ${fmtKg(p.neto)} kg neto (bruto ${fmtKg(p.bruto)} · tara ${fmtG(p.tara)})${p.anulada ? '<br><b>Esta pesada está anulada</b>' : ''}${p.aviso ? '<br>⏱️ ' + esc(p.aviso) : ''}</div>
+    ${p.anulada ? '' : `<div class="grid2"><div><label class="l">Cuartel</label><select id="cCua"><option value="">— sin cuartel —</option>${cuarteles.map(c => `<option value="${esc(c.id)}"${c.nombre === p.cuartel ? ' selected' : ''}>${esc(c.nombre)}</option>`).join('')}</select></div>
+      <div><label class="l">Envase</label><select id="cEnv">${envases.map(e => `<option value="${esc(e.id)}"${e.nombre === p.envase ? ' selected' : ''}>${esc(e.nombre)} (${fmtG(e.tara)})</option>`).join('')}</select></div></div>`}
+    <label class="l">Motivo (opcional)</label><input id="cMot" autocomplete="off" placeholder="ej. me equivoqué de cuartel">
+    ${(p.correcciones || []).length ? `<div class="nota" style="margin-top:8px"><b>Correcciones:</b><br>${p.correcciones.map(x => esc(`${hora(x.ts).slice(0, 5)} ${x.por}: ${x.cambios.map(k => `${k.campo} ${k.antes || '—'} → ${k.despues || '—'}`).join(', ')}${x.motivo ? ' (' + x.motivo + ')' : ''}`)).join('<br>')}</div>` : ''}
+    <div class="fila" style="margin-top:10px">${p.anulada ? `<button class="btn" onclick="anularPesada('${esc(p.id)}', false)">↩️ Deshacer anulación</button>` : `<button class="btn chico rojo" onclick="anularPesada('${esc(p.id)}', true)">Anular (pesada repetida)</button>`}</div>
+    <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button>${p.anulada ? '' : `<button class="btn pri" onclick="guardarCorreccion('${esc(p.id)}')">Guardar corrección</button>`}</div>`);
+}
+function aplicarCorreccion(p, cambios, motivo) {
+  p.correcciones = (p.correcciones || []).concat([{ ts: Date.now(), por: sesion ? sesion.nombre : '', cambios, motivo: motivo || '' }]);
+  p.obs = p.correcciones.map(x => `${x.cambios.map(k => `${k.campo}: ${k.antes || '—'} → ${k.despues || '—'}`).join('; ')} (${x.por} ${hora(x.ts).slice(0, 5)}${x.motivo ? ', ' + x.motivo : ''})`).join(' · ');
+  p.subida = null; guardarLocal(); enviarPesada(p); pintarPesadas();
+}
+function guardarCorreccion(id) {
+  const p = pesadas.find(x => x.id === id); if (!p || p.anulada) return;
+  const cu = cfgC.cuarteles.find(c => c.id === $('cCua').value) || null, e = cfgC.envases.find(x => x.id === $('cEnv').value) || null, cambios = [];
+  if ((cu ? cu.nombre : '') !== (p.cuartel || '')) {
+    const v = cu ? variedadDe(cu.variedad) : null;
+    cambios.push({ campo: 'cuartel', antes: p.cuartel || '', despues: cu ? cu.nombre : '' });
+    p.cuartel = cu ? cu.nombre : ''; p.variedad = v ? v.nombre : ''; p.especie = v ? (v.especie || '') : '';
+  }
+  if (e && e.nombre !== p.envase) {
+    cambios.push({ campo: 'envase', antes: p.envase || '', despues: e.nombre });
+    const netoAntes = p.neto; p.envase = e.nombre; p.tara = e.tara;
+    if (!p.netoBalanza) { p.neto = Math.round((p.bruto - e.tara) * 100) / 100; cambios.push({ campo: 'neto', antes: fmtKg(netoAntes), despues: fmtKg(p.neto) }); }
+  }
+  if (!cambios.length) { toast('No cambiaste nada'); return; }
+  cerrarHoja(); aplicarCorreccion(p, cambios, $('cMot') ? $('cMot').value.trim() : ''); toast('✓ Pesada corregida');
+}
+function anularPesada(id, anular) {
+  const p = pesadas.find(x => x.id === id); if (!p) return;
+  if (anular && !confirm(`¿Anular la pesada de ${p.nombre} de las ${hora(p.ts).slice(0, 5)} (${fmtKg(p.neto)} kg)? No se borra: queda anulada y no suma.`)) return;
+  const motivo = $('cMot') ? $('cMot').value.trim() : '';
+  cerrarHoja(); p.anulada = !!anular;
+  aplicarCorreccion(p, [{ campo: 'estado', antes: anular ? 'válida' : 'anulada', despues: anular ? 'anulada' : 'válida' }], motivo || (anular ? 'pesada repetida' : ''));
+  toast(anular ? 'Pesada anulada' : 'Anulación deshecha');
 }
 
 // ── Cosechero por QR ──
@@ -1461,10 +1631,26 @@ function usarCodigo(cod, origen) {
     return;
   }
   if (c.activo === false) { est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([60, 60, 60]); decir(c.nombre + ', inactivo'); flujoFijo('mal', `${c.nombre} está inactivo`, 'No puede entregar. Habla con el administrador.'); $('qrInfo').textContent = ''; return; }
+  if (bloqueadoSp(cod) && origen !== 'forzar') {
+    est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([200, 80, 200]); decir(c.nombre + ', bloqueado por sobrepeso');
+    flujoFijo('mal', `${c.nombre}: bloqueado por sobrepeso`, `${sobrepesosDe(cod)} sobrepesos hoy. ${esAdmin() ? 'Puedes desbloquearlo abajo.' : 'Avisa al supervisor.'}`, 8000);
+    $('qrInfo').innerHTML = esAdmin() ? `<div class="fila"><button class="btn chico verde" data-c="${esc(cod)}" onclick="perdonarSp(this.dataset.c)">🔓 Desbloquear por hoy</button></div>` : '';
+    if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
+    return;
+  }
+  const tm = tiempoMinimo(c), prev = ultimaEntrega(c);
+  if (tm && prev && ahora - prev < tm * 60000 && origen !== 'forzar') {
+    const falta = Math.max(1, Math.ceil((tm * 60000 - (ahora - prev)) / 60000));
+    est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([60, 60, 60]); decir(`${c.nombre}, todavía no. Faltan ${falta} minutos`);
+    flujoFijo('mal', `${c.nombre}: muy pronto`, `Última entrega hace ${Math.floor((ahora - prev) / 60000)} min · mínimo ${fmtMin(tm)} min · faltan ${falta} min`, 8000);
+    $('qrInfo').innerHTML = esAdmin() ? `<div class="fila"><button class="btn chico" data-c="${esc(cod)}" onclick="usarCodigo(this.dataset.c, 'forzar')">Pesar igual (queda marcada)</button></div>` : '';
+    if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
+    return;
+  }
   est.cos = cod; est.desde = ahora; est.avisado = null; est.avisoKg = null; est.spContado = false; est.fijoHasta = 0; if (est.fase !== 'retirar') est.fase = 'qr';
   vibrar(80); beep();
   $('cosActivo').textContent = '👤 ' + nombreVisible(c);
-  $('qrInfo').innerHTML = `${esc(nombreVisible(c))}${esAdmin() && c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${c.cuadrilla ? ' · ' + esc(txtCua(c.cuadrilla)) : ''}${sobrepesos[cod] ? ` · <span style="color:var(--rojo)">${sobrepesos[cod]} sobrepeso(s)</span>` : ''}`;
+  $('qrInfo').innerHTML = `${esc(nombreVisible(c))}${esAdmin() && c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${c.cuadrilla ? ' · ' + esc(txtCua(c.cuadrilla)) : ''}${sobrepesosDe(cod) ? ` · <span style="color:var(--rojo)">${sobrepesosDe(cod)} sobrepeso(s) hoy</span>` : ''}`;
   if (est.fase === 'retirar') flujo('ok', 'Retira la bandeja anterior', c.nombre + ' queda listo para pesar');
   else pintarFlujo();
   if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
@@ -1538,11 +1724,11 @@ function probarVoz() { decir('Juan Pérez, 6,2 kilos'); }
 
 // ── Pesadas (en este celular) ──
 function pintarPesadas() {
-  const h = hoyIso(), ps = pesadas.filter(p => p.dia === h);
-  $('tPes').innerHTML = ps.slice().reverse().map(p => `<tr><td>${hora(p.ts).slice(0, 5)}</td><td title="${p.subida ? 'subida' : 'falta subir'}">${p.subida ? '✓' : '⏳'}</td><td>${esc(p.nombre)}</td><td class="n"><b>${fmtKg(p.neto)}</b></td><td>${esc(p.cuartel || '—')}</td></tr>`).join('') || '<tr><td colspan="5" class="nota">Todavía no hay pesadas hoy.</td></tr>';
+  const h = hoyIso(), todasHoy = pesadas.filter(p => p.dia === h), ps = todasHoy.filter(p => !p.anulada);
+  $('tPes').innerHTML = todasHoy.slice().reverse().map(p => `<tr data-id="${esc(p.id)}" onclick="corregirPesada(this.dataset.id)" style="cursor:pointer${p.anulada ? ';text-decoration:line-through;color:var(--acero)' : ''}"><td>${hora(p.ts).slice(0, 5)}</td><td title="${p.subida ? 'subida' : 'falta subir'}">${p.subida ? '✓' : '⏳'}</td><td>${esc(p.nombre)}${(p.correcciones || []).length ? ' ✏️' : ''}${p.aviso ? ' ⏱️' : ''}</td><td class="n"><b>${fmtKg(p.neto)}</b></td><td>${esc(p.cuartel || '—')}</td></tr>`).join('') || '<tr><td colspan="5" class="nota">Todavía no hay pesadas hoy.</td></tr>';
   const porCos = {}; ps.forEach(p => { porCos[p.cod] = porCos[p.cod] || { n: 0, kg: 0, nombre: p.nombre }; porCos[p.cod].n++; porCos[p.cod].kg += p.neto; });
   const tot = ps.reduce((a, p) => a + p.neto, 0);
-  const otras = [...remotas.entries()].filter(([id]) => !ps.some(p => p.id === id));
+  const otras = [...remotas.entries()].filter(([id, r]) => !r.anulada && !todasHoy.some(p => p.id === id));
   const todas = ps.length + otras.length, kgTodas = tot + otras.reduce((a, [, r]) => a + r.neto, 0), cels = new Set([...remotas.values()].map(r => r.dispositivo).filter(Boolean)); if (ps.length) cels.add(dispositivo);
   $('resumen').innerHTML = (ps.length ? `Este celular: <b>${fmtKg(tot)} kg</b> en ${ps.length} cargas · ${Object.keys(porCos).length} cosecheros` : '')
     + (otras.length ? `<br>Total del día en la app (todos los celulares): <b>${fmtKg(kgTodas)} kg</b> en ${todas} cargas · ${cels.size} celulares` : '');
@@ -1611,12 +1797,12 @@ async function protegerAlmacenamiento() {
   } catch (e) {}
 }
 // Respaldo del celular: archivo CSV (se abre en Excel) con todas las pesadas guardadas en el celular
-const COLS_RESP = ['id', 'dia', 'hora', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'subida'];
+const COLS_RESP = ['id', 'dia', 'hora', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'subida', 'anulada', 'obs', 'aviso'];
 const celdaCsv = v => { const t = v == null ? '' : String(v); return /[;"\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
 function descargar(nombre, contenido, tipo) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([contenido], { type: tipo })); a.download = nombre; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); }
 function respaldoCelular() {
   if (!pesadas.length) { toast('No hay pesadas guardadas en este celular'); return; }
-  const filas = pesadas.slice().sort((a, b) => a.ts - b.ts).map(p => COLS_RESP.map(k => k === 'hora' ? hora(p.ts) : k === 'subida' ? (p.subida ? 'sí' : 'NO') : k === 'tara' || k === 'bruto' || k === 'neto' ? String(p[k]).replace('.', ',') : p[k]).map(celdaCsv).join(';'));
+  const filas = pesadas.slice().sort((a, b) => a.ts - b.ts).map(p => COLS_RESP.map(k => k === 'hora' ? hora(p.ts) : k === 'subida' ? (p.subida ? 'sí' : 'NO') : k === 'anulada' ? (p.anulada ? 'sí' : '') : k === 'tara' || k === 'bruto' || k === 'neto' ? String(p[k]).replace('.', ',') : p[k]).map(celdaCsv).join(';'));
   const f = new Date(), sello = `${hoyIso()}_${String(f.getHours()).padStart(2, '0')}${String(f.getMinutes()).padStart(2, '0')}`;
   descargar(`cerezas-respaldo_${(sesion && sesion.nombre || 'celular').replace(/\s+/g, '-')}_${sello}.csv`, '﻿' + COLS_RESP.join(';') + '\n' + filas.join('\n'), 'text/csv;charset=utf-8');
   toast(`💾 Respaldo con ${pesadas.length} pesadas guardado en Descargas`);
@@ -1645,7 +1831,8 @@ async function subirRespaldoCel(f) {
     const numero = v => { const n = Number(String(v || '').replace(',', '.')); return isFinite(n) ? n : null; };
     const ps = filas.map(r => { const o = {}; cab.forEach((k, i) => { o[k] = r[i]; }); return o; }).filter(o => o.id && o.ts).map(o => ({
       id: o.id, ts: Number(o.ts), dia: o.dia, cod: o.cod, cosecheroId: o.cosecheroId || '', numero: numero(o.numero), nombre: o.nombre, cuadrilla: o.cuadrilla || '', cuartel: o.cuartel || '', variedad: o.variedad || '', especie: o.especie || '',
-      envase: o.envase || '', tara: numero(o.tara), bruto: numero(o.bruto), neto: numero(o.neto), netoBalanza: o.netoBalanza === 'true', pesador: o.pesador || '', balanza: o.balanza || '' }));
+      envase: o.envase || '', tara: numero(o.tara), bruto: numero(o.bruto), neto: numero(o.neto), netoBalanza: o.netoBalanza === 'true', pesador: o.pesador || '', balanza: o.balanza || '',
+      anulada: o.anulada === 'sí' || o.anulada === 'true', obs: o.obs || '', aviso: o.aviso || '' }));
     if (!ps.length) { toast('El archivo no tiene pesadas'); return; }
     if (!confirm(`Subir ${ps.length} pesadas del respaldo "${f.name}"? Las que ya están en la app no se duplican.`)) return;
     const ahora = Date.now();
@@ -1665,8 +1852,8 @@ async function respaldoCompleto() {
     const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('dia', '>=', d1), where('dia', '<=', d2))), 60000);
     const ps = s.docs.map(d => d.data()).sort((a, b) => (a.ts || 0) - (b.ts || 0));
     const hojaCos = cosecheros.slice().sort((a, b) => (a.numero || 1e9) - (b.numero || 1e9)).map(c => ({ 'N°': c.numero || '', 'Nombre y apellido': c.nombre, RUT: c.rut || '', Cuadrilla: c.cuadrilla || '', Banco: (pagoC[c.id] || {}).banco || '', 'N° de cuenta': (pagoC[c.id] || {}).cuenta || '', 'Código QR': c.codigo || '', Activo: c.activo === false ? 'no' : 'sí' }));
-    const hojaPes = ps.map(p => ({ Fecha: p.dia, Hora: hora(p.ts), 'N°': p.numero || '', Cosechero: p.nombre, Cuadrilla: p.cuadrilla || '', Cuartel: p.cuartel || '', Variedad: p.variedad || '', Envase: p.envase || '', 'Tara (kg)': p.tara, 'Bruto (kg)': p.bruto, 'Neto (kg)': p.neto, Pesador: p.pesador || '', Balanza: p.balanza || '', Id: p.id || '' }));
-    const tot = {}; ps.forEach(p => { const k = p.cosecheroId || p.cod; tot[k] = tot[k] || { 'N°': p.numero || '', Cosechero: p.nombre, Cuadrilla: p.cuadrilla || '', Entregas: 0, 'Kilos netos': 0 }; tot[k].Entregas++; tot[k]['Kilos netos'] = Math.round((tot[k]['Kilos netos'] + (Number(p.neto) || 0)) * 100) / 100; });
+    const hojaPes = ps.map(p => ({ Fecha: p.dia, Hora: hora(p.ts), 'N°': p.numero || '', Cosechero: p.nombre, Cuadrilla: p.cuadrilla || '', Cuartel: p.cuartel || '', Variedad: p.variedad || '', Envase: p.envase || '', 'Tara (kg)': p.tara, 'Bruto (kg)': p.bruto, 'Neto (kg)': p.neto, Pesador: p.pesador || '', Balanza: p.balanza || '', Anulada: p.anulada ? 'sí' : '', Observaciones: [p.obs, p.aviso].filter(Boolean).join(' · '), Id: p.id || '' }));
+    const tot = {}; ps.filter(p => !p.anulada).forEach(p => { const k = p.cosecheroId || p.cod; tot[k] = tot[k] || { 'N°': p.numero || '', Cosechero: p.nombre, Cuadrilla: p.cuadrilla || '', Entregas: 0, 'Kilos netos': 0 }; tot[k].Entregas++; tot[k]['Kilos netos'] = Math.round((tot[k]['Kilos netos'] + (Number(p.neto) || 0)) * 100) / 100; });
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Object.values(tot).sort((a, b) => (a['N°'] || 1e9) - (b['N°'] || 1e9))), 'Kilos por cosechero');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hojaPes), 'Pesadas');
@@ -1682,7 +1869,7 @@ async function respaldoCompleto() {
 // todos los celulares, que llegan por la suscripción): así no se gastan lecturas extra. Un solo celular envía cada vez
 // (reserva en config/cerezas_envio). Desde la hora de cierre, Netlify revisa cada hora y manda el día completo si quedó
 // algo sin enviar, aunque nadie tenga la app abierta.
-const COLS_INF = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo'];
+const COLS_INF = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso'];
 let envio = {}, enviandoInf = false, ultimoIntentoEnvio = 0, tEnvio = 0, correoListo = null, pdfDia = null;
 function pesadasDelDia(dia) {
   const m = new Map();
@@ -1706,14 +1893,14 @@ async function revisarEnvio(motivo) {
     if (e.error && ahora - (e.intento || 0) < 900000) return;   // si falló (ej. falta la clave del correo), espera 15 min
   }
   const ps = pesadasDelDia(dia);
-  if (!manual && (!ps.length || (e.dia === dia && (e.n || 0) >= ps.length))) return;
+  if (!manual && (!ps.length || (e.dia === dia && (e.nTotal || e.n || 0) >= ps.length))) return;
   ultimoIntentoEnvio = ahora; enviandoInf = true; pintarEnvio();
   const ref = doc(db, 'config', 'cerezas_envio');
   try {
     if (!manual) {
       const mio = await conTimeout(runTransaction(db, async tx => {
         const s = await tx.get(ref), x = s.exists() ? s.data() : {}, t = Date.now();
-        if (t - (x.reservado || 0) < 180000 || t - (x.ultimo || 0) < cada || (x.dia === dia && (x.n || 0) >= ps.length)) return false;
+        if (t - (x.reservado || 0) < 180000 || t - (x.ultimo || 0) < cada || (x.dia === dia && (x.nTotal || x.n || 0) >= ps.length)) return false;
         tx.set(ref, { reservado: t, reservadoPor: dispositivo }, { merge: true }); return true;
       }), 15000);
       if (!mio) return;
@@ -1779,7 +1966,7 @@ function latido(extra) {
   if (!navigator.onLine) return;
   const h = hoyIso(), ps = pesadas.filter(p => p.dia === h);
   const d = { pesador: sesion ? sesion.nombre : '', rol: sesion ? sesion.rol : '', modelo: modeloCel, version: VERSION, visto: Date.now(),
-    pendientes: pendientes().length, ultimaSubida: ultimaSubida || null, cargasHoy: ps.length, kgHoy: Math.round(ps.reduce((a, p) => a + p.neto, 0) * 100) / 100, dia: h,
+    pendientes: pendientes().length, ultimaSubida: ultimaSubida || null, cargasHoy: ps.filter(p => !p.anulada).length, kgHoy: Math.round(ps.reduce((a, p) => a + (p.anulada ? 0 : p.neto), 0) * 100) / 100, dia: h,
     balanza: con.modo ? (con.nombre || 'conectada') : '', balanzaAsignada: (sesion && balanzaDe(sesion.nombre) || {}).nombre || '' };
   setDoc(doc(db, 'cerezas_celulares', dispositivo), Object.assign(d, extra || {}), { merge: true }).catch(e => console.warn('latido', e));
 }
@@ -1818,7 +2005,7 @@ function limpiarAntiguas() {
   pesadas = pesadas.filter(p => !p.subida || p.ts >= lim);
   if (pesadas.length !== antes) LS.set('pesadas', pesadas);
 }
-function borrarPesadas() { const n = pendientes().length; if (!esAdmin() || !confirm(n ? `Ojo: hay ${n} registros sin subir y se perderían. ¿Borrar igual las pesadas de este celular?` : '¿Borrar las pesadas guardadas en este celular? (ya están subidas a la app)')) return; pesadas = []; sobrepesos = {}; LS.set('pesadas', pesadas); LS.set('sobrepesos', sobrepesos); pintarPesadas(); }
+function borrarPesadas() { const n = pendientes().length; if (!esAdmin() || !confirm(n ? `Ojo: hay ${n} registros sin subir y se perderían. ¿Borrar igual las pesadas de este celular?` : '¿Borrar las pesadas guardadas en este celular? (ya están subidas a la app)')) return; pesadas = []; LS.set('pesadas', pesadas); pintarPesadas(); }
 function simular() { const t = $('simTrama').value.trim(); if (!t) return; recibirTexto(t + '\r\n', enc.encode(t + '\r\n')); }
 
 // ═════════════════════════════ INICIO ═════════════════════════════
@@ -1838,6 +2025,7 @@ window.addEventListener('offline', estadoRed);
 // Funciones que usan los botones de la página
 Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
+  usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
   abrirOrden, ordenManualOk, ordenSaltar, ordenRepasar, cerrarOrden, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
   respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,

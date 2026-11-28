@@ -17,7 +17,7 @@ export default async function handler() {
     const dia = diaChile(), estado = (await fsGet('config/cerezas_envio')) || {};
     const n = await fsContarDia(dia);
     if (!n) return;
-    if (estado.dia === dia && (estado.n || 0) >= n) { console.log(`Cierre ${dia}: el último envío ya tenía las ${n} pesadas`); return; }
+    if (estado.dia === dia && (estado.nTotal || estado.n || 0) >= n) { console.log(`Cierre ${dia}: el último envío ya tenía las ${n} pesadas`); return; }
     const pesadas = await fsPesadasDia(dia);
     const inf = armarInforme({ dia, pesadas, motivo: 'cierre' });
     const res = await enviarInforme(inf, ci);
