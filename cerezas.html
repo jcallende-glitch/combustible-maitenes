@@ -217,7 +217,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     <div class="card">
       <h2><span>📦 Envases</span><button class="btn chico" onclick="editarEnvase()">＋ Envase</button></h2>
       <div id="listaEnv"></div>
-      <div class="nota" style="margin-top:6px">Tara = peso del envase vacío. Mínimo y máximo son del peso neto (solo fruta). Sobre el máximo no se registra.</div>
+      <div class="nota" style="margin-top:6px">Tara = peso del envase vacío, en gramos. Mínimo y máximo son kilos netos (solo fruta). Sobre el máximo no se registra.</div>
     </div>
     <div class="card">
       <h2><span>🌳 Cuarteles</span><button class="btn chico" onclick="editarCuartel()">＋ Cuartel</button></h2>
@@ -282,7 +282,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 //
 // Datos:
 //   config/cerezas        { especies[], variedades[{id,nombre,especie}], cuarteles[{id,nombre,variedad,activo}],
-//                           envases[{id,nombre,tara,min,max,activo}], balanzas[{id,nombre}],
+//                           envases[{id,nombre,tara (kg; se ingresa en gramos),min,max,activo}], balanzas[{id,nombre}],
 //                           pesadores[{nombre,balanza}], ajustes{estabS,umbral,esperaQr,avisoMin,subirMin} }
 //   config/pines_cerezas  { nombre: pin }   (PIN de cada pesador)
 //   cerezas_cosecheros    { nombre, rut, codigo (texto del QR), activo, creado, por, editado }
@@ -297,7 +297,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '2.4';
+const VERSION = '2.5';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -354,6 +354,8 @@ const esAdmin = () => !!(sesion && sesion.rol === 'admin');
 const $ = id => document.getElementById(id);
 const hoyIso = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 const fmtKg = (v, dec = 2) => v == null || !isFinite(v) ? '—' : Number(v).toLocaleString('es-CL', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+const fmtKgV = v => v == null || !isFinite(v) ? '—' : Number(v).toLocaleString('es-CL', { minimumFractionDigits: 1, maximumFractionDigits: 3 });
+const fmtG = kg => kg == null || !isFinite(kg) ? '—' : (Math.round(kg * 10000) / 10).toLocaleString('es-CL', { maximumFractionDigits: 1 }) + ' g';
 const fmtVoz = v => (Math.round(v * 100) / 100).toLocaleString('es-CL', { maximumFractionDigits: 2 });
 const hora = t => new Date(t).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -516,10 +518,10 @@ function pintarJornada() {
   $('balAsig').textContent = b ? 'balanza ' + b.nombre : '';
   const partes = [];
   if (v) partes.push(`Variedad <b>${esc(v.nombre)}</b> · ${esc(v.especie || 'Cereza')}`);
-  if (env) partes.push(`Envase: tara ${fmtKg(env.tara)} kg · neto entre ${fmtKg(env.min, 1)} y ${fmtKg(env.max, 1)} kg`);
+  if (env) partes.push(`Envase: tara ${fmtG(env.tara)} · neto entre ${fmtKgV(env.min)} y ${fmtKgV(env.max)} kg`);
   $('jornadaInfo').innerHTML = !envases.length ? `<span style="color:var(--rojo)">Falta configurar al menos un envase${esAdmin() ? ' (⚙️ Configuración)' : ': avisa al administrador'}.</span>`
     : partes.join('<br>') + (cuarteles.length && !c ? '<br><span style="color:#8A5A00">Elige el cuartel donde están cosechando.</span>' : '');
-  $('vTara').textContent = env ? fmtKg(env.tara) : '—';
+  $('vTara').textContent = env ? fmtG(env.tara) : '—';
 }
 
 // ═════════════════════════════ COSECHEROS ═════════════════════════════
@@ -602,7 +604,7 @@ function cerrarSerie() { cerrarCamara(camSerie); $('capa-serie').classList.remov
 function pintarConfig() {
   if (!$('listaEnv')) return;
   const it = (fn, id, t, s, inact) => `<div class="item" onclick="${fn}('${esc(id)}')"><div style="min-width:0"><div class="t">${t}${inact ? '<span class="chip">inactivo</span>' : ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div><span class="d">›</span></div>`;
-  $('listaEnv').innerHTML = cfgC.envases.map(e => it('editarEnvase', e.id, esc(e.nombre), `tara ${fmtKg(e.tara)} kg · neto ${fmtKg(e.min, 1)} a ${fmtKg(e.max, 1)} kg`, e.activo === false)).join('') || '<div class="vacio">Sin envases. Agrega al menos uno para poder pesar.</div>';
+  $('listaEnv').innerHTML = cfgC.envases.map(e => it('editarEnvase', e.id, esc(e.nombre), `tara ${fmtG(e.tara)} · neto ${fmtKgV(e.min)} a ${fmtKgV(e.max)} kg`, e.activo === false)).join('') || '<div class="vacio">Sin envases. Agrega al menos uno para poder pesar.</div>';
   $('listaCua').innerHTML = cfgC.cuarteles.slice().sort((a, b) => cmpEs(a.nombre, b.nombre)).map(c => { const v = variedadDe(c.variedad); return it('editarCuartel', c.id, esc(c.nombre), v ? esc(v.nombre) + ' · ' + esc(v.especie || '') : '<span style="color:var(--rojo)">sin variedad</span>', c.activo === false); }).join('') || '<div class="vacio">Sin cuarteles.</div>';
   $('listaVar').innerHTML = cfgC.variedades.slice().sort((a, b) => cmpEs(a.especie + a.nombre, b.especie + b.nombre)).map(v => it('editarVariedad', v.id, esc(v.nombre), esc(v.especie || ''), false)).join('') || '<div class="vacio">Sin variedades (ej. Lapins, Regina, Santina).</div>';
   $('txtEspecies').textContent = 'Especies: ' + cfgC.especies.join(', ');
@@ -622,14 +624,16 @@ function editarEnvase(id) {
   const e = id ? cfgC.envases.find(x => x.id === id) : null;
   abrirHoja(`<h3>${e ? 'Editar envase' : 'Nuevo envase'}</h3>
     <label class="l">Nombre</label><input id="fNombre" value="${esc(e ? e.nombre : '')}" placeholder="ej. Bandeja cosechera">
-    <div class="grid3"><div><label class="l">Tara (kg)</label><input id="fTara" type="number" step="0.01" inputmode="decimal" value="${e ? e.tara : ''}"></div><div><label class="l">Mín. neto</label><input id="fMin" type="number" step="0.01" inputmode="decimal" value="${e ? e.min : ''}"></div><div><label class="l">Máx. neto</label><input id="fMax" type="number" step="0.01" inputmode="decimal" value="${e ? e.max : ''}"></div></div>
+    <div class="grid3"><div><label class="l">Tara (gramos)</label><input id="fTara" type="text" inputmode="decimal" placeholder="ej. 450,5" value="${e ? String(Math.round(e.tara * 10000) / 10).replace('.', ',') : ''}"></div><div><label class="l">Mín. neto (kg)</label><input id="fMin" type="text" inputmode="decimal" placeholder="ej. 5,25" value="${e ? String(e.min).replace('.', ',') : ''}"></div><div><label class="l">Máx. neto (kg)</label><input id="fMax" type="text" inputmode="decimal" placeholder="ej. 6,8" value="${e ? String(e.max).replace('.', ',') : ''}"></div></div>
+    <div class="nota" style="margin-top:6px">La tara va en gramos y el mínimo y máximo en kilos de fruta; todos aceptan decimales con coma o punto (ej. 450,5 g · 5,25 kg · 6,8 kg).</div>
     ${e ? `<label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="fActivo"${e.activo !== false ? ' checked' : ''}> activo</label>` : ''}
     ${pie(e ? `borrarDeLista('envases','${esc(e.id)}')` : '', `guardarEnvase('${e ? esc(e.id) : ''}')`)}`);
 }
 function guardarEnvase(id) {
-  const nombre = $('fNombre').value.trim(), tara = num($('fTara').value), min = num($('fMin').value), max = num($('fMax').value);
+  const nombre = $('fNombre').value.trim(), taraG = num($('fTara').value), min = num($('fMin').value), max = num($('fMax').value), tara = Math.round(taraG * 10) / 10000;
   if (!nombre) { toast('Falta el nombre'); return; }
-  if (!(tara >= 0) || !(min >= 0) || !(max > 0)) { toast('Revisa tara, mínimo y máximo'); return; }
+  if (!(taraG >= 0) || !(min >= 0) || !(max > 0)) { toast('Revisa tara, mínimo y máximo'); return; }
+  if (taraG > 0 && taraG < 20 && !confirm(`¿La tara es ${String(taraG).replace('.', ',')} gramos? (va en gramos, no en kilos)`)) return;
   if (min > max) { toast('El mínimo no puede ser mayor que el máximo'); return; }
   const act = $('fActivo'), env = { id: id || uid(), nombre, tara, min, max, activo: act ? act.checked : true };
   const lista = id ? cfgC.envases.map(x => x.id === id ? env : x) : [...cfgC.envases, env];
@@ -939,13 +943,13 @@ function evaluar() {
     if (nuevoAviso('max')) {
       if (!est.spContado) { est.spContado = true; sobrepesos[est.cos] = (sobrepesos[est.cos] || 0) + 1; LS.set('sobrepesos', sobrepesos); }
       const c = porCodigo(est.cos);
-      flujo('mal', `Sobrepeso: ${fmtKg(n)} kg (máx. ${fmtKg(e.max)})`, 'Saca fruta y vuelve a pesar · sobrepeso n° ' + sobrepesos[est.cos] + (c ? ' de ' + c.nombre : ''));
+      flujo('mal', `Sobrepeso: ${fmtKg(n)} kg (máx. ${fmtKgV(e.max)})`, 'Saca fruta y vuelve a pesar · sobrepeso n° ' + sobrepesos[est.cos] + (c ? ' de ' + c.nombre : ''));
       decir(`Sobrepeso, ${fmtVoz(n)} kilos. Saque fruta`); vibrar([120, 80, 120]);
     }
     return;
   }
   if (aj().avisoMin && n < e.min) {
-    if (nuevoAviso('min')) { flujo('mal', `Bajo el mínimo: ${fmtKg(n)} kg (mín. ${fmtKg(e.min)})`, 'Completa la bandeja y vuelve a pesar'); decir(`Peso bajo, ${fmtVoz(n)} kilos`); }
+    if (nuevoAviso('min')) { flujo('mal', `Bajo el mínimo: ${fmtKg(n)} kg (mín. ${fmtKgV(e.min)})`, 'Completa la bandeja y vuelve a pesar'); decir(`Peso bajo, ${fmtVoz(n)} kilos`); }
     return;
   }
   registrar(n);
