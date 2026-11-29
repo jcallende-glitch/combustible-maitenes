@@ -24,6 +24,9 @@ const MAX_BUSQUEDAS = 15, MAX_VUELTAS = 8;
 const CL = ['redagricola.com', 'df.cl', 'portalfruticola.com', 'simfruit.cl', 'freshfruitportal.com'];
 const GRANOS = ['usda.gov', 'fas.usda.gov', 'ers.usda.gov', 'igc.int', 'amis-outlook.org', 'fao.org', 'world-grain.com', 'farmdoc.illinois.edu', 'dtnpf.com', 'barchart.com', 'agriculture.com',
   'bcr.com.ar', 'bolsadecereales.com', 'infocampo.com.ar', 'agrositio.com.ar', 'cotrisa.cl', 'mundoagro.cl', 'redagricola.com', 'df.cl'];
+const FERTI = ['dtnpf.com', 'farmdoc.illinois.edu', 'worldbank.org', 'fertilizer.org', 'argusmedia.com', 'crugroup.com', 'profercy.com', 'fertilizerdaily.com', 'world-grain.com', 'agweb.com', 'agriculture.com',
+  'infocampo.com.ar', 'agrositio.com.ar', 'bcr.com.ar', 'redagricola.com', 'mundoagro.cl', 'df.cl'];
+const ENERGIA_CL = ['cne.cl', 'energia.gob.cl', 'sec.cl', 'coordinador.cl', 'revistaei.cl', 'df.cl', 'latercera.com', 'biobiochile.cl', 'emol.com', 'cooperativa.cl', 'elmostrador.cl'];
 const CONGELADOS = ['chilealimentos.com', 'freshplaza.com', 'fruitnet.com', 'foodnavigator.com', 'quickfrozenfoods.com', 'thepacker.com', 'vegetablegrowersnews.com', 'nass.usda.gov', 'ers.usda.gov', 'fas.usda.gov', 'tridge.com', 'agraria.pe', ...CL];
 export const PRODUCTOS = {
   avellana: {
@@ -138,6 +141,75 @@ export const PRODUCTOS = {
 7. Clima en las zonas productoras.`,
     ejemploPrecio: 'Ej: "Precio raíz de achicoria Bélgica (€/t)", "Contrato Orafti Chile ($/t)".',
   },
+  nitrogeno: {
+    nombre: 'Fertilizante: nitrógeno (N)', doc: '_mercado_nitrogeno', insumo: true,
+    temas: ['Urea y nitrogenados: precios', 'Gas natural y amoníaco', 'China e India', 'Rusia, Medio Oriente y oferta', 'Chile: precios y abastecimiento', 'Dólar y fletes', 'Otro'],
+    fuentes: [...FERTI, 'yara.com', 'sqm.com', 'cfindustries.com'],
+    situacion: 'Compra fertilizantes nitrogenados (urea, nitrato de amonio, salitre, UAN y mezclas) para trigo, maíz, canola, avellano y otros cultivos en Chile; los compra a distribuidores que importan. Le interesa saber si conviene comprar antes o esperar.',
+    referencia: 'el precio que pagará en Chile por la urea y otros nitrogenados en los próximos meses',
+    tareas: `1. Precios internacionales de la urea (Medio Oriente, Egipto, Brasil, NOLA en EE.UU.), nitrato de amonio y UAN, y su tendencia.
+2. Gas natural (TTF Europa, Henry Hub) y amoníaco: costos de producción.
+3. China (restricciones a la exportación de urea) e India (licitaciones de compra).
+4. Rusia, Medio Oriente y otros: oferta, sanciones, plantas detenidas o nuevas.
+5. Chile: precios al agricultor, abastecimiento, importaciones (SQM, Yara y distribuidores).
+6. Dólar y fletes marítimos.`,
+    ejemploPrecio: 'Ej: "Urea granular FOB Medio Oriente (US$/t)", "Urea NOLA (US$/t)", "Urea en Chile ($/saco o $/t)".',
+  },
+  fosforo: {
+    nombre: 'Fertilizante: fósforo (P)', doc: '_mercado_fosforo', insumo: true,
+    temas: ['DAP, MAP y superfosfato: precios', 'Roca fosfórica, azufre y amoníaco', 'China e India', 'Marruecos y otros productores', 'Chile: precios y abastecimiento', 'Dólar y fletes', 'Otro'],
+    fuentes: [...FERTI, 'ocpgroup.ma', 'mosaicco.com'],
+    situacion: 'Compra fertilizantes fosfatados (superfosfato triple, fosfato diamónico DAP, fosfato monoamónico MAP y mezclas) para la siembra de sus cultivos en Chile, a distribuidores que importan. Le interesa saber si conviene comprar antes o esperar.',
+    referencia: 'el precio que pagará en Chile por el superfosfato triple, DAP y MAP en los próximos meses',
+    tareas: `1. Precios internacionales del DAP, MAP y superfosfato triple (Marruecos, EE.UU., Brasil, China) y su tendencia.
+2. Roca fosfórica, azufre y amoníaco: costos de producción.
+3. China (cuotas de exportación) e India (compras y subsidios).
+4. Marruecos (OCP), Arabia Saudita (Ma'aden), Rusia y EE.UU. (Mosaic): oferta.
+5. Chile: precios al agricultor y abastecimiento.
+6. Dólar y fletes marítimos.`,
+    ejemploPrecio: 'Ej: "DAP FOB Marruecos (US$/t)", "MAP Brasil CFR (US$/t)", "Superfosfato triple en Chile ($/t)".',
+  },
+  potasio: {
+    nombre: 'Fertilizante: potasio (K)', doc: '_mercado_potasio', insumo: true,
+    temas: ['Muriato y sulfato de potasio: precios', 'Canadá, Rusia y Bielorrusia', 'China e India: contratos', 'Chile: SQM y abastecimiento', 'Dólar y fletes', 'Otro'],
+    fuentes: [...FERTI, 'nutrien.com', 'sqm.com', 'canpotex.com', 'kpluss.com'],
+    situacion: 'Compra fertilizantes potásicos (muriato de potasio, sulfato de potasio, nitrato de potasio y mezclas) para sus cultivos y el huerto de avellanos en Chile. Chile produce potasio (SQM en el salar de Atacama). Le interesa saber si conviene comprar antes o esperar.',
+    referencia: 'el precio que pagará en Chile por el muriato de potasio y otros potásicos en los próximos meses',
+    tareas: `1. Precios internacionales del muriato de potasio (MOP) y del sulfato de potasio (SOP), Brasil CFR, Sudeste Asiático, EE.UU., y su tendencia.
+2. Canadá (Nutrien, Canpotex), Rusia y Bielorrusia (Uralkali, Belaruskali, sanciones): oferta.
+3. China e India: contratos anuales de compra y su precio.
+4. Chile: SQM, nitrato de potasio, precios al agricultor y abastecimiento.
+5. Dólar y fletes marítimos.`,
+    ejemploPrecio: 'Ej: "Muriato de potasio Brasil CFR (US$/t)", "Contrato China MOP (US$/t)", "Muriato en Chile ($/t)".',
+  },
+  electricidad: {
+    nombre: 'Energía eléctrica', doc: '_mercado_electricidad', insumo: true,
+    temas: ['Tarifas reguladas', 'Costo marginal y generación', 'Hidrología y clima', 'Combustibles para generar', 'Política y subsidios', 'Cooperativas y distribución (Copelec)', 'Otro'],
+    fuentes: [...ENERGIA_CL, 'copelec.cl', 'acera.cl', 'generadoras.cl', 'acenor.cl'],
+    situacion: 'Paga electricidad como cliente regulado de la cooperativa Copelec (Ñuble) para el riego (bombas y pivotes) y las instalaciones del campo. Le interesa cómo van a cambiar las tarifas eléctricas reguladas en Chile y el costo de la energía en las horas de punta.',
+    referencia: 'la tarifa eléctrica que pagará en los próximos meses como cliente regulado agrícola en Ñuble',
+    tareas: `1. Tarifas reguladas: decretos de precio de nudo promedio y de distribución, alzas programadas (fin del congelamiento de tarifas), fechas de aplicación.
+2. Costo marginal del sistema y generación: renovables, vertimiento, transmisión.
+3. Hidrología y clima: lluvias, nieve, embalses.
+4. Combustibles para generar: gas natural licuado, carbón, diésel.
+5. Política y subsidios: subsidio eléctrico, cambios legales, compensaciones.
+6. Cooperativas y distribución: noticias de Copelec y de las tarifas de distribución en Ñuble.`,
+    ejemploPrecio: 'Ej: "Precio de nudo promedio ($/kWh)", "Costo marginal Charrúa ($/kWh o US$/MWh)", "Tarifa BT/AT ($/kWh)".',
+  },
+  diesel: {
+    nombre: 'Diésel', doc: '_mercado_diesel', insumo: true,
+    temas: ['Petróleo crudo', 'Diésel internacional', 'Chile: precio ENAP y MEPCO', 'Impuestos', 'OPEP+ y geopolítica', 'Dólar', 'Otro'],
+    fuentes: ['enap.cl', 'cne.cl', 'energia.gob.cl', 'hacienda.cl', 'eia.gov', 'iea.org', 'opec.org', 'oilprice.com', 'df.cl', 'latercera.com', 'biobiochile.cl', 'emol.com', 'cooperativa.cl'],
+    situacion: 'Compra petróleo diésel para los tractores, cosechadoras y camionetas del campo (estanque propio). En Chile el precio lo fija semanalmente ENAP según los precios internacionales, con el mecanismo de estabilización MEPCO y el impuesto específico. Le interesa saber si el diésel va a subir o bajar para decidir cuándo llenar el estanque.',
+    referencia: 'el precio del diésel en Chile en las próximas semanas y meses',
+    tareas: `1. Petróleo crudo: Brent y WTI, tendencia y pronósticos.
+2. Diésel internacional: precio del diésel en la Costa del Golfo de EE.UU. (referencia para Chile), márgenes de refinación.
+3. Chile: informe semanal de ENAP, cambios de precio del diésel, MEPCO y su parámetro.
+4. Impuestos: impuesto específico al diésel, cambios legales, recuperación.
+5. OPEP+ y geopolítica: cuotas de producción, conflictos, sanciones.
+6. Dólar: tipo de cambio en Chile.`,
+    ejemploPrecio: 'Ej: "Brent (US$/barril)", "Diésel Costa del Golfo (US$/galón)", "Diésel Chile ENAP ($/m³ o $/L)".',
+  },
   semillas: {
     nombre: 'Semillas (canola, girasol y otras)', doc: '_mercado_semillas',
     temas: ['Chile: industria semillera', 'Empresas y contratos', 'Canola y raps', 'Girasol', 'Maíz y otras semillas', 'Precios de los granos', 'Hemisferio norte: stocks y clima', 'Regulación y comercio', 'Otro'],
@@ -173,7 +245,7 @@ function herramienta(P) {
             type: 'object',
             properties: {
               tema: { type: 'string', enum: P.temas },
-              efecto: { type: 'string', enum: ['alza', 'baja', 'neutro'], description: 'Efecto probable sobre el precio para el productor.' },
+              efecto: { type: 'string', enum: ['alza', 'baja', 'neutro'], description: P.insumo ? 'Efecto probable sobre el precio de este insumo (alza = más caro).' : 'Efecto probable sobre el precio para el productor.' },
               titulo: { type: 'string', description: 'Frase corta (máx. 12 palabras).' },
               detalle: { type: 'string', description: 'El dato con cifras, en 1 o 2 frases.' },
               fecha: { type: 'string', description: 'Fecha de la noticia o del dato, AAAA-MM-DD.' },
@@ -212,7 +284,7 @@ function textoPrevio(u) {
   (u.precios || []).slice(0, 8).forEach(x => l.push(`- Precio: ${x.mercado} = ${x.moneda} ${x.valor}/${x.unidad}${x.fecha ? ' (' + x.fecha + ')' : ''}`));
   return l.join('\n').slice(0, 3000);
 }
-const prompt = (P, hoy, dias, contexto, conLista, previo) => `Eres analista de mercados agrícolas y trabajas para un productor chileno (Agrícola Los Maitenes, Bulnes, región de Ñuble). Producto: ${P.nombre}.
+const prompt = (P, hoy, dias, contexto, conLista, previo) => `Eres analista de mercados agrícolas y trabajas para un productor chileno (Agrícola Los Maitenes, Bulnes, región de Ñuble). ${P.insumo ? 'Insumo que compra' : 'Producto'}: ${P.nombre}.
 ${P.situacion}
 
 Hoy es ${hoy}. Lo que ya tiene la app sobre este producto (úsalo para relacionar lo demás; no hace falta buscarlo de nuevo):
@@ -228,7 +300,7 @@ Reglas:
 - Cada factor y cada precio con su fuente, su fecha y su enlace. No inventes cifras; si no encuentras algo, ponlo en sin_novedad.
 - Prefiere datos de los últimos ${dias} días; si usas algo más antiguo, dilo en el detalle.
 - Si conviertes monedas, di qué tipo de cambio usaste.
-- Indica para cada factor si empuja el precio para el productor al alza, a la baja o es neutro.
+- ${P.insumo ? 'Indica para cada factor si empuja el precio de este insumo al alza (más caro), a la baja o es neutro, y en el resumen di si conviene comprar antes o esperar.' : 'Indica para cada factor si empuja el precio para el productor al alza, a la baja o es neutro.'}
 - Escribe en español de Chile, claro y breve, para alguien que no es experto en mercados.${previo ? '\n- Como hay revisión anterior, llena el campo cambios: qué es nuevo, qué precios subieron o bajaron y si la perspectiva cambia y por qué.' : ''}
 Cuando termines, entrega todo usando la herramienta entregar_panorama (una sola vez).`;
 
