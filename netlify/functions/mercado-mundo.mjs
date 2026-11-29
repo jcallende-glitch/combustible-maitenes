@@ -165,6 +165,7 @@ function herramienta(P) {
       properties: {
         resumen: { type: 'string', description: `3 a 6 frases en español de Chile: qué está pasando en el mundo y qué significa para ${P.referencia}.` },
         perspectiva: { type: 'string', enum: ['alza', 'baja', 'estable', 'incierta'], description: 'Hacia dónde apunta el precio de referencia en los próximos meses.' },
+        cambios: { type: 'string', description: 'Solo si hay revisión anterior: 2 a 4 frases sobre qué cambió desde esa revisión (datos nuevos, precios que subieron o bajaron, si cambia la perspectiva y por qué).' },
         confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
         factores: {
           type: 'array', description: 'Hechos concretos y recientes, uno por elemento, del más importante al menos importante (máximo 14).',
@@ -203,13 +204,24 @@ function herramienta(P) {
   };
 }
 
-const prompt = (P, hoy, dias, contexto, conLista) => `Eres analista de mercados agrícolas y trabajas para un productor chileno (Agrícola Los Maitenes, Bulnes, región de Ñuble). Producto: ${P.nombre}.
+// Resumen de la revisión anterior, para que la IA diga qué cambió
+function textoPrevio(u) {
+  if (!u || !u.fecha) return '';
+  const l = [`Fecha: ${u.fecha} · perspectiva: ${u.perspectiva} (confianza ${u.confianza})`, `Resumen: ${u.resumen || ''}`];
+  (u.factores || []).slice(0, 10).forEach(f => l.push(`- [${f.efecto}] ${f.titulo}${f.detalle ? ': ' + f.detalle : ''} (${f.fuente || ''}${f.fecha ? ', ' + f.fecha : ''})`));
+  (u.precios || []).slice(0, 8).forEach(x => l.push(`- Precio: ${x.mercado} = ${x.moneda} ${x.valor}/${x.unidad}${x.fecha ? ' (' + x.fecha + ')' : ''}`));
+  return l.join('\n').slice(0, 3000);
+}
+const prompt = (P, hoy, dias, contexto, conLista, previo) => `Eres analista de mercados agrícolas y trabajas para un productor chileno (Agrícola Los Maitenes, Bulnes, región de Ñuble). Producto: ${P.nombre}.
 ${P.situacion}
 
 Hoy es ${hoy}. Lo que ya tiene la app sobre este producto (úsalo para relacionar lo demás; no hace falta buscarlo de nuevo):
 ${contexto || 'sin datos'}
 
-Tarea: busca en internet${conLista ? ', priorizando las fuentes permitidas,' : ''} noticias y datos publicados en los últimos ${dias} días que puedan mover ${P.referencia}. Revisa al menos un dato por tema:
+${previo ? `Revisión anterior de este mismo producto (la hiciste tú; úsala como antecedente y compara, pero vuelve a verificar los datos):
+${previo}
+
+` : ''}Tarea: busca en internet${conLista ? ', priorizando las fuentes permitidas,' : ''} noticias y datos publicados en los últimos ${dias} días que puedan mover ${P.referencia}. Revisa al menos un dato por tema:
 ${P.tareas}
 
 Reglas:
@@ -217,7 +229,7 @@ Reglas:
 - Prefiere datos de los últimos ${dias} días; si usas algo más antiguo, dilo en el detalle.
 - Si conviertes monedas, di qué tipo de cambio usaste.
 - Indica para cada factor si empuja el precio para el productor al alza, a la baja o es neutro.
-- Escribe en español de Chile, claro y breve, para alguien que no es experto en mercados.
+- Escribe en español de Chile, claro y breve, para alguien que no es experto en mercados.${previo ? '\n- Como hay revisión anterior, llena el campo cambios: qué es nuevo, qué precios subieron o bajaron y si la perspectiva cambia y por qué.' : ''}
 Cuando termines, entrega todo usando la herramienta entregar_panorama (una sola vez).`;
 
 // ─────────────── Firestore (REST) ───────────────
@@ -262,7 +274,7 @@ const fecha = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '').trim()) ? String(s
 export function limpiarPanorama(p, temas) {
   const en = (v, l, d) => l.includes(v) ? v : d;
   return {
-    resumen: txt(p.resumen, 1500), perspectiva: en(p.perspectiva, ['alza', 'baja', 'estable', 'incierta'], 'incierta'), confianza: en(p.confianza, ['alta', 'media', 'baja'], 'baja'),
+    resumen: txt(p.resumen, 1500), cambios: txt(p.cambios, 900), perspectiva: en(p.perspectiva, ['alza', 'baja', 'estable', 'incierta'], 'incierta'), confianza: en(p.confianza, ['alta', 'media', 'baja'], 'baja'),
     factores: (Array.isArray(p.factores) ? p.factores : []).slice(0, 16).map(f => ({ tema: en(f.tema, temas, 'Otro'), efecto: en(f.efecto, ['alza', 'baja', 'neutro'], 'neutro'), titulo: txt(f.titulo, 140), detalle: txt(f.detalle, 600), fecha: fecha(f.fecha), fuente: txt(f.fuente, 80), url: url(f.url) })).filter(f => f.titulo || f.detalle),
     precios: (Array.isArray(p.precios) ? p.precios : []).slice(0, 12).filter(x => isFinite(Number(x.valor)) && x.valor !== '' && x.valor != null).map(x => ({ mercado: txt(x.mercado, 120), valor: Number(x.valor), moneda: txt(x.moneda, 8), unidad: txt(x.unidad, 16), usd_kg: x.usd_kg != null && isFinite(Number(x.usd_kg)) ? Number(x.usd_kg) : null, fecha: fecha(x.fecha), fuente: txt(x.fuente, 80), url: url(x.url), nota: txt(x.nota, 200) })),
     vigilar: (Array.isArray(p.vigilar) ? p.vigilar : []).slice(0, 8).map(v => txt(v, 240)).filter(Boolean),
@@ -272,11 +284,11 @@ export function limpiarPanorama(p, temas) {
 
 // ─────────────── IA con búsqueda en internet ───────────────
 const espera = ms => new Promise(r => setTimeout(r, ms));
-export async function buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes }) {
+export async function buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes, previo }) {
   const web = { type: 'web_search_20250305', name: 'web_search', max_uses: MAX_BUSQUEDAS };
   if (fuentes.length) web.allowed_domains = fuentes.slice(); else web.blocked_domains = ['odepa.gob.cl'];
   const tool = herramienta(P);
-  let messages = [{ role: 'user', content: prompt(P, hoy, dias, contexto, fuentes.length > 0) }], busquedas = 0, tokIn = 0, tokOut = 0, reintentos = 0, esperas = 0;
+  let messages = [{ role: 'user', content: prompt(P, hoy, dias, contexto, fuentes.length > 0, previo) }], busquedas = 0, tokIn = 0, tokOut = 0, reintentos = 0, esperas = 0;
   const excluidas = [];
   for (let vuelta = 0; vuelta < MAX_VUELTAS; vuelta++) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -316,8 +328,8 @@ async function procesar(prod, { apiKey, por, contexto, ahora }) {
   const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   await guardar(id, { estado: 'buscando', inicio: Date.now(), por, error: '' });
   try {
-    const r = await buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes });
-    const nuevo = Object.assign({ producto: prod, fecha: hoy, ts: Date.now(), por, dias, fuentes: r.fuentesUsadas, excluidas: r.excluidas, busquedas: r.busquedas, tokIn: r.tokIn, tokOut: r.tokOut }, r.panorama);
+    const r = await buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes, previo: textoPrevio(doc.ultimo) });
+    const nuevo = Object.assign({ producto: prod, fecha: hoy, previoFecha: doc.ultimo && doc.ultimo.fecha ? doc.ultimo.fecha : '', ts: Date.now(), por, dias, fuentes: r.fuentesUsadas, excluidas: r.excluidas, busquedas: r.busquedas, tokIn: r.tokIn, tokOut: r.tokOut }, r.panorama);
     const historial = [nuevo, ...(Array.isArray(doc.historial) ? doc.historial : [])].slice(0, 12);
     const extra = {};
     // Los sitios bloqueados para la IA se sacan también de la lista guardada, para que no se vuelvan a intentar
