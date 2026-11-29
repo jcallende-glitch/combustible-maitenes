@@ -391,6 +391,14 @@ export async function buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes, 
   throw new Error('la búsqueda no terminó (demasiadas vueltas)');
 }
 
+// Errores de la cuenta de IA en palabras simples
+const SIN_SALDO = /credit balance is too low/i;
+function errorClaro(m) {
+  if (SIN_SALDO.test(m)) return 'Se acabó el saldo de la cuenta de IA: carga créditos en console.anthropic.com → Settings → Billing (la lectura de facturas también se detiene sin saldo)';
+  if (/x-api-key|authentication/i.test(m)) return 'La clave de IA de Netlify (ANTHROPIC_API_KEY) no es válida';
+  if (/overloaded|529/i.test(m)) return 'El servicio de IA está saturado: inténtalo de nuevo en unos minutos';
+  return m;
+}
 // Un producto: lee su configuración, busca y guarda
 async function procesar(prod, { apiKey, por, contexto, ahora }) {
   const P = PRODUCTOS[prod], id = P.doc, doc = await leerDoc(id);
@@ -408,8 +416,11 @@ async function procesar(prod, { apiKey, por, contexto, ahora }) {
     if (r.excluidas.length) extra.fuentes = fuentes.filter(x => !r.excluidas.some(b => x === b || x.startsWith(b + '/')));
     await guardar(id, Object.assign({ estado: 'listo', fin: Date.now(), error: '', ultimo: nuevo, historial }, extra));
   } catch (e) {
-    await guardar(id, { estado: 'error', fin: Date.now(), error: txt(e.message, 300) });
+    const msg = errorClaro(e.message);
+    await guardar(id, { estado: 'error', fin: Date.now(), error: txt(msg, 300) });
+    return { error: msg, detener: SIN_SALDO.test(e.message) || /x-api-key|authentication/i.test(e.message) };
   }
+  return {};
 }
 
 export default async function handler(req) {
@@ -423,7 +434,9 @@ export default async function handler(req) {
   if (!(await pinValido(String(b.pin || '').trim(), env('ADMIN_PIN')))) { await guardar(P.doc, { estado: 'error', error: 'PIN no válido para usar la IA', fin: ahora, por }); await marcarCola('PIN no válido para usar la IA'); return; }
   const apiKey = env('ANTHROPIC_API_KEY');
   if (!apiKey) { await guardar(P.doc, { estado: 'error', error: 'Falta la clave de IA en Netlify (ANTHROPIC_API_KEY)', fin: ahora, por }); await marcarCola('Falta la clave de IA en Netlify'); return; }
-  await procesar(prod, { apiKey, por, contexto: txt(contextos[prod] != null ? contextos[prod] : b.contexto, 2000), ahora });
+  const res = await procesar(prod, { apiKey, por, contexto: txt(contextos[prod] != null ? contextos[prod] : b.contexto, 2000), ahora }) || {};
+  // Sin saldo o con la clave mala no tiene sentido seguir con la cola
+  if (res.detener && cola.length) { await marcarCola(res.error); return; }
   // Siguiente producto de la cola: se llama a sí misma (otra ejecución en segundo plano, con sus propios 15 minutos)
   if (cola.length) {
     try {
