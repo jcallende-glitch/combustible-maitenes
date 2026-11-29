@@ -18838,7 +18838,7 @@ function suscribirFlujoInv() {
   if (flujoSubInv || !dbInv) return; flujoSubInv = true;
   onSnapshot(collection(dbInv, 'flujo_caja'), snap => {
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    flujoCfgInv = all.find(x => x.id === '_config') || {}; flujoIvaVentasInv = all.find(x => x.id === '_iva_ventas') || {}; flujoAvellanaInv = all.find(x => x.id === '_avellana') || {}; flujoItemsInv = all.filter(x => !x.id.startsWith('_'));
+    flujoCfgInv = all.find(x => x.id === '_config') || {}; flujoIvaVentasInv = all.find(x => x.id === '_iva_ventas') || {}; flujoAvellanaInv = all.find(x => x.id === '_avellana') || {}; flujoMundoInv = all.find(x => x.id === '_avellana_mundo') || {}; avisoMundoInv(); flujoItemsInv = all.filter(x => !x.id.startsWith('_'));
     const tc = document.getElementById('tc-cont-flujo'); redibujarFlujoInv();
   }, e => { console.warn('flujo', e); flujoSubInv = false; flujoItemsInv = []; flujoErrorInv = e.message || String(e); const tc = document.getElementById('tc-cont-flujo'); redibujarFlujoInv(); });
 }
@@ -19450,7 +19450,7 @@ function sugerenciaIvaInv(p) {
   return { pct: 19, motivo: 'Venta nacional de un producto agrícola: lleva IVA 19%, aunque el precio sea en dólares o el comprador exporte. 0% solo si exportas tú directamente.' };
 }
 const ivaVentaPlanInv = p => p && p.ivaVenta != null && p.ivaVenta !== '' ? Number(p.ivaVenta) : sugerenciaIvaInv(p).pct;
-let flujoIvaVentasInv = {}, flujoAvellanaInv = {};
+let flujoIvaVentasInv = {}, flujoAvellanaInv = {}, flujoMundoInv = {};
 function creditoRealIvaInv() {
   const out = {}, vistos = new Set();
   const add = d => {
@@ -20091,6 +20091,9 @@ window.renderAvellanaInv = function() {
       <div style="font-size:13px;font-weight:800;margin:14px 0 4px">Giffoni con el valor de cada mes, contra el mismo mes de años anteriores</div>${tablaGiffoniInv('mes', A.t)}
       <div style="font-size:11px;color:var(--acero);margin-top:4px">Giffoni = referencia × 45% × 1,16 (mínimo US$ 2,00). La columna verde es la temporada en curso.</div>
       <div style="font-size:13px;font-weight:800;margin:14px 0 4px">Precio Giffoni de cada cosecha</div>${graficoGiffoniTemporadasInv(A)}
+      ${H2('🌍 Perspectiva mundial')}
+      <div style="font-size:12px;color:var(--acero);margin-bottom:6px">El KİB dice dónde va el precio de esta temporada; el resto del mundo (cosechas, precios en Turquía e Italia, demanda, clima) anticipa hacia dónde puede ir. La IA revisa noticias y datos recientes en una lista acotada de fuentes y los ordena con su fecha y enlace.</div>
+      ${htmlMundoInv(true)}
       ${H2('🔄 Informe de mercado')}
       <div style="font-size:12px;color:var(--acero);margin-bottom:6px">Arma un informe con gráficos y tablas: qué pasó en el mercado, cómo va la tendencia, cuánto podría valer tu cosecha y qué cambió desde el informe anterior. Puedes sumarle notas (noticias, lo que te dijo Agrichile) y quedan guardadas.</div>
       <button class="btn btn-verde" style="width:100%;justify-content:center;margin-bottom:8px" onclick="avlInformeInv()">🔄 Actualizar mercado</button>
@@ -20193,13 +20196,101 @@ window.avlGuardarNotaInv = async function() {
   const url = /^https?:\/\//i.test(g('an-url')) ? g('an-url') : '', notas = [{ fecha: g('an-fecha') || hoyIsoInv(), txt, fuente: g('an-fuente'), url, por: currentUser || '' }, ...(((flujoAvellanaInv || {}).notas) || [])].slice(0, 60);
   try { await guardarAvellanaInv({ notas }); const d = document.getElementById('dte-elegir'); if (d) d.remove(); toast('✓ Nota guardada'); } catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
+// 🌍 Perspectiva mundial: la función /api/avellana-mundo (IA con búsqueda en internet, en segundo plano) deja el resultado
+// en flujo_caja/_avellana_mundo { estado, inicio, fin, error, ultimo, historial[], fuentes[], dias }
+const FUENTES_MUNDO_INV = ['kib.org.tr', 'tmo.gov.tr', 'giresuntb.org.tr', 'ordutb.org.tr', 'ekonomigazetesi.com', 'dunya.com', 'commodity-board.com', 'aa.com.tr', 'hurriyetdailynews.com', 'dailysabah.com',
+  'nutfruit.org', 'fas.usda.gov', 'apps.fas.usda.gov', 'nass.usda.gov', 'oregonhazelnuts.org', 'expana.com', 'reuters.com', 'freshplaza.com', 'fruitnet.com', 'foodnavigator.com', 'confectionerynews.com',
+  'ismeamercati.it', 'corriereortofrutticolo.it', 'bm.ge', 'georgiatoday.ge', 'report.az', 'azernews.az', 'freshfruitportal.com', 'portalfruticola.com', 'redagricola.com', 'simfruit.cl', 'chilenut.cl', 'df.cl'];
+const TEMAS_MUNDO_INV = ['Turquía: cosecha', 'Turquía: precios y TMO', 'Turquía: exportaciones y lira', 'Italia', 'Estados Unidos', 'Georgia y Azerbaiyán', 'Chile y hemisferio sur', 'Demanda', 'Clima y próxima cosecha', 'Otro'];
+const PERSP_MUNDO_INV = { alza: ['▲ Al alza', 'var(--verde)', '#ECF1E8'], baja: ['▼ A la baja', '#B91C1C', '#FDECEC'], estable: ['= Estable', 'var(--acero)', 'var(--fondo)'], incierta: ['? Incierta', '#B45309', '#FEF3C7'] };
+let mundoLocalDesdeInv = 0;
+const fuentesMundoInv = () => Array.isArray((flujoMundoInv || {}).fuentes) ? flujoMundoInv.fuentes : FUENTES_MUNDO_INV;
+const mundoBuscandoInv = () => { const m = flujoMundoInv || {}; return (m.estado === 'buscando' && Date.now() - (m.inicio || 0) < 9 * 60000) || (mundoLocalDesdeInv && Date.now() - mundoLocalDesdeInv < 9 * 60000 && !(m.fin > mundoLocalDesdeInv - 60000)); };
+const efectoMundoInv = e => e === 'alza' ? '<span style="color:var(--verde);font-weight:800">▲</span>' : e === 'baja' ? '<span style="color:#B91C1C;font-weight:800">▼</span>' : '<span style="color:var(--acero);font-weight:800">=</span>';
+const linkMundoInv = (f, u) => u ? `<a href="${escA(u)}" target="_blank" rel="noopener" style="color:var(--verde)">${escA(f || 'fuente')}</a>` : escA(f || '');
+// Avisa cuando termina una búsqueda pedida desde este equipo
+function avisoMundoInv() {
+  const m = flujoMundoInv || {};
+  if (!mundoLocalDesdeInv || !(m.fin > mundoLocalDesdeInv - 60000)) return;
+  mundoLocalDesdeInv = 0;
+  if (m.estado === 'listo') toast('🌍 Perspectiva mundial lista'); else if (m.estado === 'error') { if (/PIN/.test(m.error || '')) sesionPinIA = ''; toast('No se pudo buscar: ' + (m.error || 'error'), false); }
+}
+// Panorama en HTML (con botones en la hoja; sin botones dentro del informe)
+function htmlMundoInv(conBotones, P) {
+  const m = flujoMundoInv || {}, u = P || m.ultimo, buscando = mundoBuscandoInv();
+  const f = t => t ? new Date(t).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
+  const est = !conBotones ? '' : buscando ? `<div style="background:#FEF3C7;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px">⏳ Buscando en ${fuentesMundoInv().length || 'toda la web'}${fuentesMundoInv().length ? ' fuentes' : ''}… suele tardar entre 1 y 4 minutos. Puedes seguir usando la app.</div>`
+    : m.estado === 'error' && m.error ? `<div style="background:#FDECEC;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;color:#B91C1C">⚠️ ${f(m.fin)}: ${escA(m.error)}</div>` : '';
+  const botones = conBotones ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+      <button class="btn btn-verde" style="flex:2 1 200px;justify-content:center" onclick="avlMundoBuscarInv()"${buscando ? ' disabled' : ''}>🌍 ${u ? 'Buscar tendencias de nuevo' : 'Buscar tendencias del mundo'}</button>
+      <button class="btn" style="flex:1 1 120px;justify-content:center" onclick="avlMundoFuentesInv()">⚙️ Fuentes</button>
+      ${(m.historial || []).length > 1 ? `<button class="btn" style="flex:1 1 120px;justify-content:center" onclick="avlMundoHistorialInv()">🕘 Anteriores</button>` : ''}</div>
+      <div style="font-size:11px;color:var(--acero)">La IA puede equivocarse: abre las fuentes antes de decidir. Cada búsqueda cuesta del orden de US$ 0,20 a 0,50 en la cuenta de IA.</div>` : '';
+  if (!u) return est + (conBotones ? '<div style="font-size:12.5px;color:var(--acero)">Todavía no hay una revisión del mercado mundial.</div>' : '<div style="font-size:12.5px;color:var(--acero)">Sin revisión del mercado mundial (búscala en la hoja Avellana → 🌍 Perspectiva mundial).</div>') + botones;
+  const pe = PERSP_MUNDO_INV[u.perspectiva] || PERSP_MUNDO_INV.incierta, viejo = u.fecha && (Date.now() - new Date(u.fecha + 'T12:00:00').getTime()) / 86400000 > 15;
+  const ant = !P && (m.historial || [])[1], cambio = ant && ant.perspectiva !== u.perspectiva ? ` · antes (${fmtFechaInv(ant.fecha)}): ${(PERSP_MUNDO_INV[ant.perspectiva] || PERSP_MUNDO_INV.incierta)[0]}` : '';
+  const grupos = TEMAS_MUNDO_INV.map(t => [t, (u.factores || []).filter(x => x.tema === t)]).filter(g => g[1].length);
+  const th = 'padding:3px 6px;border-bottom:2px solid var(--borde);background:transparent;color:var(--acero);text-transform:none;letter-spacing:0;font-size:11px;font-weight:700;font-family:inherit;text-align:right;white-space:nowrap', td = 'padding:3px 6px;border-bottom:1px solid var(--borde);text-align:right;vertical-align:top';
+  const n = (v, d) => Number(v).toLocaleString('es-CL', { maximumFractionDigits: d == null ? 2 : d });
+  return `${est}<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px">
+      <span style="background:${pe[2]};color:${pe[1]};font-weight:800;border-radius:999px;padding:3px 10px;font-size:13px">${pe[0]}</span>
+      <span style="font-size:11.5px;color:var(--acero)">confianza ${escA(u.confianza || '–')} · revisión del ${fmtFechaInv(u.fecha)}${u.busquedas ? ` · ${u.busquedas} búsquedas` : ''} · últimos ${u.dias || 60} días${cambio}</span></div>
+    ${viejo ? `<div style="font-size:12px;color:#B45309;font-weight:700;margin-bottom:4px">Esta revisión tiene más de 15 días: conviene buscar de nuevo.</div>` : ''}
+    <div style="background:var(--fondo);border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.45;margin-bottom:8px">${escA(u.resumen || '')}</div>
+    ${grupos.map(([t, l]) => `<div style="font-size:12.5px;font-weight:800;margin:8px 0 2px">${escA(t)}</div>${l.map(x => `<div style="font-size:12.5px;line-height:1.4;padding:3px 0;border-bottom:1px solid var(--borde)">${efectoMundoInv(x.efecto)} <strong>${escA(x.titulo)}</strong>${x.detalle ? ` · ${escA(x.detalle)}` : ''} <span style="font-size:11px;color:var(--acero);white-space:nowrap">${x.fecha ? fmtFechaInv(x.fecha) + ' · ' : ''}${linkMundoInv(x.fuente, x.url)}</span></div>`).join('')}`).join('')}
+    ${(u.precios || []).length ? `<div style="font-size:12.5px;font-weight:800;margin:10px 0 2px">Precios de referencia encontrados</div><div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;min-width:0;font-size:12px"><thead><tr style="background:transparent"><th style="${th};text-align:left">Mercado</th><th style="${th}">Valor</th><th style="${th}">≈ US$/kg</th><th style="${th}">Fecha</th><th style="${th};text-align:left">Fuente</th></tr></thead><tbody>
+      ${u.precios.map(x => `<tr><td style="${td};text-align:left">${escA(x.mercado)}${x.nota ? `<div style="font-size:10.5px;color:var(--acero)">${escA(x.nota)}</div>` : ''}</td><td style="${td};white-space:nowrap">${escA(x.moneda)} ${n(x.valor)}/${escA(x.unidad)}</td><td style="${td};font-weight:700">${x.usd_kg != null ? n(x.usd_kg) : '–'}</td><td style="${td};white-space:nowrap">${x.fecha ? fmtFechaInv(x.fecha) : '–'}</td><td style="${td};text-align:left">${linkMundoInv(x.fuente, x.url)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    ${(u.vigilar || []).length ? `<div style="font-size:12.5px;font-weight:800;margin:10px 0 2px">Qué vigilar</div><ul style="margin:0;padding-left:18px;font-size:12.5px">${u.vigilar.map(v => `<li style="margin:2px 0">${escA(v)}</li>`).join('')}</ul>` : ''}
+    ${(u.sin_novedad || []).length ? `<div style="font-size:11.5px;color:var(--acero);margin-top:6px">Sin novedades en: ${u.sin_novedad.map(escA).join(', ')}.</div>` : ''}
+    ${botones}`;
+}
+// Resumen del KİB en texto para darle contexto a la IA
+function contextoMundoInv() {
+  try { const S = resumenAvlInv(), A = analisisMercadoAvlInv(S.y); return [`Temporada turca ${A.t}; la cosecha chilena que se paga con ella es la de marzo de ${S.y}.`, ...A.lineas.map(l => String(l).replace(/<[^>]+>/g, ''))].join('\n').slice(0, 2000); }
+  catch (e) { return ''; }
+}
+window.avlMundoBuscarInv = async function() {
+  if (mundoBuscandoInv()) { toast('Ya hay una búsqueda en curso'); return; }
+  if (!sesionPinIA) { sesionPinIA = (prompt('Ingresa tu PIN para usar la búsqueda con IA') || '').trim(); if (!sesionPinIA) return; }
+  mundoLocalDesdeInv = Date.now(); redibujarFlujoInv();
+  try {
+    const r = await fetch('/api/avellana-mundo', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: currentUser, pin: sesionPinIA, contexto: contextoMundoInv() }) });
+    if (!r.ok && r.status !== 202) throw new Error(r.status === 404 ? 'la búsqueda todavía no está publicada en Netlify' : 'el servidor respondió ' + r.status);
+    toast('🌍 Buscando tendencias… te aviso cuando esté (1 a 4 minutos)');
+  } catch (e) { mundoLocalDesdeInv = 0; redibujarFlujoInv(); toast('No se pudo iniciar la búsqueda: ' + e.message, false); }
+  setTimeout(() => { if (mundoLocalDesdeInv && Date.now() - mundoLocalDesdeInv >= 9 * 60000) { mundoLocalDesdeInv = 0; redibujarFlujoInv(); toast('La búsqueda no terminó: inténtalo de nuevo', false); } }, 9 * 60000 + 1000);
+};
+window.avlMundoFuentesInv = function() {
+  const m = flujoMundoInv || {}, l = fuentesMundoInv(), dias = [30, 60, 90].includes(Number(m.dias)) ? Number(m.dias) : 60;
+  modalElegirDteInv('⚙️ Fuentes de la búsqueda', 'La IA busca solo en estos sitios (uno por línea, sin https://). Si dejas la lista vacía, busca en toda la web. ODEPA no se puede consultar de forma automática.', [`
+    <textarea id="mf-lista" rows="12" style="width:100%;box-sizing:border-box;font-family:var(--mono);font-size:12px;margin-bottom:8px">${escA(l.join('\n'))}</textarea>
+    <label style="font-size:12px;text-transform:none;letter-spacing:0;font-weight:600">Noticias de los últimos</label>
+    <select id="mf-dias" data-no-mejorar style="width:100%;box-sizing:border-box;margin-bottom:8px">${[30, 60, 90].map(d => `<option value="${d}"${d === dias ? ' selected' : ''}>${d} días</option>`).join('')}</select>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" style="flex:1 1 140px;justify-content:center" onclick="document.getElementById('mf-lista').value=${escA(JSON.stringify(FUENTES_MUNDO_INV.join('\n')))}">↩️ Las de fábrica</button>
+      <button class="btn btn-verde" style="flex:1 1 140px;justify-content:center" onclick="avlMundoGuardarFuentesInv()">✓ Guardar</button></div>`]);
+};
+window.avlMundoGuardarFuentesInv = async function() {
+  const l = [...new Set((document.getElementById('mf-lista').value || '').split(/[\s,;]+/).map(x => x.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '')).filter(Boolean))];
+  const malos = l.filter(x => !/^[a-z0-9.-]+\.[a-z]{2,}(\/[\w./-]*)?$/.test(x));
+  if (malos.length) { toast('Revisa: ' + malos.slice(0, 3).join(', '), false); return; }
+  if (l.some(x => /odepa\.gob\.cl/.test(x))) { toast('ODEPA no permite consultas automáticas: sácala de la lista', false); return; }
+  try { await setDoc(doc(dbInv, 'flujo_caja', '_avellana_mundo'), { fuentes: l.slice(0, 60), dias: Number(document.getElementById('mf-dias').value) || 60 }, { merge: true }); const d = document.getElementById('dte-elegir'); if (d) d.remove(); toast(l.length ? `✓ ${l.length} fuentes guardadas` : '✓ Buscará en toda la web'); }
+  catch (e) { toast('No se pudo guardar: ' + e.message, false); }
+};
+window.avlMundoHistorialInv = function() {
+  const h = (flujoMundoInv || {}).historial || [];
+  modalElegirDteInv('🕘 Revisiones anteriores del mercado mundial', 'Cómo fue cambiando la perspectiva.', [`<div style="font-size:12.5px">${h.map((x, k) => { const pe = PERSP_MUNDO_INV[x.perspectiva] || PERSP_MUNDO_INV.incierta; return `<div style="padding:6px 0;border-bottom:1px solid var(--borde)"><strong>${fmtFechaInv(x.fecha)}</strong> · <span style="color:${pe[1]};font-weight:800">${pe[0]}</span> (confianza ${escA(x.confianza || '–')}) <a href="#" onclick="avlMundoVerInv(${k});return false" style="color:var(--verde);font-weight:700">ver</a><div style="color:var(--acero)">${escA(String(x.resumen || '').slice(0, 260))}${String(x.resumen || '').length > 260 ? '…' : ''}</div></div>`; }).join('')}</div>`]);
+};
+window.avlMundoVerInv = function(k) { const x = ((flujoMundoInv || {}).historial || [])[k]; if (x) modalElegirDteInv(`🌍 Perspectiva mundial del ${fmtFechaInv(x.fecha)}`, 'Lo que encontró la búsqueda ese día.', [htmlMundoInv(false, x)]); };
+
 // 🔄 Informe de mercado: foto del momento (KİB, tendencia, Giffoni, proyección, venta estimada) comparada con el informe anterior
 function datosInformeAvlInv() {
   const S = resumenAvlInv(), A = analisisMercadoAvlInv(S.y), u = A.u;
   const venta = x => S.vars.reduce((a, v) => a + v.kg * precioAvlInv(x, v.v).final * S.dol, 0);
   return { fecha: hoyIsoInv(), ts: Date.now(), por: currentUser || '', t: A.t, y: S.y, n: u ? u.i + 1 : 0, acum: u ? u.acum : 0, mes: u && u.mes != null ? u.mes : null, vs: u ? u.vs : null, tendencia: A.tendencia || '',
     giffoni: S.r.usdKg ? precioAvlInv(S.r.usdKg, 'GIF').final : 0, otras: S.r.usdKg ? precioAvlInv(S.r.usdKg, 'OTR').final : 0, aMismo: A.aMismo || null, finA: A.finA || null,
-    proy: A.proy ? { min: A.proy.min, max: A.proy.max, prom: A.proy.prom } : null, kg: S.kgT, dol: S.dol, venta: S.ventaT, ventaMin: A.proy ? venta(A.proy.min) : null, ventaMax: A.proy ? venta(A.proy.max) : null };
+    proy: A.proy ? { min: A.proy.min, max: A.proy.max, prom: A.proy.prom } : null, kg: S.kgT, dol: S.dol, venta: S.ventaT, ventaMin: A.proy ? venta(A.proy.min) : null, ventaMax: A.proy ? venta(A.proy.max) : null,
+    mundo: (flujoMundoInv || {}).ultimo ? { fecha: flujoMundoInv.ultimo.fecha, perspectiva: flujoMundoInv.ultimo.perspectiva, confianza: flujoMundoInv.ultimo.confianza, resumen: String(flujoMundoInv.ultimo.resumen || '').slice(0, 1500) } : null };
 }
 function htmlInformeAvlInv(R, P, notasTxt) {
   const S = resumenAvlInv(), A = analisisMercadoAvlInv(R.y), N = n => pesoInv(Math.round(n)), U = n => 'US$ ' + fmtUsdInv(n), H = t => `<div style="font-size:14px;font-weight:800;margin:14px 0 6px">${t}</div>`;
@@ -20209,6 +20300,8 @@ function htmlInformeAvlInv(R, P, notasTxt) {
     if (P.n !== R.n) cambios.push(`Llegaron datos nuevos del KİB: de ${periodoKibInv({ t: P.t, n: P.n })} a <strong>${periodoKibInv({ t: R.t, n: R.n })}</strong>.`); else cambios.push(`No hay datos nuevos del KİB desde el informe anterior (sigue ${periodoKibInv({ t: R.t, n: R.n })}).`);
     if (P.tendencia && R.tendencia && P.tendencia !== R.tendencia) cambios.push(`La tendencia cambió: estaba <strong>${P.tendencia}</strong> y ahora va <strong>${R.tendencia}</strong>.`);
     if (P.kg && Math.abs(R.kg - P.kg) > 1) cambios.push(`Tu cosecha estimada cambió de ${K0(P.kg)} a ${K0(R.kg)} kg (${pctTxtInv((R.kg / P.kg - 1) * 100, 0)}).`);
+    if (P.mundo && R.mundo && P.mundo.perspectiva !== R.mundo.perspectiva) cambios.push(`La perspectiva del mercado mundial cambió: estaba <strong>${(PERSP_MUNDO_INV[P.mundo.perspectiva] || PERSP_MUNDO_INV.incierta)[0]}</strong> (${fmtFechaInv(P.mundo.fecha)}) y ahora está <strong>${(PERSP_MUNDO_INV[R.mundo.perspectiva] || PERSP_MUNDO_INV.incierta)[0]}</strong>.`);
+    else if (P.mundo && R.mundo && P.mundo.fecha === R.mundo.fecha) cambios.push('La perspectiva mundial es la misma revisión del informe anterior: búscala de nuevo para ver si cambió algo.');
   }
   const fila = (t, a, b, fmt) => `<tr><td style="${td};text-align:left">${t}</td><td style="${td}">${a != null && P ? fmt(a) : '–'}</td><td style="${td};font-weight:800">${b != null ? fmt(b) : '–'}</td><td style="${td}">${a && b != null && P ? flechaInv((b / a - 1) * 100) : '–'}</td></tr>`;
   const tablaComp = `<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;min-width:0;font-size:12px"><thead><tr style="background:transparent"><th style="${th};text-align:left"></th><th style="${th}">${P ? 'Informe ' + fmtFechaInv(P.fecha) : 'Anterior'}</th><th style="${th}">Hoy</th><th style="${th}">Cambio</th></tr></thead><tbody>
@@ -20220,20 +20313,23 @@ function htmlInformeAvlInv(R, P, notasTxt) {
     R.n < 6 ? `El boletín de marzo (~5-mar-${R.y}) fija el precio: descárgalo y guárdalo.` : '', `Al firmar el contrato ${R.y}, confirma que el Anexo II mantenga 45% × 1,16 en Giffoni y los mínimos.`].filter(Boolean);
   const notas = notasAvlInv().slice(0, 4);
   return `<div style="font-size:12px;color:var(--acero);margin-bottom:6px">Informe del ${fmtFechaInv(R.fecha)} · temporada turca ${R.t} → tu cosecha ${R.y}${P ? ` · comparado con el del ${fmtFechaInv(P.fecha)}` : ' · primer informe'}</div>
-    ${H('1 · Qué está pasando')}<div style="font-size:12.5px;line-height:1.45">${A.lineas.map(l => `<div style="margin:4px 0">${l}</div>`).join('')}</div>
+    ${H('1 · Qué está pasando (KİB)')}<div style="font-size:12.5px;line-height:1.45">${A.lineas.map(l => `<div style="margin:4px 0">${l}</div>`).join('')}</div>
     ${A.u ? graficoKibInv(A.t, A.tA) : ''}
-    ${H('2 · Mes a mes')}${tablaKibMesesInv(A)}
-    ${H('3 · Giffoni contra años anteriores')}${tablaGiffoniInv('acum', A.t)}<div style="height:8px"></div>${graficoGiffoniTemporadasInv(A)}
-    ${H('4 · Tu cosecha: cuánto podría valer')}${tablaVenta}
-    ${H('5 · Qué cambió desde el informe anterior')}${cambios.length ? `<div style="font-size:12.5px;margin-bottom:6px">${cambios.map(c => `<div style="margin:3px 0">• ${c}</div>`).join('')}</div>` : ''}${tablaComp}${P && P.notas ? `<div style="font-size:12px;color:var(--acero);margin-top:6px">Notas del informe anterior: ${escA(P.notas)}</div>` : ''}
-    ${H('6 · Noticias registradas')}<div style="font-size:12px">${notas.map(n => `<div style="margin:3px 0"><strong>${fmtFechaInv(n.fecha)}</strong> · ${escA(n.txt)}${n.fuente ? ` <span style="color:var(--acero)">(${escA(n.fuente)})</span>` : ''}</div>`).join('')}</div>
-    ${H('7 · Qué mirar')}<ul style="margin:0;padding-left:18px;font-size:12.5px">${mirar.map(m => `<li style="margin:2px 0">${m}</li>`).join('')}</ul>
+    ${H('2 · El resto del mundo: hacia dónde puede ir')}${htmlMundoInv(false)}
+    ${H('3 · Mes a mes')}${tablaKibMesesInv(A)}
+    ${H('4 · Giffoni contra años anteriores')}${tablaGiffoniInv('acum', A.t)}<div style="height:8px"></div>${graficoGiffoniTemporadasInv(A)}
+    ${H('5 · Tu cosecha: cuánto podría valer')}${tablaVenta}
+    ${H('6 · Qué cambió desde el informe anterior')}${cambios.length ? `<div style="font-size:12.5px;margin-bottom:6px">${cambios.map(c => `<div style="margin:3px 0">• ${c}</div>`).join('')}</div>` : ''}${tablaComp}${P && P.notas ? `<div style="font-size:12px;color:var(--acero);margin-top:6px">Notas del informe anterior: ${escA(P.notas)}</div>` : ''}
+    ${H('7 · Noticias registradas')}<div style="font-size:12px">${notas.map(n => `<div style="margin:3px 0"><strong>${fmtFechaInv(n.fecha)}</strong> · ${escA(n.txt)}${n.fuente ? ` <span style="color:var(--acero)">(${escA(n.fuente)})</span>` : ''}</div>`).join('')}</div>
+    ${H('8 · Qué mirar')}<ul style="margin:0;padding-left:18px;font-size:12.5px">${mirar.map(m => `<li style="margin:2px 0">${m}</li>`).join('')}${(((flujoMundoInv || {}).ultimo || {}).vigilar || []).map(v => `<li style="margin:2px 0">${escA(v)}</li>`).join('')}</ul>
     ${notasTxt ? `${H('Notas de este informe')}<div style="font-size:12.5px">${escA(notasTxt)}</div>` : ''}`;
 }
 window.avlInformeInv = function() {
   const R = datosInformeAvlInv(), P = (((flujoAvellanaInv || {}).informes) || [])[0] || null;
   window.__avlInforme = R;
-  modalElegirDteInv('🔄 Informe de mercado de la avellana', 'Con los datos del KİB cargados, tus cuarteles y el dólar que estima la app. Guárdalo para compararlo con el próximo.', [`
+  const um = (flujoMundoInv || {}).ultimo, viejo = !um || (Date.now() - new Date(um.fecha + 'T12:00:00').getTime()) / 86400000 > 7;
+  modalElegirDteInv('🔄 Informe de mercado de la avellana', 'Con los datos del KİB cargados, la perspectiva mundial, tus cuarteles y el dólar que estima la app. Guárdalo para compararlo con el próximo.', [`
+    ${viejo ? `<div style="background:#FEF3C7;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px">${um ? `La perspectiva mundial es del ${fmtFechaInv(um.fecha)}.` : 'Todavía no hay perspectiva mundial.'} <a href="#" onclick="const d=document.getElementById('dte-elegir');if(d)d.remove();avlMundoBuscarInv();return false" style="color:var(--verde);font-weight:700">🌍 Buscar tendencias ahora</a> y después vuelve a armar el informe.</div>` : ''}
     ${htmlInformeAvlInv(R, P, '')}
     <div style="font-size:14px;font-weight:800;margin:14px 0 6px">Notas de este informe (opcional)</div>
     <textarea id="ai-notas" rows="3" placeholder="Ej: Agrichile anticipa recepción desde el 20 de febrero; el corredor dice que la pepa turca sigue a la baja" style="width:100%;box-sizing:border-box;margin-bottom:8px;font-family:inherit"></textarea>
@@ -20254,6 +20350,7 @@ window.avlVerInformeInv = function(k) {
       ${A.aMismo ? `<li>Temporada anterior a la misma fecha: ${U(A.aMismo)} (${pctTxtInv((A.acum / A.aMismo - 1) * 100)})</li>` : ''}
       ${A.proy ? `<li>Rango proyectado sep–feb: ${U(A.proy.min)} a ${U(A.proy.max)}</li>` : ''}
       <li>Cosecha estimada ${K0(A.kg)} kg · dólar ${N(A.dol)} · venta estimada <strong>${N(A.venta)}</strong>${A.ventaMin ? ` (rango ${N(A.ventaMin)} – ${N(A.ventaMax)})` : ''}</li>
+      ${A.mundo ? `<li>Perspectiva mundial (${fmtFechaInv(A.mundo.fecha)}): <strong>${(PERSP_MUNDO_INV[A.mundo.perspectiva] || PERSP_MUNDO_INV.incierta)[0]}</strong>, confianza ${escA(A.mundo.confianza || '–')}. ${escA(A.mundo.resumen || '')}</li>` : ''}
       ${A.notas ? `<li>Notas: ${escA(A.notas)}</li>` : ''}</ul>`]);
 };
 const kilosAvlInv = p => !!p && p.moneda === 'AVL' && !p.sinPlan && cuartelesAvlInv().length > 0;
