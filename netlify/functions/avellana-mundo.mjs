@@ -16,10 +16,11 @@ const KEY_INV = 'AIzaSyCNp1RaGDdZfc63jZ4hxXUjUwr9xRZxMsw';
 const MAX_BUSQUEDAS = 15, MAX_VUELTAS = 8;
 
 // Fuentes por defecto (dominios). En la app se pueden cambiar; si la lista queda vacía se busca en toda la web.
-// ODEPA no va: su sitio no permite acceso automatizado.
+// ODEPA no va: su sitio no permite acceso automatizado. Reuters tampoco: bloquea al buscador de la IA. Si otro sitio
+// de la lista está bloqueado para la IA, se saca solo y se vuelve a intentar (queda anotado en "excluidas").
 export const FUENTES_DEFECTO = [
   'kib.org.tr', 'tmo.gov.tr', 'giresuntb.org.tr', 'ordutb.org.tr', 'ekonomigazetesi.com', 'dunya.com', 'commodity-board.com', 'aa.com.tr', 'hurriyetdailynews.com', 'dailysabah.com',
-  'nutfruit.org', 'fas.usda.gov', 'apps.fas.usda.gov', 'nass.usda.gov', 'oregonhazelnuts.org', 'expana.com', 'reuters.com', 'freshplaza.com', 'fruitnet.com', 'foodnavigator.com', 'confectionerynews.com',
+  'nutfruit.org', 'fas.usda.gov', 'apps.fas.usda.gov', 'nass.usda.gov', 'oregonhazelnuts.org', 'expana.com', 'freshplaza.com', 'fruitnet.com', 'foodnavigator.com', 'confectionerynews.com',
   'ismeamercati.it', 'corriereortofrutticolo.it', 'bm.ge', 'georgiatoday.ge', 'report.az', 'azernews.az',
   'freshfruitportal.com', 'portalfruticola.com', 'redagricola.com', 'simfruit.cl', 'chilenut.cl', 'df.cl',
 ];
@@ -149,17 +150,28 @@ export function limpiarPanorama(p) {
 export async function buscarPanorama({ apiKey, hoy, dias, contexto, fuentes }) {
   const web = { type: 'web_search_20250305', name: 'web_search', max_uses: MAX_BUSQUEDAS };
   if (fuentes.length) web.allowed_domains = fuentes; else web.blocked_domains = ['odepa.gob.cl'];
-  let messages = [{ role: 'user', content: prompt(hoy, dias, contexto, fuentes.length > 0) }], busquedas = 0, tokIn = 0, tokOut = 0;
+  let messages = [{ role: 'user', content: prompt(hoy, dias, contexto, fuentes.length > 0) }], busquedas = 0, tokIn = 0, tokOut = 0, reintentos = 0;
+  const excluidas = [];
   for (let vuelta = 0; vuelta < MAX_VUELTAS; vuelta++) {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({ model: MODELO, max_tokens: 8000, thinking: { type: 'between_tools' }, tools: [web, HERRAMIENTA], tool_choice: { type: 'auto' }, messages }),
     });
-    if (!r.ok) { let d = ''; try { const e = await r.json(); d = (e && e.error && e.error.message) || ''; } catch (e) {} throw new Error(`la IA respondió ${r.status}${d ? ': ' + d : ''}`); }
+    if (!r.ok) {
+      let d = ''; try { const e = await r.json(); d = (e && e.error && e.error.message) || ''; } catch (e) {}
+      // Sitios de la lista que la IA no puede leer: se sacan y se intenta de nuevo
+      const m = r.status === 400 && web.allowed_domains && /not accessible/i.test(d) && /\[([^\]]*)\]/.exec(d);
+      if (m && reintentos < 3) {
+        const malos = (m[1].match(/[a-z0-9.-]+\.[a-z]{2,}[^'",\s]*/gi) || []).map(x => x.toLowerCase());
+        const quedan = web.allowed_domains.filter(x => !malos.some(b => x === b || x.startsWith(b + '/')));
+        if (malos.length && quedan.length < web.allowed_domains.length && quedan.length) { excluidas.push(...malos); web.allowed_domains = quedan; reintentos++; vuelta--; continue; }
+      }
+      throw new Error(`la IA respondió ${r.status}${d ? ': ' + d : ''}`);
+    }
     const data = await r.json(), u = data.usage || {};
     tokIn += u.input_tokens || 0; tokOut += u.output_tokens || 0; busquedas += (u.server_tool_use && u.server_tool_use.web_search_requests) || 0;
     const uso = (data.content || []).find(b => b.type === 'tool_use' && b.name === 'entregar_panorama');
-    if (uso) return { panorama: limpiarPanorama(uso.input || {}), busquedas, tokIn, tokOut };
+    if (uso) return { panorama: limpiarPanorama(uso.input || {}), busquedas, tokIn, tokOut, excluidas, fuentesUsadas: web.allowed_domains ? web.allowed_domains.length : 0 };
     if (data.stop_reason === 'pause_turn') { messages = [...messages, { role: 'assistant', content: data.content }]; continue; }
     // Terminó sin usar la herramienta: se le pide que entregue lo que tiene
     messages = [...messages, { role: 'assistant', content: data.content }, { role: 'user', content: 'Entrega ahora el panorama con lo que ya encontraste, usando la herramienta entregar_panorama.' }];
@@ -183,9 +195,12 @@ export default async function handler(req) {
   await guardar({ estado: 'buscando', inicio: ahora, por, error: '' });
   try {
     const r = await buscarPanorama({ apiKey, hoy, dias, contexto: txt(b.contexto, 2000), fuentes });
-    const nuevo = Object.assign({ fecha: hoy, ts: Date.now(), por, dias, fuentes: fuentes.length, busquedas: r.busquedas, tokIn: r.tokIn, tokOut: r.tokOut }, r.panorama);
+    const nuevo = Object.assign({ fecha: hoy, ts: Date.now(), por, dias, fuentes: r.fuentesUsadas, excluidas: r.excluidas, busquedas: r.busquedas, tokIn: r.tokIn, tokOut: r.tokOut }, r.panorama);
     const historial = [nuevo, ...(Array.isArray(doc.historial) ? doc.historial : [])].slice(0, 12);
-    await guardar({ estado: 'listo', fin: Date.now(), error: '', ultimo: nuevo, historial });
+    const extra = {};
+    // Los sitios bloqueados para la IA se sacan también de la lista guardada, para que no se vuelvan a intentar
+    if (r.excluidas.length) extra.fuentes = fuentes.filter(x => !r.excluidas.some(b => x === b || x.startsWith(b + '/')));
+    await guardar(Object.assign({ estado: 'listo', fin: Date.now(), error: '', ultimo: nuevo, historial }, extra));
   } catch (e) {
     await guardar({ estado: 'error', fin: Date.now(), error: txt(e.message, 300) });
   }
