@@ -274,7 +274,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div class="nota" style="margin-top:6px">Importa la lista desde Excel, CSV o PDF (nombre y apellido, RUT, cuadrilla, banco, cuenta y, si la tiene, la credencial). El número se asigna solo. Después, con "Registrar credenciales", escaneas cada credencial y eliges a la persona de la lista.</div>
       <input id="busCos" placeholder="🔎 Buscar por nombre, RUT o N° de tarjeta" style="margin-top:10px" oninput="pintarCosecheros()">
       <select id="filCua" style="margin-top:8px" onchange="pintarCosecheros()"></select>
-      <div class="fila" style="margin-top:8px;align-items:center"><label class="nota" style="display:flex;gap:6px;align-items:center;flex:1"><input type="checkbox" id="chkInact" onchange="pintarCosecheros()"> mostrar inactivos</label><button class="btn chico" onclick="pdfListado()">📄 Listado PDF</button></div>
+      <div class="fila" style="margin-top:8px;align-items:center"><label class="nota" style="display:flex;gap:6px;align-items:center;flex:1"><input type="checkbox" id="chkInact" onchange="pintarCosecheros()"> mostrar inactivos</label><button class="btn chico" style="flex:none" onclick="pdfListado()">📄 Listado PDF</button><button class="btn chico" style="flex:none" onclick="excelListado()">📊 Listado Excel</button></div>
       <div id="pdfCos"></div>
       <div id="listaCos" style="margin-top:6px"></div>
     </div>
@@ -499,7 +499,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.12';
+const VERSION = '3.13';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2019,7 +2019,7 @@ function archivoPdf(d, nombre) {
 }
 function mostrarPdf(cont, f) {
   pdfs[cont] = f;
-  $(cont).innerHTML = `<div class="aviso verde" style="margin:10px 0 0">📄 <b>${esc(f.name)}</b> listo<div class="fila" style="margin-top:8px"><button class="btn verde" onclick="compartirPdf('${cont}')">📲 Compartir</button><button class="btn" onclick="bajarPdf('${cont}')">⬇️ Descargar</button></div></div>`;
+  $(cont).innerHTML = `<div class="aviso verde" style="margin:10px 0 0">${/\.xlsx$/i.test(f.name) ? '📊' : '📄'} <b>${esc(f.name)}</b> listo<div class="fila" style="margin-top:8px"><button class="btn verde" onclick="compartirPdf('${cont}')">📲 Compartir</button><button class="btn" onclick="bajarPdf('${cont}')">⬇️ Descargar</button></div></div>`;
 }
 function compartirPdf(cont) { const f = pdfs[cont]; if (f) compartirArchivo(f); }
 function bajarPdf(cont) { const f = pdfs[cont]; if (f) { descargar(f.name, f, f.type); toast('Guardado en Descargas'); } }
@@ -2098,10 +2098,32 @@ function pdfDias(J) {
   return archivoPdf(d, `cerezas-acumulado_${sufijo()}.pdf`);
 }
 // Listado de cosecheros (Cosecheros): ordenado por N°, con la cuadrilla elegida en el filtro y, si está marcado, los inactivos
+// Cosecheros del listado: filtro de cuadrilla y "mostrar inactivos" de la pestaña, ordenados por N°
+function listaListado() {
+  const fc = $('filCua').value, inact = $('chkInact').checked;
+  return { fc, inact, lista: cosecheros.filter(c => (inact || c.activo !== false) && (fc === '*' || (fc === '__sin__' ? !(c.cuadrilla || '').trim() : norm(c.cuadrilla) === norm(fc)))).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre)) };
+}
+// Listado en Excel: mismas columnas que el PDF, más contratista y el código del QR (sin banco ni cuenta: eso va en el respaldo completo)
+async function excelListado() {
+  if (!esAdmin()) return;
+  const { fc, inact, lista } = listaListado();
+  if (!lista.length) { toast('No hay cosecheros con ese filtro'); return; }
+  $('pdfCos').innerHTML = '<div class="nota" style="margin-top:8px">Armando el Excel…</div>';
+  try {
+    if (!window.XLSX) await cargarScript(XLSX_URL);
+    const filas = lista.map(c => { const q = cuadrillaDe(c.cuadrilla); return { 'N°': Number(c.numero) || '', 'Nombre y apellido': c.nombre || '', RUT: c.rut ? formatoRut(c.rut) : '', Cuadrilla: c.cuadrilla || '', Contratista: q && q.tipo === 'contratista' ? q.contratista || '' : '', Tarjeta: numTarjeta(c.codigo) || '', 'Código QR': c.codigo || '', Estado: c.activo === false ? 'inactivo' : 'activo' }; });
+    const ws = XLSX.utils.json_to_sheet(filas);
+    ws['!cols'] = [{ wch: 6 }, { wch: 30 }, { wch: 14 }, { wch: 20 }, { wch: 20 }, { wch: 9 }, { wch: 26 }, { wch: 9 }];
+    if (ws['!ref']) ws['!autofilter'] = { ref: ws['!ref'] };
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Cosecheros');
+    const nombre = `cerezas-listado${fc !== '*' && fc !== '__sin__' ? '_' + fc : ''}_${hoyIso()}.xlsx`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.\-]+/g, '_');
+    const f = new File([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], nombre, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    mostrarPdf('pdfCos', f);
+  } catch (e) { $('pdfCos').innerHTML = ''; toast('No se pudo armar el Excel: ' + (e && e.message || 'sin internet para cargar el generador')); }
+}
 async function pdfListado() {
   if (!esAdmin()) return;
-  const fc = $('filCua').value, inact = $('chkInact').checked;
-  const lista = cosecheros.filter(c => (inact || c.activo !== false) && (fc === '*' || (fc === '__sin__' ? !(c.cuadrilla || '').trim() : norm(c.cuadrilla) === norm(fc)))).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
+  const { fc, inact, lista } = listaListado();
   if (!lista.length) { toast('No hay cosecheros con ese filtro'); return; }
   $('pdfCos').innerHTML = '<div class="nota" style="margin-top:8px">Armando el PDF…</div>';
   try {
@@ -3036,7 +3058,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   abrirCredenciales, pintarCred, generarCredenciales, reemplazoCredencial, buscarBorrar, ejecutarBorrado, borrarUna, verBorradas, restaurarLote,
   abrirOrden, ordenManualOk, ordenSaltar, ordenRepasar, cerrarOrden, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
   filaBorrar, marcarBorrar, marcarDiaBorrar, cambioBorrar,
-  rangoRep, cargarReporte, pintarReporte, generarPdf, compartirPdf, bajarPdf, pdfListado, editarTarifa, guardarTarifa, historialTarifas, verPago,
+  rangoRep, cargarReporte, pintarReporte, generarPdf, compartirPdf, bajarPdf, pdfListado, excelListado, editarTarifa, guardarTarifa, historialTarifas, verPago,
   respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
