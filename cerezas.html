@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1A1A1A">
 <title>Cerezas · Los Maitenes</title>
+<link rel="manifest" href="/cerezas.webmanifest">
+<link rel="icon" type="image/png" href="/cerezas-192.png">
+<link rel="apple-touch-icon" href="/cerezas-192.png">
 <style>
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
 :root{--negro:#1A1A1A;--carbon:#2E2E2E;--acero:#4A5568;--borde:#D1D5DB;--fondo:#F7F6F3;--blanco:#FFFFFF;--amarillo:#F5A623;--amarillo-suave:#FEF3DC;--verde:#2D7D46;--verde-suave:#E6F4EB;--rojo:#C0392B;--rojo-suave:#FDECEA;--azul:#1D4ED8;--mono:'IBM Plex Mono',monospace;--sans:'IBM Plex Sans',system-ui,sans-serif;}
@@ -111,7 +114,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     <input id="pin" type="password" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="PIN" onkeydown="if(event.key==='Enter')ingresar()">
     <button class="btn pri" id="bIngresar" style="width:100%" onclick="ingresar()">Ingresar</button>
     <div id="loginMsg" class="nota" style="margin-top:10px;color:var(--rojo);min-height:18px"></div>
-    <div class="nota" style="margin-top:6px">Pesadores: el PIN que te dio el administrador. La primera vez se necesita internet; después funciona sin señal.</div>
+    <div class="nota" style="margin-top:6px">Pesadores: el PIN que te dio el administrador. La primera vez se necesita internet; después entra y registra sin señal.</div>
+    <div id="loginOff" class="nota" style="margin-top:8px"></div>
+    <button class="btn" id="bInstalar" style="display:none;width:100%;margin-top:10px" onclick="instalarApp()">📲 Instalar Cerezas en este celular</button>
   </div>
 </div>
 
@@ -218,6 +223,12 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     <div class="card">
       <h2><span>📷 Cámara</span></h2>
       <label class="nota" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="chkCont" onchange="devSet('camCont', this.checked)"> dejar la cámara siempre abierta para escanear</label>
+    </div>
+
+    <div class="card">
+      <h2><span>📶 Trabajar sin internet</span><span id="offEstado" style="text-transform:none;letter-spacing:0;font-family:var(--sans)"></span></h2>
+      <div id="offInfo" class="nota" style="line-height:1.7"></div>
+      <div class="fila" style="margin-top:8px"><button class="btn chico" id="bInstalar2" style="display:none" onclick="instalarApp()">📲 Instalar en este celular</button><button class="btn chico" onclick="prepararSinRed(true)">🔄 Dejar listo ahora</button></div>
     </div>
 
     <div class="card">
@@ -481,7 +492,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.8';
+const VERSION = '3.9';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -585,19 +596,59 @@ async function ingresar() {
   if (pin === PIN_INICIAL) { msg.textContent = 'El PIN 0000 es el inicial de la app: cámbialo primero en la app y después úsalo aquí.'; return; }
   btn.disabled = true; btn.textContent = 'Verificando…';
   try {
-    const [sc, sp, sd] = await conTimeout(Promise.all([getDoc(doc(db, 'config', 'pines_cerezas')), getDoc(doc(db, 'config', 'pines')), getDoc(doc(db, 'config', 'datos'))]), 20000);
-    const pc = sc.exists() ? Object.entries(sc.data()).find(([, p]) => String(p) === pin) : null;
+    if (!navigator.onLine) { await ingresarSinRed(pin); return; }
+    let a;
+    try { a = await leerAccesos(10000); }
+    catch (e) { await ingresarSinRed(pin, e); return; }             // señal mala: se revisa con la lista guardada en el celular
+    if (a.deServidor) guardarAccesos(a.pc, a.po, a.datos);
+    const pc = a.pc ? Object.entries(a.pc).find(([, p]) => String(p) === pin) : null;
     if (pc) { entrar({ nombre: pc[0], rol: 'pesador', origen: 'cerezas' }); return; }
-    const po = sp.exists() ? Object.entries(sp.data()).find(([, p]) => String(p) === pin) : null;
+    const po = a.po ? Object.entries(a.po).find(([, p]) => String(p) === pin) : null;
     if (po) {
       const nombre = po[0];
       if (ADMINS_EQUIVALENTES.includes(nombre)) { entrar({ nombre, rol: 'admin', origen: 'app' }); return; }
-      const per = ((sd.exists() && sd.data().permisosPruebas) || {})[nombre];
+      const per = ((a.datos && a.datos.permisosPruebas) || {})[nombre];
       if (Array.isArray(per) && per.includes('cerezas')) { entrar({ nombre, rol: 'pesador', origen: 'app' }); return; }
       msg.textContent = 'No tienes acceso a Cerezas. Pídeselo al administrador.';
-    } else msg.textContent = 'PIN incorrecto.';
+    } else if (!a.deServidor) await ingresarSinRed(pin);              // Firestore contestó con su copia vieja: probar con la lista guardada
+    else msg.textContent = 'PIN incorrecto.';
   } catch (e) { msg.textContent = 'No se pudo verificar: ' + e.message; }
   finally { btn.disabled = false; btn.textContent = 'Ingresar'; }
+}
+// ── Ingreso sin internet ──
+// Cada vez que hay internet se guarda en el celular la lista de quienes pueden entrar a Cerezas (pesadores con PIN de
+// Cerezas, operadores de la app con permiso 🍒 y Camila), con el PIN cifrado (SHA-256, nunca el PIN tal cual).
+// Sin señal, el PIN se revisa contra esa lista. Al volver la señal, revisarAcceso() saca a quien ya no tenga acceso.
+async function hashPin(nombre, pin) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('cerezas|' + nombre + '|' + pin));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+async function leerAccesos(ms) {
+  const [sc, sp, sd] = await conTimeout(Promise.all([getDoc(doc(db, 'config', 'pines_cerezas')), getDoc(doc(db, 'config', 'pines')), getDoc(doc(db, 'config', 'datos'))]), ms);
+  return { pc: sc.exists() ? sc.data() : null, po: sp.exists() ? sp.data() : null, datos: sd.exists() ? sd.data() : null,
+    deServidor: ![sc, sp, sd].some(x => x.metadata && x.metadata.fromCache) };
+}
+async function guardarAccesos(pc, po, datos) {
+  if (!(window.crypto && crypto.subtle)) return;
+  try {
+    const l = [], per = (datos && datos.permisosPruebas) || {}, valido = p => p != null && typeof p !== 'object' && String(p).trim() !== '';
+    for (const [nombre, pin] of Object.entries(pc || {})) if (valido(pin)) l.push({ nombre, rol: 'pesador', origen: 'cerezas', h: await hashPin(nombre, String(pin)) });
+    for (const [nombre, pin] of Object.entries(po || {})) {
+      if (!valido(pin) || String(pin) === PIN_INICIAL) continue;
+      const admin = ADMINS_EQUIVALENTES.includes(nombre);
+      if (admin || (Array.isArray(per[nombre]) && per[nombre].includes('cerezas'))) l.push({ nombre, rol: admin ? 'admin' : 'pesador', origen: 'app', h: await hashPin(nombre, String(pin)) });
+    }
+    LS.set('accesos', { ts: Date.now(), l }); pintarSinRed();
+  } catch (e) { console.warn('accesos', e); }
+}
+const accesosGuardados = () => { const a = LS.get('accesos', null); return a && Array.isArray(a.l) ? a : null; };
+const fechaCorta = t => t ? new Date(t).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '—';
+async function ingresarSinRed(pin, err) {
+  const msg = $('loginMsg'), a = accesosGuardados();
+  if (!a || !a.l.length || !(window.crypto && crypto.subtle)) { msg.textContent = (err ? 'No se pudo verificar (' + err.message + ')' : 'Sin internet') + ' y este celular todavía no tiene la lista de PIN. Ábrelo una vez con internet.'; return false; }
+  for (const x of a.l) if (await hashPin(x.nombre, pin) === x.h) { entrar({ nombre: x.nombre, rol: x.rol === 'admin' ? 'admin' : 'pesador', origen: x.origen }); toast('Entraste sin internet'); return true; }
+  msg.textContent = `PIN incorrecto (revisado sin internet con la lista guardada el ${fechaCorta(a.ts)}).`;
+  return false;
 }
 // Pase que deja la app al tocar "🍒 Cerezas" (válido 10 minutos)
 async function usarPase() {
@@ -607,12 +658,14 @@ async function usarPase() {
   if (hm) { try { pase = JSON.parse(decodeURIComponent(hm[1])); } catch (e) {} try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
   if (!pase || !pase.nombre || Date.now() - pase.ts > 10 * 60000) return false;
   if (pase.admin || ADMINS_EQUIVALENTES.includes(pase.nombre)) { entrar({ nombre: pase.nombre, rol: 'admin', origen: 'app' }); return true; }
+  const guardado = () => { const a = accesosGuardados(), x = a && a.l.find(y => y.nombre === pase.nombre && y.origen === 'app'); if (x) entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }); return !!x; };
+  if (!navigator.onLine) { if (guardado()) return true; $('loginMsg').textContent = 'Sin internet: ingresa con tu PIN.'; return false; }
   try {
-    const sd = await conTimeout(getDoc(doc(db, 'config', 'datos')), 15000);
+    const sd = await conTimeout(getDoc(doc(db, 'config', 'datos')), 10000);
     const per = ((sd.exists() && sd.data().permisosPruebas) || {})[pase.nombre];
     if (Array.isArray(per) && per.includes('cerezas')) { entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }); return true; }
     $('loginMsg').textContent = 'No tienes acceso a Cerezas. Pídeselo al administrador.';
-  } catch (e) { $('loginMsg').textContent = 'No se pudo revisar el acceso: ' + e.message; }
+  } catch (e) { if (guardado()) return true; $('loginMsg').textContent = 'No se pudo revisar el acceso: ' + e.message; }
   return false;
 }
 function entrar(s) {
@@ -637,18 +690,19 @@ function pintarSesion() {
   pintarJornada(); pintarCelulares(); pintarRespaldo();
 }
 // Revisa que el pesador siga teniendo acceso (si hay internet)
+// (y baja al celular la lista de quienes pueden entrar sin internet)
 async function revisarAcceso() {
-  if (!sesion || esAdmin() || !navigator.onLine) return;
-  try {
-    if (sesion.origen === 'cerezas') {
-      const sc = await conTimeout(getDoc(doc(db, 'config', 'pines_cerezas')), 15000);
-      if (sc.exists() && !(sesion.nombre in sc.data())) quitarSesion('Tu acceso a Cerezas fue quitado. Habla con el administrador.');
-    } else {
-      const sd = await conTimeout(getDoc(doc(db, 'config', 'datos')), 15000);
-      const per = ((sd.exists() && sd.data().permisosPruebas) || {})[sesion.nombre];
-      if (!(Array.isArray(per) && per.includes('cerezas'))) quitarSesion('Ya no tienes permiso para Cerezas. Habla con el administrador.');
-    }
-  } catch (e) {}
+  if (!sesion || !navigator.onLine) return;
+  let a; try { a = await leerAccesos(15000); } catch (e) { return; }
+  if (!a.deServidor) return;
+  await guardarAccesos(a.pc, a.po, a.datos);
+  if (!sesion || esAdmin()) return;
+  if (sesion.origen === 'cerezas') {
+    if (a.pc && !(sesion.nombre in a.pc)) quitarSesion('Tu acceso a Cerezas fue quitado. Habla con el administrador.');
+  } else {
+    const per = ((a.datos && a.datos.permisosPruebas) || {})[sesion.nombre];
+    if (!(Array.isArray(per) && per.includes('cerezas'))) quitarSesion('Ya no tienes permiso para Cerezas. Habla con el administrador.');
+  }
 }
 function quitarSesion(m) { sesion = null; LS.set('sesion', null); desuscribir(); $('capa-login').classList.add('on'); $('loginMsg').textContent = m; }
 
@@ -658,11 +712,17 @@ const diaMenos = n => { const d = new Date(); d.setDate(d.getDate() - n); return
 const fechaIsoD = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 function suscribir() {
   desuscribir();
+  // Sin señal Firestore contesta con su copia del celular; si no la tiene (vacía o incompleta) se sigue con la guardada aparte
   subs.push(onSnapshot(doc(db, 'config', 'cerezas'), s => {
-    cfgC = normalizarCfg(s.exists() ? s.data() : null); LS.set('cfg', cfgC); pintarTodo();
+    const cache = !!(s.metadata && s.metadata.fromCache);
+    if (!s.exists() && cache) return;
+    cfgC = normalizarCfg(s.exists() ? s.data() : null); LS.set('cfg', cfgC); if (!cache) LS.set('cfgTs', Date.now()); pintarTodo();
   }, e => console.warn('config/cerezas', e)));
   subs.push(onSnapshot(collection(db, 'cerezas_cosecheros'), s => {
-    cosecheros = s.docs.map(d => Object.assign({ id: d.id }, d.data())); LS.set('cosecheros', cosecheros); pintarCosecheros(); pintarJornada();
+    const cache = !!(s.metadata && s.metadata.fromCache), lista = s.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    if (cache && lista.length < cosecheros.length) { const m = new Map(cosecheros.map(c => [c.id, c])); lista.forEach(c => m.set(c.id, c)); cosecheros = [...m.values()]; }
+    else cosecheros = lista;
+    LS.set('cosecheros', cosecheros); if (!cache) { LS.set('cosecherosTs', Date.now()); pintarSinRed(); } pintarCosecheros(); pintarJornada();
     if (esAdmin() && !s.metadata?.fromCache) numerarFaltantes();
   }, e => { console.warn('cerezas_cosecheros', e); if (esAdmin()) toast('No se pudo leer cosecheros: ' + e.message); }));
   suscribirPesadasHoy();
@@ -716,6 +776,7 @@ function verVista(v) {
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.v === v));
   if (v === 'cosecheros') pintarCosecheros();
   if (v === 'config') pintarConfig();
+  if (v === 'equipo') pintarSinRed();
   if (v === 'reportes' && !rep.listo) rangoRep('hoy');
   window.scrollTo(0, 0);
 }
@@ -1565,6 +1626,7 @@ async function reiniciarTiempos() {
   if (!confirm(`¿Reiniciar el promedio de ${ids.length} ${ids.length === 1 ? 'cosechero' : 'cosecheros'}? Vuelven a usar el tiempo manual en sus primeras bandejas.`)) return;
   const ahora = Date.now();
   for (let i = 0; i < ids.length; i += 400) { const lote = writeBatch(db); ids.slice(i, i + 400).forEach(id => { const d = { suma: 0, n: 0, entregas: 0, reset: ahora, resetPor: sesion.nombre }; tiempos[id] = d; lote.set(doc(db, 'cerezas_tiempos', id), d); }); await escribir(lote.commit()); }
+  guardarTiempos();
   cerrarHoja(); toast(`✓ Promedio reiniciado: ${ids.length}`);
 }
 
@@ -1626,6 +1688,7 @@ async function ejecutarBorrado() {
     if ($('bTiempos').checked) {
       const ids = [...new Set(lista.map(p => p.cosecheroId || (porCodigo(p.cod) || {}).id).filter(Boolean))], ahora = Date.now();
       for (let i = 0; i < ids.length; i += 400) { const b = writeBatch(db); ids.slice(i, i + 400).forEach(id => { tiempos[id] = { suma: 0, n: 0, entregas: 0, reset: ahora, resetPor: sesion.nombre }; b.set(doc(db, 'cerezas_tiempos', id), tiempos[id]); }); await conTimeout(b.commit(), 30000); }
+      guardarTiempos();
       if (ids.length) extra.push(`promedio de tiempo reiniciado a ${ids.length}`);
     }
     if ($('bSp').checked) {
@@ -2287,12 +2350,13 @@ function perdonarSp(cod) {
 // Las primeras entregas (desde que se reinicia) usan el tiempo manual; después, el promedio de la temporada de ese
 // cosechero menos el margen. El promedio está en cerezas_tiempos/{cosechero} (suma y n de minutos entre entregas del
 // mismo día; no cuenta pausas más largas que "maxMin").
-let tiempos = {}, tTiempos = 0;
+let tiempos = LS.get('tiempos', {}) || {}, tTiempos = 0;   // copia en el celular: sin señal se usan los promedios conocidos
+const guardarTiempos = () => LS.set('tiempos', tiempos);
 const fmtMin = m => (Math.round(m * 10) / 10).toLocaleString('es-CL', { maximumFractionDigits: 1 });
 async function cargarTiempos() {
   clearTimeout(tTiempos); tTiempos = setTimeout(cargarTiempos, 3600000);
   if (!navigator.onLine) return;
-  try { const s = await conTimeout(getDocs(collection(db, 'cerezas_tiempos')), 20000); const t = {}; s.docs.forEach(d => { t[d.id] = d.data(); }); tiempos = t; } catch (e) { console.warn('tiempos', e); }
+  try { const s = await conTimeout(getDocs(collection(db, 'cerezas_tiempos')), 20000); const t = {}; s.docs.forEach(d => { t[d.id] = d.data(); }); tiempos = t; guardarTiempos(); } catch (e) { console.warn('tiempos', e); }
 }
 function tiempoMinimo(c) {
   const t = aj().tiempo; if (!t || !t.activo || !c) return 0;
@@ -2311,6 +2375,7 @@ function sumarTiempo(c, minutos) {
   const loc = tiempos[c.id] = Object.assign({ suma: 0, n: 0, entregas: 0 }, tiempos[c.id] || {});
   loc.entregas++;
   if (minutos != null && minutos >= 1 && (!tm || minutos >= tm) && minutos <= (Number(t.maxMin) || 60)) { d.suma = increment(Math.round(minutos * 100) / 100); d.n = increment(1); loc.suma += minutos; loc.n++; }
+  guardarTiempos();
   try { setDoc(doc(db, 'cerezas_tiempos', c.id), d, { merge: true }).catch(e => console.warn('tiempos', e)); } catch (e) {}
 }
 // ── Correcciones del pesador: cuartel o envase mal elegido, o pesada repetida (se anula, no se borra) ──
@@ -2828,6 +2893,65 @@ function limpiarAntiguas() {
 function borrarPesadas() { const n = pendientes().length; if (!esAdmin() || !confirm(n ? `Ojo: hay ${n} registros sin subir y se perderían. ¿Borrar igual las pesadas de este celular?` : '¿Borrar las pesadas guardadas en este celular? (ya están subidas a la app)')) return; pesadas = []; LS.set('pesadas', pesadas); pintarPesadas(); }
 function simular() { const t = $('simTrama').value.trim(); if (!t) return; recibirTexto(t + '\r\n', enc.encode(t + '\r\n')); }
 
+// ═════════════════════════════ SIN INTERNET ═════════════════════════════
+// sw-cerezas.js guarda la página y sus librerías en el celular: así abre, deja entrar con el PIN y registra pesadas
+// sin señal. Se instala sola la primera vez que se abre con internet; conviene además instalarla como app (ícono 🍒).
+const LIBS_OFF = ['https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js', 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js', 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js'];
+let pedirInstalar = null;
+const comoApp = () => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } };
+function registrarSW() {
+  if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
+  navigator.serviceWorker.register('/sw-cerezas.js', { scope: '/cerezas' }).catch(e => logInfo('Sin guardado para trabajar sin internet: ' + e.message));
+  navigator.serviceWorker.addEventListener('controllerchange', () => pintarSinRed());
+  navigator.serviceWorker.ready.then(() => setTimeout(pintarSinRed, 1500)).catch(() => {});
+}
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); pedirInstalar = e; pintarSinRed(); });
+window.addEventListener('appinstalled', () => { pedirInstalar = null; toast('✓ Instalada: busca el ícono 🍒 Cerezas en el celular'); pintarSinRed(); });
+async function instalarApp() {
+  if (!pedirInstalar) { toast('En Chrome: menú ⋮ → "Instalar app" o "Agregar a la pantalla principal"'); return; }
+  pedirInstalar.prompt(); try { await pedirInstalar.userChoice; } catch (e) {}
+  pedirInstalar = null; pintarSinRed();
+}
+async function estadoSinRed() {
+  const r = { pagina: false, libs: 0, sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller) };
+  try { if (window.caches) { r.pagina = !!(await caches.match('/cerezas.html')); for (const u of LIBS_OFF.slice(0, 2)) if (await caches.match(u)) r.libs++; } } catch (e) {}
+  return r;
+}
+let pintandoSinRed = false;
+async function pintarSinRed() {
+  if (pintandoSinRed) return; pintandoSinRed = true;
+  try {
+    const r = await estadoSinRed(), a = accesosGuardados(), nA = a ? a.l.length : 0, app = r.pagina && r.libs >= 2, listo = app && nA > 0;
+    const inst = !comoApp() && !!pedirInstalar;
+    ['bInstalar', 'bInstalar2'].forEach(id => { const b = $(id); if (b) b.style.display = inst ? '' : 'none'; });
+    const lo = $('loginOff');
+    if (lo) lo.innerHTML = listo ? '<span style="color:var(--verde)">📶 Este celular está listo para entrar y pesar sin internet.</span>'
+      : !navigator.onLine ? '<span style="color:var(--rojo)">⚠️ Sin internet y este celular todavía no tiene todo guardado para trabajar sin señal. Ábrelo una vez con internet.</span>' : '';
+    const el = $('offInfo'); if (!el) return;
+    $('offEstado').innerHTML = listo ? '<span style="color:var(--verde)">✅ listo</span>' : '<span style="color:#8A5A00">⚠️ falta</span>';
+    const cTs = LS.get('cosecherosTs', 0), activos = cosecheros.filter(c => c.activo !== false).length;
+    const pl = (n, uno, varios) => n + ' ' + (n === 1 ? uno : varios);
+    el.innerHTML = [
+      app ? '✅ App guardada en este celular: abre sin señal' : `⚠️ La app todavía no queda guardada en este celular${'serviceWorker' in navigator ? ': ábrela con internet y espera unos segundos (o aprieta "Dejar listo ahora")' : ': este navegador no lo permite; usa Chrome'}`,
+      nA ? `✅ PIN para entrar sin señal: ${nA} ${nA === 1 ? 'persona' : 'personas'} (al ${fechaCorta(a.ts)})` : '⚠️ Todavía no baja la lista de PIN para entrar sin señal (baja sola al entrar con internet)',
+      cosecheros.length ? `✅ ${pl(activos, 'cosechero activo', 'cosecheros activos')}, ${pl(cfgC.cuarteles.filter(c => c.activo !== false).length, 'cuartel', 'cuarteles')} y ${pl(cfgC.envases.filter(e => e.activo !== false).length, 'envase', 'envases')} guardados${cTs ? ` (al ${fechaCorta(cTs)})` : ''}` : '⚠️ Todavía no hay cosecheros guardados en este celular',
+      `${/^protegido/.test(almacenamiento) ? '✅' : 'ℹ️'} Almacenamiento ${almacenamiento || '—'}`,
+      comoApp() ? '✅ Abierta como app (ícono 🍒 Cerezas)' : 'ℹ️ Conviene instalarla como app para abrirla con un toque: menú ⋮ de Chrome → "Instalar app"',
+      'Sin señal las pesadas quedan en el celular y se suben solas al volver internet (WiFi o datos).'
+    ].map(x => `<div>${x}</div>`).join('');
+  } finally { pintandoSinRed = false; }
+}
+// Botón "Dejar listo ahora": baja otra vez la página, las librerías, la lista de PIN, cosecheros y tiempos
+async function prepararSinRed(manual) {
+  if (!navigator.onLine) { if (manual) toast('Se necesita internet para dejarlo listo'); pintarSinRed(); return; }
+  if (manual) toast('Preparando para trabajar sin internet…');
+  try { const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration('/cerezas'); if (reg) await reg.update().catch(() => {}); else registrarSW(); } catch (e) {}
+  await Promise.all(LIBS_OFF.map(u => fetch(u, { mode: 'cors' }).catch(() => null)));
+  try { await fetch('/cerezas.html', { cache: 'no-cache' }); } catch (e) {}
+  if (sesion) { await revisarAcceso(); cargarTiempos(); suscribir(); }
+  setTimeout(async () => { await pintarSinRed(); if (manual) toast($('offEstado') && /listo/.test($('offEstado').textContent) ? '✓ Listo para trabajar sin internet' : 'Revisa lo que falta en "Trabajar sin internet"'); }, 1500);
+}
+
 // ═════════════════════════════ INICIO ═════════════════════════════
 function compat() {
   const av = [], ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -2837,7 +2961,7 @@ function compat() {
   $('compat').innerHTML = av.join('');
   if (navigator.serial) $('bConSpp').style.display = '';
 }
-function estadoRed() { $('sinConexion').style.display = navigator.onLine ? 'none' : 'block'; }
+function estadoRed() { $('sinConexion').style.display = navigator.onLine ? 'none' : 'block'; pintarSinRed(); }
 window.addEventListener('online', () => { estadoRed(); revisarAcceso(); pintarSubida(); programarSubida(); if (sesion) latido(); });
 window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
@@ -2854,10 +2978,10 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, ordenarNumeros, numFicha, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
-  cerrarCamara, camForm });
+  cerrarCamara, camForm, instalarApp, prepararSinRed });
 
 (async function iniciar() {
-  compat(); estadoRed(); pintarJornada(); pintarPesadas(); pintarFlujo(); protegerAlmacenamiento();
+  registrarSW(); compat(); estadoRed(); pintarJornada(); pintarPesadas(); pintarFlujo(); protegerAlmacenamiento().then(pintarSinRed);
   { const d = new Date(Date.now() - 6 * 86400000); $('rDesde').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); $('rHasta').value = hoyIso(); }
   $('chkCont').checked = !!dev.camCont; $('chkPedir').checked = !!dev.pedir; $('velVoz').value = dev.vel;
   cargarVoces(); if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = cargarVoces;
@@ -2865,6 +2989,13 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   if (!conPase && sesion) { $('capa-login').classList.remove('on'); pintarSesion(); suscribir(); latido(); }
   if (sesion) programarSubida();
 })();
+</script>
+<script>
+setTimeout(function () {
+  if (window.ingresar) return;
+  var m = document.getElementById('loginMsg');
+  if (m) m.textContent = navigator.onLine ? 'No se pudo cargar la app: revisa la señal y vuelve a abrirla.' : 'Sin internet y este celular todavía no tiene la app guardada. Ábrela una vez con internet.';
+}, 8000);
 </script>
 </body>
 </html>
