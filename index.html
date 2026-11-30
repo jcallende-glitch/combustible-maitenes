@@ -20360,6 +20360,7 @@ const SEMILLA_PUB_MER = {
     { semilla: 'maiz-sna-2026-04', fecha: '2026-04-15', valor: 23000, unidad: 'qq', moneda: '$', fuente: 'SNA, Boletín Cereales N°4-2026: industria, Ñuble ($230/kg; Maule $235, O\'Higgins y RM $240)' },
     { semilla: 'maiz-nebuco-2026-04', fecha: '2026-04-16', valor: 23500, unidad: 'qq', moneda: '$', fuente: 'Pagado en abril 2026: $235/kg + IVA, puesto en Nebuco o Chillán', bolsa: 'maiz', bolsaValor: 175.69, bolsaUni: 'US$/t', bolsaFecha: '2026-04-17', dolar: 886.32,
       ajusta: { 'maiz-sna-2026-04': { bolsa: '', bolsaValor: null, bolsaUni: '', bolsaFecha: '', dolar: null } } },
+    { semilla: 'maiz-cai-2026-03', tipo: 'cai', fecha: '2026-03-31', valor: 23600, unidad: 'qq', moneda: '$', fuente: 'CAI ODEPA, maíz amarillo argentino, fines de marzo 2026 ($236/kg, citado en el Boletín Cereales N°4-2026 de la SNA)', bolsa: 'maiz', bolsaValor: 179.09, bolsaUni: 'US$/t', bolsaFecha: '2026-04-03', dolar: 915.95 },
     { semilla: 'maiz-sna-2026-05', fecha: '2026-05-13', valor: 23500, unidad: 'qq', moneda: '$', fuente: 'SNA, Boletín Cereales N°5-2026: Melipilla (RM), referente del mercado ($235/kg)' },
   ],
   achicoria: [{ semilla: 'orafti-2026-27', fecha: '2026-09-08', valor: 68750, unidad: 't', moneda: '$', fuente: 'Contrato Orafti 2026-27 (n° 111): precio base + IVA; bono sustentabilidad $4.250/t y bono cosecha temprana solo esa temporada' }] };
@@ -20416,26 +20417,36 @@ function indicadoresMer(id) {
     out.bolsa.push({ id: b, B, v, h1m: hace(1), h1a: hace(12), prom: vs.length ? vs.reduce((a, x) => a + x, 0) / vs.length : null, min: vs.length ? Math.min(...vs) : null, max: vs.length ? Math.max(...vs) : null,
       cosecha: c, vc: c ? (c.valor / v - 1) * 100 : null, mismoMes: mismo.length ? mismo.reduce((a, x) => a + x, 0) / mismo.length : null });
   });
-  // Relación entre el precio publicado en Chile y la bolsa: factor = precio local ÷ (bolsa × dólar), promedio de los últimos 8 registros
+  // Diferencia entre el precio en Chile y la bolsa (internación: origen, fletes, puerto y margen), en US$ por t (o por litro): se suma a la bolsa,
+  // no se multiplica, porque esos costos no suben ni bajan con la bolsa. Precio estimado = (contrato del mes + diferencia) × dólar esperado.
+  // Con CAI de ODEPA (maíz): diferencia = internación del último CAI (trae los fletes de esa semana) + lo que el precio pagado queda sobre el CAI.
   const R = REL_MER[id] && out.bolsa.find(x => x.id === REL_MER[id] && x.B), base = R && baseInstMer(R.B);
-  const pub = base ? (docMerInv(id).publicados || []).filter(x => x.bolsa === R.id && x.bolsaValor > 0 && x.dolar > 0 && x.valor > 0 && x.moneda !== 'US$' && aBaseMer(1, x.unidad, base)) : [];
-  if (pub.length) {
-    const rs = pub.slice(-8).map(x => aBaseMer(x.valor, x.unidad, base) / (x.bolsaValor * x.dolar)), f = rs.reduce((a, c) => a + c, 0) / rs.length, uni = pub[pub.length - 1].unidad;
-    out.relacion = { factor: f, n: rs.length, uni, inst: R.B, base };
-    out.curva = PLAZOS_MER.map(([pl, , n]) => {
+  const conB = x => x.bolsa === R.id && x.bolsaValor > 0 && x.dolar > 0 && x.valor > 0 && x.moneda !== 'US$' && aBaseMer(1, x.unidad, base);
+  const difDe = x => aBaseMer(x.valor, x.unidad, base) / x.dolar - x.bolsaValor, prom = l => l.reduce((a, c) => a + c, 0) / l.length;
+  const todos = base ? docMerInv(id).publicados || [] : [], precios = todos.filter(x => x.tipo !== 'cai' && conB(x)).slice(-8), cais = todos.filter(x => x.tipo === 'cai' && conB(x));
+  if (precios.length || cais.length) {
+    const dP = precios.length ? prom(precios.map(difDe)) : null, cai = cais.length ? cais[cais.length - 1] : null, dC = cai ? difDe(cai) : null;
+    const dias = (a, b) => Math.abs(new Date(a + 'T12:00:00') - new Date(b + 'T12:00:00')) / 86400000;
+    const pares = precios.map(x => { const c = cais.filter(y => dias(y.fecha, x.fecha) <= 21).sort((a, b) => dias(a.fecha, x.fecha) - dias(b.fecha, x.fecha))[0]; return c ? difDe(x) - difDe(c) : null; }).filter(v => v != null);
+    const sobreCai = pares.length ? prom(pares) : null, dUso = dC != null && sobreCai != null ? dC + sobreCai : dP;
+    const uni = precios.length ? precios[precios.length - 1].unidad : cai.unidad;
+    out.relacion = { dif: dUso, dP, dC, cai, sobreCai, nPares: pares.length, n: precios.length, uni, inst: R.B, base, metodo: dC != null && sobreCai != null ? 'cai' : dP != null ? 'precio' : 'solocai' };
+    const curva = d0 => d0 == null ? [] : PLAZOS_MER.map(([pl, , n]) => {
       const k = pl === 'cosecha' ? kC : mesMasInv(hoyK, n), c = pl === 'hoy' ? { valor: R.v, mes: hoyK } : contratoMer(R.B, k), d = dolarParaMesMer(k);
-      return c && d ? { plazo: pl, mes: k, contrato: c.mes, valor: c.valor * d * f / aBaseMer(1, uni, base) } : null;
+      return c && d ? { plazo: pl, mes: k, contrato: c.mes, valor: (c.valor + d0) * d / aBaseMer(1, uni, base) } : null;
     }).filter(Boolean);
+    out.curva = curva(dUso); out.curvaCai = curva(dC);
   }
   // Valor de la app por plazo: relación con la bolsa si existe; si no, la fórmula del plan (hoy y al pago de la cosecha)
-  out.appDe = pl => { const a = out.curva.find(c => c.plazo === pl); if (a) return { valor: a.valor, uni: out.relacion.uni, mes: a.mes, contrato: a.contrato }; if (out.formula && pl === 'hoy') return { valor: out.formula.hoy, uni: out.formula.uni, mes: hoyK }; if (out.formula && pl === 'cosecha') return { valor: out.formula.fut, uni: out.formula.uni, mes: kC, pago: out.formula.cuando }; return null; };
+  out.appDe = pl => { const a = out.curva.find(c => c.plazo === pl), ci = (out.curvaCai || []).find(c => c.plazo === pl); if (a) return { valor: a.valor, uni: out.relacion.uni, mes: a.mes, contrato: a.contrato, cai: ci ? ci.valor : null }; if (out.formula && pl === 'hoy') return { valor: out.formula.hoy, uni: out.formula.uni, mes: hoyK }; if (out.formula && pl === 'cosecha') return { valor: out.formula.fut, uni: out.formula.uni, mes: kC, pago: out.formula.cuando }; return null; };
   // Texto para la IA
   const L = [];
   if (out.formula) L.push(`Precio que calcula la app con la fórmula del plan (${out.formula.cultivo}): hoy ${pesoInv(out.formula.hoy)}/${out.formula.uni}; estimado al pago ${pesoInv(out.formula.fut)}/${out.formula.uni} (${out.formula.cuando}); base: ${String(out.formula.base || '').replace(/<[^>]+>/g, '')}.`);
   out.bolsa.filter(x => x.B).forEach(x => L.push(`Bolsa ${x.B.nombre}, en ${x.B.unidad}: hoy ${fmtNumMer(x.v)} (${x.B.frente.fecha}); hace 1 mes ${fmtNumMer(x.h1m)}; hace 1 año ${fmtNumMer(x.h1a)}; promedio de 5 años ${fmtNumMer(x.prom)} (mín ${fmtNumMer(x.min)}, máx ${fmtNumMer(x.max)}); promedio de ${mesTxtMer(kC).slice(0, 3)} en años anteriores ${fmtNumMer(x.mismoMes)}; contrato para la cosecha ${x.cosecha ? `${x.cosecha.mes}: ${fmtNumMer(x.cosecha.valor)}` : 'sin dato'}${(x.B.contratos || []).length ? '; curva: ' + x.B.contratos.map(c => `${c.mes} ${fmtNumMer(c.valor)}`).join(', ') : ''}.`));
-  if (out.relacion) L.push(`Relación entre el precio publicado en Chile y la bolsa (precio en pesos ÷ (bolsa × dólar)): ${fmtNumMer(out.relacion.factor, 3)}, promedio de ${out.relacion.n} registros. Con esa relación, los contratos y el dólar esperado, la app estima: ${out.curva.map(c => `${c.plazo} (${c.mes}) ${pesoInv(c.valor)}/${out.relacion.uni}`).join('; ')}.`);
+  if (out.relacion) { const r = out.relacion, u$ = v => `US$ ${fmtNumMer(v, r.base === 'litro' ? 3 : 0)}/${r.base}`;
+    L.push(`Diferencia entre el precio en Chile y la bolsa (internación: origen, fletes, puerto y margen), que la app suma a la bolsa: ${r.dP != null ? `con los precios registrados ${u$(r.dP)} (promedio de ${r.n})` : ''}${r.cai ? `${r.dP != null ? '; ' : ''}con el último CAI de ODEPA (${r.cai.fecha}, ${pesoInv(r.cai.valor)}/${r.cai.unidad}) ${u$(r.dC)}` : ''}${r.sobreCai != null ? `; el precio pagado quedó ${u$(r.sobreCai)} sobre el CAI (${r.nPares} par${r.nPares === 1 ? '' : 'es'})` : ''}. Diferencia que usa: ${r.dif != null ? u$(r.dif) : 'ninguna (falta un precio pagado)'}.${out.curva.length ? ` Con (contrato del mes + diferencia) × dólar esperado, la app estima: ${out.curva.map(c => `${c.plazo} (${c.mes}) ${pesoInv(c.valor)}/${r.uni}`).join('; ')}.` : ''}${(out.curvaCai || []).length ? ` CAI estimado: ${out.curvaCai.map(c => `${c.plazo} ${pesoInv(c.valor)}/${r.uni}`).join('; ')}.` : ''}`); }
   const pubs = (docMerInv(id).publicados || []).slice(-6);
-  if (pubs.length) L.push('Precios en Chile registrados en la app (publicados o de contrato): ' + pubs.map(x => `${x.fecha} ${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${x.unidad}${x.fuente ? ' (' + x.fuente + ')' : ''}`).join('; ') + '.');
+  if (pubs.length) L.push('Precios en Chile registrados en la app (publicados o de contrato): ' + pubs.map(x => `${x.fecha} ${x.tipo === 'cai' ? 'CAI ' : ''}${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${x.unidad}${x.fuente ? ' (' + x.fuente + ')' : ''}`).join('; ') + '.');
   const d0 = dolarParaMesMer(hoyK), dC = dolarParaMesMer(kC);
   if (d0) L.push(`Dólar que usa la app: hoy ${pesoInv(d0)}; en ${mesTxtMer(kC)} ${pesoInv(dC)} (Encuesta de Expectativas del Banco Central).`);
   out.texto = L.join('\n');
@@ -20509,9 +20520,9 @@ function htmlPreciosMer(id, conBotones) {
   const sub = t => `<div style="font-size:10.5px;color:var(--acero);font-weight:400">${t}</div>`;
   const tabla = filas.length ? `<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;min-width:0;font-size:12px"><thead><tr style="background:transparent"><th style="${th};text-align:left">Plazo</th><th style="${th}">App</th><th style="${th}">IA${u ? ' (' + fmtFechaInv(u.estimadoEl || u.fecha) + ')' : ''}</th></tr></thead><tbody>
     ${filas.map(f => `<tr><td style="${td};text-align:left">${f.txt}${f.e && f.e.cuando ? sub('IA: ' + escA(f.e.cuando)) : ''}</td>
-      <td style="${td};white-space:nowrap">${f.a ? `${pesoInv(f.a.valor)}/${escA(f.a.uni)}${sub(f.a.pago ? 'al pago: ' + escA(f.a.pago) : f.a.contrato && f.a.contrato !== f.a.mes ? `${mesTxtMer(f.a.mes)} (contrato ${mesTxtMer(f.a.contrato)})` : mesTxtMer(f.a.mes))}` : '–'}${f.fo ? sub(`fórmula del plan: ${pesoInv(f.fo)}/${escA(f.foUni)}`) : ''}</td>
+      <td style="${td};white-space:nowrap">${f.a ? `${pesoInv(f.a.valor)}/${escA(f.a.uni)}${sub(f.a.pago ? 'al pago: ' + escA(f.a.pago) : f.a.contrato && f.a.contrato !== f.a.mes ? `${mesTxtMer(f.a.mes)} (contrato ${mesTxtMer(f.a.contrato)})` : mesTxtMer(f.a.mes))}` : '–'}${f.a && f.a.cai ? sub(`CAI: ${pesoInv(f.a.cai)}/${escA(f.a.uni)}`) : ''}${f.fo ? sub(`fórmula del plan: ${pesoInv(f.fo)}/${escA(f.foUni)}`) : ''}</td>
       <td style="${td};font-weight:700;white-space:nowrap">${f.e ? fmtEstMer(f.e) + (f.e.min != null && f.e.max != null ? sub(`${fmtNumMer(f.e.min)} a ${fmtNumMer(f.e.max)}`) : '') : '–'}</td></tr>`).join('')}</tbody></table></div>
-    <div style="font-size:10.5px;color:var(--acero);margin-top:2px">App: ${I.relacion ? 'contrato de bolsa del mes × dólar esperado × relación con el precio publicado' : I.formula ? 'fórmula del plan del flujo de caja' : 'sin cálculo propio para este producto'}. IA: valor estimativo ${u && u.estimadoSinBuscar ? `del ${fmtFechaInv(u.estimadoEl)}, con la revisión del ${fmtFechaInv(u.fecha)} y la bolsa de ese día` : 'de la última revisión'}, con su rango.</div>`
+    <div style="font-size:10.5px;color:var(--acero);margin-top:2px">App: ${I.relacion && I.curva.length ? '(contrato de bolsa del mes + diferencia de internación) × dólar esperado' : I.formula ? 'fórmula del plan del flujo de caja' : 'sin cálculo propio para este producto'}. IA: valor estimativo ${u && u.estimadoSinBuscar ? `del ${fmtFechaInv(u.estimadoEl)}, con la revisión del ${fmtFechaInv(u.fecha)} y la bolsa de ese día` : 'de la última revisión'}, con su rango.</div>`
     : `<div style="font-size:12px;color:var(--acero)">Todavía no hay estimaciones: ${u ? 'la última revisión es anterior a las estimaciones por plazo; busca tendencias de nuevo' : 'busca tendencias'}${REL_MER[id] ? ' o registra un precio publicado' : ''}.</div>`;
   const bases = ((u && u.estimaciones) || []).filter(e => e.base).map(e => `<div style="margin:2px 0"><strong>${escA(((PLAZOS_MER.find(x => x[0] === e.plazo) || [])[1]) || e.plazo)}:</strong> ${escA(e.base)}</div>`).join('');
   const bolsa = I.bolsa.map(x => !x.B ? `<div style="font-size:12px;color:var(--acero);padding:3px 0">📈 ${x.cargando ? '⏳ consultando la bolsa…' : '⚠️ sin datos de la bolsa' + (x.error ? ' (' + escA(x.error) + ')' : '')}</div>`
@@ -20521,15 +20532,16 @@ function htmlPreciosMer(id, conBotones) {
       ${x.cosecha ? `<div>Contrato ${mesTxtMer(x.cosecha.mes)}: <strong>${fmtNumMer(x.cosecha.valor)}</strong> (${pctTxtInv(x.vc)} vs hoy)${(x.B.contratos || []).length > 1 ? `<span style="color:var(--acero)"> · curva: ${x.B.contratos.slice(0, 6).map(c => `${mesTxtMer(c.mes)} ${fmtNumMer(c.valor)}`).join(', ')}</span>` : ''}</div>` : ''}</div>`).join('');
   const pubs = (docMerInv(id).publicados || []).slice().reverse();
   const pub = !conBotones && !pubs.length ? '' : `<div style="font-size:12.5px;font-weight:800;margin:10px 0 2px">Precios en Chile (publicados o de contrato)</div>
-    ${pubs.length ? `<div style="font-size:12px">${pubs.slice(0, conBotones ? 8 : 4).map(x => `<div style="padding:2px 0;border-bottom:1px solid var(--borde)">${fmtFechaInv(x.fecha)} · <strong>${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${escA(x.unidad)}</strong>${x.fuente ? ` · ${escA(x.fuente)}` : ''}${x.bolsaValor ? ` <span style="color:var(--acero)">(bolsa ${fmtNumMer(x.bolsaValor)} ${escA(x.bolsaUni || '')}, dólar ${fmtNumMer(x.dolar, 0)})</span>` : ''}${conBotones ? ` <a href="#" onclick="merBorrarPublicadoInv('${id}', ${Number(x.ts) || 0});return false" style="color:#B91C1C;text-decoration:none" title="Borrar">✕</a>` : ''}</div>`).join('')}</div>` : '<div style="font-size:12px;color:var(--acero)">Sin precios registrados.</div>'}
-    ${I.relacion ? `<div style="font-size:12px;margin-top:4px">Relación con ${escA(I.relacion.inst.nombre)}: <strong>${fmtNumMer(I.relacion.factor, 3)}</strong> (promedio de ${I.relacion.n} registro${I.relacion.n === 1 ? '' : 's'}): precio en Chile ≈ bolsa × dólar × ${fmtNumMer(I.relacion.factor, 3)}.</div>`
-      : conBotones && REL_MER[id] ? `<div style="font-size:11.5px;color:var(--acero);margin-top:4px">Registra el precio publicado cada semana o cada vez que lo veas (${id === 'diesel' ? 'ENAP o la bencinera' : 'poder comprador, molino, ODEPA'}): la app guarda la bolsa y el dólar de ese día y calcula su relación para estimar el precio de cada plazo.</div>` : ''}
+    ${pubs.length ? `<div style="font-size:12px">${pubs.slice(0, conBotones ? 8 : 4).map(x => `<div style="padding:2px 0;border-bottom:1px solid var(--borde)">${fmtFechaInv(x.fecha)} · ${x.tipo === 'cai' ? '<span style="background:var(--fondo);border-radius:6px;padding:0 5px;font-weight:700">CAI</span> ' : ''}<strong>${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${escA(x.unidad)}</strong>${x.fuente ? ` · ${escA(x.fuente)}` : ''}${x.bolsaValor ? ` <span style="color:var(--acero)">(bolsa ${fmtNumMer(x.bolsaValor)} ${escA(x.bolsaUni || '')}, dólar ${fmtNumMer(x.dolar, 0)})</span>` : ''}${conBotones ? ` <a href="#" onclick="merBorrarPublicadoInv('${id}', ${Number(x.ts) || 0});return false" style="color:#B91C1C;text-decoration:none" title="Borrar">✕</a>` : ''}</div>`).join('')}</div>` : '<div style="font-size:12px;color:var(--acero)">Sin precios registrados.</div>'}
+    ${I.relacion ? `<div style="font-size:12px;margin-top:4px">${txtDifMer(I)}</div>`
+      : conBotones && REL_MER[id] ? `<div style="font-size:11.5px;color:var(--acero);margin-top:4px">Registra el precio que veas o te paguen (${id === 'diesel' ? 'ENAP o la bencinera' : 'poder comprador, molino, ODEPA'}), aunque sea de una fecha pasada: la app busca la bolsa y el dólar de ese día y calcula la diferencia con la bolsa para estimar el precio de cada plazo.</div>` : ''}
     ${conBotones ? `<button class="btn" style="margin-top:6px;padding:6px 10px;font-size:12.5px" onclick="merPublicadoInv('${id}')">＋ Registrar precio</button>` : ''}`;
   const hist = (docMerInv(id).historial || []).filter(h => (h.estimaciones || []).some(e => e.plazo === 'cosecha') || ((h.app || {}).curva || []).some(c => c.plazo === 'cosecha')).slice(0, 6);
   const evo = hist.length > 1 ? `<div style="font-size:12.5px;font-weight:800;margin:10px 0 2px">Cómo ha cambiado la estimación a ${P.insumo ? 'la compra' : 'cosecha'}</div><div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;min-width:0;font-size:12px"><thead><tr style="background:transparent"><th style="${th};text-align:left">Revisión</th><th style="${th}">App</th><th style="${th}">IA</th><th style="${th}">Perspectiva</th></tr></thead><tbody>
     ${hist.map(h => { const a = ((h.app || {}).curva || []).find(c => c.plazo === 'cosecha'), e = (h.estimaciones || []).find(x => x.plazo === 'cosecha'), ua = (h.app || {}).relacionUni || (h.app || {}).formulaUni || ''; return `<tr><td style="${td};text-align:left">${fmtFechaInv(h.fecha)}</td><td style="${td};white-space:nowrap">${a ? pesoInv(a.valor) + (ua ? '/' + escA(ua) : '') : '–'}</td><td style="${td};white-space:nowrap">${e ? fmtEstMer(e) : '–'}</td><td style="${td}">${badgeMerInv(h.perspectiva, true, P.insumo)}</td></tr>`; }).join('')}</tbody></table></div>` : '';
-  return `${I.formula ? `<div style="font-size:12px;margin-bottom:6px">Plan del flujo (${escA(I.formula.cultivo)}): hoy <strong>${pesoInv(I.formula.hoy)}/${escA(I.formula.uni)}</strong> → al pago <strong>${pesoInv(I.formula.fut)}/${escA(I.formula.uni)}</strong>${I.formula.cuando ? ' (' + escA(I.formula.cuando) + ')' : ''}<div style="font-size:10.5px;color:var(--acero)">${escA(String(I.formula.base || '').replace(/<[^>]+>/g, ''))}</div></div>` : ''}
+  return `${conBotones && id === 'trigo' ? `<div style="margin:-4px 0 8px">${lineaIciInv()}</div>` : ''}${conBotones ? lineaCaiMer(id) : ''}${I.formula ? `<div style="font-size:12px;margin-bottom:6px">Plan del flujo (${escA(I.formula.cultivo)}): hoy <strong>${pesoInv(I.formula.hoy)}/${escA(I.formula.uni)}</strong> → al pago <strong>${pesoInv(I.formula.fut)}/${escA(I.formula.uni)}</strong>${I.formula.cuando ? ' (' + escA(I.formula.cuando) + ')' : ''}<div style="font-size:10.5px;color:var(--acero)">${escA(String(I.formula.base || '').replace(/<[^>]+>/g, ''))}</div></div>` : ''}
     ${tabla}${bases ? `<div style="font-size:11.5px;color:var(--acero);margin-top:4px">${bases}</div>` : ''}${u && u.notaEst ? `<div style="font-size:11.5px;margin-top:4px">${escA(u.notaEst)}</div>` : ''}
+    ${u && u.internacion && u.internacion.detalle ? `<div style="font-size:12px;margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--fondo)">🚢 <strong>Fletes e internación según la IA (${fmtFechaInv(u.fecha)}):</strong> ${{ sube: '▲ suben', baja: '▼ bajan', igual: '= sin cambios', sin_dato: '? sin datos' }[u.internacion.cambio] || ''}${u.internacion.usd != null ? ` (~US$ ${fmtNumMer(Math.abs(u.internacion.usd), id === 'diesel' ? 3 : 0)}/${id === 'diesel' ? 'litro' : 't'})` : ''} · ${escA(u.internacion.detalle)}</div>` : ''}
     ${conBotones ? estimarBotonMer(id) : ''}
     ${bolsa ? `<div style="margin-top:8px">${bolsa}</div>` : ''}${pub}${evo}`;
 }
@@ -20539,29 +20551,75 @@ function htmlEstIaMer(x) {
   return `<div style="font-size:12.5px;font-weight:800;margin:10px 0 2px">💲 Precios estimados por la IA</div><div style="font-size:12px">${e.map(v => `<div style="padding:2px 0;border-bottom:1px solid var(--borde)"><strong>${escA(((PLAZOS_MER.find(p => p[0] === v.plazo) || [])[1]) || v.plazo)}</strong>${v.cuando ? ' · ' + escA(v.cuando) : ''}: <strong>${fmtEstMer(v)}</strong>${v.min != null && v.max != null ? ` (${fmtNumMer(v.min)} a ${fmtNumMer(v.max)})` : ''}${v.base ? `<div style="font-size:11px;color:var(--acero)">${escA(v.base)}</div>` : ''}</div>`).join('')}</div>`;
 }
 // Registro del precio publicado en Chile, con la foto de la bolsa y el dólar de ese día
-window.merPublicadoInv = function(id) {
-  const P = merInv(id), us = UNIS_MER(id), lab = 'font-size:12px;font-weight:600;text-transform:none;letter-spacing:0';
+// Texto de la diferencia con la bolsa (pantalla, informe y PDF)
+function txtDifMer(I) {
+  const r = I.relacion, u$ = v => `US$ ${fmtNumMer(v, r.base === 'litro' ? 3 : 0)}/${r.base}`, nom = escA(r.inst.nombre), fc = r.cai ? fmtFechaInv(r.cai.fecha) : '';
+  if (r.metodo === 'cai') return `Internación según el último CAI (${fc}): ${nom} + <strong>${u$(r.dC)}</strong>. Lo pagado en cosecha quedó <strong>${r.sobreCai >= 0 ? '+' : '−'}${u$(Math.abs(r.sobreCai))}</strong> respecto del CAI (${r.nPares} ${r.nPares === 1 ? 'comparación' : 'comparaciones'}). Precio en Chile ≈ (bolsa + ${u$(r.dif)}) × dólar.`;
+  if (r.metodo === 'precio') return `Diferencia con ${nom}: <strong>${u$(r.dP)}</strong> (promedio de ${r.n} registro${r.n === 1 ? '' : 's'}): precio en Chile ≈ (bolsa + ${u$(r.dP)}) × dólar.${r.cai ? ` El último CAI (${fc}) da ${nom} + ${u$(r.dC)}, pero no hay un precio pagado a menos de 3 semanas de esa fecha para compararlos.` : ''}`;
+  return `Internación según el último CAI (${fc}): ${nom} + <strong>${u$(r.dC)}</strong>. Falta un precio pagado (a menos de 3 semanas de un CAI) para estimar el precio en Chile.`;
+}
+// CAI del maíz (costo alternativo de importación de ODEPA): el último registrado, con aviso si tiene más de 7 días
+const ODEPA_CEREALES = 'https://www.odepa.gob.cl/rubros/cereales/costos-internacion-cereales';
+function lineaCaiMer(id) {
+  if (id !== 'maiz') return '';
+  const l = (docMerInv(id).publicados || []).filter(x => x.tipo === 'cai'), c = l[l.length - 1];
+  const dias = c ? Math.max(0, Math.floor((new Date(hoyIsoInv() + 'T12:00:00') - new Date(c.fecha + 'T12:00:00')) / 86400000)) : null, viejo = !c || dias > 7;
+  let hoy = null; try { const I = indicadoresMer(id); hoy = (I.curvaCai || []).find(x => x.plazo === 'hoy'); if (hoy) hoy.uni = I.relacion.uni; } catch (e) {}
+  return `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;margin:0 0 8px;padding:6px 8px;border-radius:8px;background:${viejo ? '#FFFBEB' : 'var(--fondo)'}">
+    <span>📋 <strong>CAI maíz (ODEPA):</strong> ${c ? `${pesoInv(c.valor)}/${escA(c.unidad)} del ${fmtFechaInv(c.fecha)} <span style="color:${viejo ? '#B45309' : 'var(--acero)'}">(${dias === 0 ? 'hoy' : dias === 1 ? 'hace 1 día' : `hace ${dias} días`}${viejo ? ': actualízalo' : ''})</span>${hoy ? ` · estimado hoy <strong>${pesoInv(hoy.valor)}/${escA(hoy.uni)}</strong>` : ''}` : '<span style="color:#B45309">falta ingresarlo</span>'}. Trae los fletes y el precio de origen de esa semana.</span>
+    <span style="display:flex;gap:12px"><a href="${ODEPA_CEREALES}" target="_blank" rel="noopener" style="color:var(--verde);font-weight:700;white-space:nowrap">🔗 Ver en ODEPA</a><a href="#" onclick="merPublicadoInv('${id}', 'cai');return false" style="color:var(--verde);font-weight:700;white-space:nowrap">✏️ Actualizar CAI</a></span></div>`;
+}
+// Dólar observado de un día pasado: Banco Central (función /api/dolar) y, si no, mindicador.cl (retrocede hasta 7 días por fines de semana)
+async function dolarDeFechaMer(f) {
+  try { const j = await (await fetch('/api/dolar?fecha=' + f)).json(); if (j && j.ok && j.valor > 0) return j.valor; } catch (e) {}
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(f + 'T12:00:00'); d.setDate(d.getDate() - i);
+    const k = `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`;
+    try { const j = await (await fetch('https://mindicador.cl/api/dolar/' + k)).json(); const v = j && j.serie && j.serie[0] && j.serie[0].valor; if (v > 0) return v; } catch (e) { return null; }
+  }
+  return null;
+}
+// Registro de un precio en Chile (pagado, publicado o de contrato) o del CAI de ODEPA, con la bolsa y el dólar de ese día
+window.merPublicadoInv = function(id, tipo) {
+  const P = merInv(id), cai = tipo === 'cai', us = cai ? ['qq', 'kg'] : UNIS_MER(id), lab = 'font-size:12px;font-weight:600;text-transform:none;letter-spacing:0';
   if (REL_MER[id]) cargarBolsaMerInv([REL_MER[id]]);
-  modalElegirDteInv(`＋ Precio en Chile · ${P.nombre}`, `Un precio publicado (poder comprador, ODEPA, ENAP) o el de un contrato, con su fecha${REL_MER[id] ? '. Se guarda junto al precio de la bolsa y el dólar de hoy para calcular la relación.' : ', para que la IA y el informe lo tengan como referencia.'}`, [`
-    <label style="${lab}">Fecha</label><input type="date" id="mp-fecha" value="${hoyIsoInv()}" style="width:100%;box-sizing:border-box;margin-bottom:8px">
-    <div style="display:flex;gap:8px"><div style="flex:1"><label style="${lab}">Precio</label><input type="number" inputmode="decimal" step="any" id="mp-valor" style="width:100%;box-sizing:border-box;margin-bottom:8px"></div>
-      <div style="flex:1"><label style="${lab}">Unidad</label><select id="mp-uni" data-no-mejorar style="width:100%;box-sizing:border-box;margin-bottom:8px">${us.map(x => `<option value="${x}">$/${x}</option>`).join('')}${us.map(x => `<option value="usd-${x}">US$/${x}</option>`).join('')}</select></div></div>
-    <label style="${lab}">Fuente</label><input id="mp-fuente" maxlength="80" placeholder="${id === 'diesel' ? 'ej. ENAP, Copec Bulnes' : id === 'achicoria' ? 'ej. contrato Orafti 2025-26' : 'ej. poder comprador, molino, ODEPA, contrato'}" style="width:100%;box-sizing:border-box;margin-bottom:8px">
-    <button class="btn btn-verde" style="width:100%;justify-content:center" onclick="merGuardarPublicadoInv('${id}')">✓ Guardar</button>`]);
+  modalElegirDteInv(cai ? `📋 CAI de la semana (ODEPA) · ${P.nombre}` : `＋ Precio en Chile · ${P.nombre}`,
+    cai ? 'ODEPA publica cada semana el costo alternativo de importación (CAI) del maíz amarillo: lo que costaría traerlo (precio de origen, fletes, puerto). Copia el del maíz argentino y la fecha de la publicación.'
+      : `Un precio pagado, publicado (poder comprador, ODEPA, ENAP) o el de un contrato, con su fecha${REL_MER[id] ? '. Puede ser de una fecha pasada: la app busca la bolsa y el dólar de ese día.' : ', para que la IA y el informe lo tengan como referencia.'}`, [`
+    ${cai ? `<a href="${ODEPA_CEREALES}" target="_blank" rel="noopener" class="btn-add" style="display:flex;justify-content:center;padding:9px;margin-bottom:10px;text-decoration:none;background:var(--fondo);color:var(--negro)">🔗 Abrir costos de internación en ODEPA</a>` : ''}
+    <input type="hidden" id="mp-tipo" value="${cai ? 'cai' : ''}">
+    <label style="${lab}">Fecha</label><input type="date" id="mp-fecha" value="${hoyIsoInv()}" max="${hoyIsoInv()}" style="width:100%;box-sizing:border-box;margin-bottom:8px">
+    <div style="display:flex;gap:8px"><div style="flex:1"><label style="${lab}">${cai ? 'CAI' : 'Precio'}</label><input type="number" inputmode="decimal" step="any" id="mp-valor" style="width:100%;box-sizing:border-box;margin-bottom:8px"></div>
+      <div style="flex:1"><label style="${lab}">Unidad</label><select id="mp-uni" data-no-mejorar style="width:100%;box-sizing:border-box;margin-bottom:8px">${us.map(x => `<option value="${x}">$/${x}</option>`).join('')}${cai ? '' : us.map(x => `<option value="usd-${x}">US$/${x}</option>`).join('')}</select></div></div>
+    <label style="${lab}">Fuente</label><input id="mp-fuente" maxlength="80" value="${cai ? 'CAI ODEPA, maíz argentino' : ''}" placeholder="${id === 'diesel' ? 'ej. ENAP, Copec Bulnes' : id === 'achicoria' ? 'ej. contrato Orafti 2025-26' : 'ej. pagado en Nebuco, poder comprador, molino'}" style="width:100%;box-sizing:border-box;margin-bottom:8px">
+    <button id="mp-guardar" class="btn btn-verde" style="width:100%;justify-content:center" onclick="merGuardarPublicadoInv('${id}')">✓ Guardar</button>`]);
 };
 window.merGuardarPublicadoInv = async function(id) {
-  const v = Number(String(document.getElementById('mp-valor').value).replace(',', '.')), uS = document.getElementById('mp-uni').value, f = document.getElementById('mp-fecha').value || hoyIsoInv();
+  const v = Number(String(document.getElementById('mp-valor').value).replace(',', '.')), uS = document.getElementById('mp-uni').value, f = document.getElementById('mp-fecha').value || hoyIsoInv(), tipo = (document.getElementById('mp-tipo') || {}).value || '';
   if (!(v > 0)) { toast('Escribe el precio', false); return; }
-  const usd = uS.startsWith('usd-'), unidad = usd ? uS.slice(4) : uS, B = REL_MER[id] && bolsaMerInv[REL_MER[id]];
-  const dias = (new Date(hoyIsoInv() + 'T12:00:00') - new Date(f + 'T12:00:00')) / 86400000, reciente = dias >= 0 && dias <= 7;   // la foto de la bolsa y el dólar solo vale para un precio de estos días
-  const conBolsa = !!(reciente && B && B.frente && baseInstMer(B));
-  const reg = { ts: Date.now(), fecha: f, valor: v, unidad, moneda: usd ? 'US$' : '$', fuente: (document.getElementById('mp-fuente').value || '').trim().slice(0, 80), por: currentUser || '',
-    bolsa: conBolsa ? B.id : '', bolsaValor: conBolsa ? B.frente.valor : null, bolsaUni: conBolsa ? B.unidad : '', bolsaFecha: conBolsa ? B.frente.fecha : '', dolar: reciente ? Math.round(dolarParaMesMer(hoyIsoInv().slice(0, 7)) * 100) / 100 || null : null };
+  if (f > hoyIsoInv()) { toast('La fecha no puede ser futura', false); return; }
+  const usd = uS.startsWith('usd-'), unidad = usd ? uS.slice(4) : uS, b = REL_MER[id], B = b && bolsaMerInv[b], btn = document.getElementById('mp-guardar');
+  const dias = (new Date(hoyIsoInv() + 'T12:00:00') - new Date(f + 'T12:00:00')) / 86400000;
+  // Foto de la bolsa y el dólar: los de hoy si el precio es de hoy; si es de otro día, los de ese día
+  let snap = null;
+  if (b && !usd) {
+    if (dias < 1 && B && B.frente && baseInstMer(B)) snap = { bolsa: b, bolsaValor: B.frente.valor, bolsaUni: B.unidad, bolsaFecha: B.frente.fecha, dolar: Math.round(dolarParaMesMer(hoyIsoInv().slice(0, 7)) * 100) / 100 };
+    else {
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ Buscando la bolsa y el dólar de ese día…'; }
+      try {
+        const [hb, hd] = await Promise.all([fetch(`/api/bolsa?id=${b}&fecha=${f}`).then(r => r.json()).catch(() => null), dolarDeFechaMer(f)]);
+        if (hb && hb.ok && hb.valor > 0 && hd > 0 && baseInstMer(hb)) snap = { bolsa: b, bolsaValor: hb.valor, bolsaUni: hb.unidad, bolsaFecha: hb.fecha, dolar: Math.round(hd * 100) / 100, historico: true };
+      } catch (e) {}
+      if (!snap && dias <= 7 && B && B.frente && baseInstMer(B)) snap = { bolsa: b, bolsaValor: B.frente.valor, bolsaUni: B.unidad, bolsaFecha: B.frente.fecha, dolar: Math.round(dolarParaMesMer(hoyIsoInv().slice(0, 7)) * 100) / 100 };
+      if (btn) { btn.disabled = false; btn.textContent = '✓ Guardar'; }
+    }
+  }
+  const reg = Object.assign({ ts: Date.now(), fecha: f, valor: v, unidad, moneda: usd ? 'US$' : '$', fuente: (document.getElementById('mp-fuente').value || '').trim().slice(0, 80), por: currentUser || '' }, tipo ? { tipo } : {}, snap || { bolsa: '', bolsaValor: null, bolsaUni: '', bolsaFecha: '', dolar: null });
   const l = [...(docMerInv(id).publicados || []), reg].sort((a, c) => a.fecha < c.fecha ? -1 : a.fecha > c.fecha ? 1 : a.ts - c.ts).slice(-60);
   try {
     await setDoc(doc(dbInv, 'flujo_caja', docIdMerInv(id)), { publicados: l }, { merge: true });
     const d = document.getElementById('dte-elegir'); if (d) d.remove();
-    toast(!REL_MER[id] ? '✓ Precio guardado' : conBolsa ? '✓ Precio guardado con la bolsa y el dólar de hoy' : reciente ? '✓ Precio guardado (sin datos de la bolsa ahora: no entra en la relación)' : '✓ Precio guardado (tiene más de 7 días: no entra en la relación)');
+    toast(!b ? '✓ Precio guardado' : snap ? `✓ Guardado con la bolsa (${fmtNumMer(snap.bolsaValor)} ${snap.bolsaUni}) y el dólar ($${fmtNumMer(snap.dolar, 0)}) ${snap.historico ? 'del ' + fmtFechaInv(snap.bolsaFecha) : 'de hoy'}` : usd ? '✓ Guardado (en dólares: queda como referencia)' : '✓ Guardado, pero sin la bolsa o el dólar de ese día: no entra en el cálculo', !!(snap || !b || usd));
   } catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
 window.merBorrarPublicadoInv = async function(id, ts) {
@@ -20669,11 +20727,12 @@ window.merPdfInv = async function() {
             T(f.a ? `${pesoInv(f.a.valor)}/${f.a.uni}\n${f.a.pago ? 'al pago: ' + f.a.pago : mesTxtMer(f.a.mes)}${f.fo ? `\nfórmula: ${pesoInv(f.fo)}/${f.foUni}` : ''}` : '-'),
             T(f.e ? fmtEstMer(f.e) + (f.e.min != null && f.e.max != null ? `\n${fmtNumMer(f.e.min)} a ${fmtNumMer(f.e.max)}` : '') : '-'), T(f.e ? f.e.base || '' : '')]) });
         y = pdf.lastAutoTable.finalY + 4;
-        parrafo(`App: ${I.relacion ? 'contrato de bolsa del mes x dólar esperado x relación con el precio publicado' : I.formula ? 'fórmula del plan del flujo de caja (' + String(I.formula.base || '').replace(/<[^>]+>/g, '') + ')' : 'sin cálculo propio'}. IA: valor estimativo con su rango.`, 8, 110);
+        parrafo(`App: ${I.relacion && I.curva.length ? '(contrato de bolsa del mes + diferencia de internación) x dólar esperado' : I.formula ? 'fórmula del plan del flujo de caja (' + String(I.formula.base || '').replace(/<[^>]+>/g, '') + ')' : 'sin cálculo propio'}. IA: valor estimativo con su rango.`, 8, 110);
       }
       I.bolsa.filter(x => x.B).forEach(x => parrafo(`Bolsa ${x.B.nombre}: hoy ${fmtNumMer(x.v)} ${x.B.unidad} (${fmtFechaInv(x.B.frente.fecha)})${x.h1a ? `; hace 1 año ${fmtNumMer(x.h1a)} (${pctTxtInv((x.v / x.h1a - 1) * 100)})` : ''}${x.prom ? `; 5 años: promedio ${fmtNumMer(x.prom)}, mín ${fmtNumMer(x.min)}, máx ${fmtNumMer(x.max)}` : ''}${x.cosecha ? `; contrato ${mesTxtMer(x.cosecha.mes)}: ${fmtNumMer(x.cosecha.valor)} (${pctTxtInv(x.vc)} vs hoy)` : ''}.`, 8.5, 45));
       const pu = (docMerInv(id).publicados || []).slice(-3).reverse();
-      if (pu.length || I.relacion) parrafo(`${pu.length ? 'Precios en Chile: ' + pu.map(x => `${fmtFechaInv(x.fecha)} ${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${x.unidad}${x.fuente ? ' (' + x.fuente + ')' : ''}`).join('; ') + '.' : ''}${I.relacion ? ` Relación con la bolsa: ${fmtNumMer(I.relacion.factor, 3)} (promedio de ${I.relacion.n}).` : ''}`, 8.5, 45);
+      if (pu.length || I.relacion) parrafo(`${pu.length ? 'Precios en Chile: ' + pu.map(x => `${fmtFechaInv(x.fecha)} ${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${x.unidad}${x.fuente ? ' (' + x.fuente + ')' : ''}`).join('; ') + '.' : ''}${I.relacion ? ' ' + txtDifMer(I).replace(/<[^>]+>/g, '') : ''}`, 8.5, 45);
+      if (u && u.internacion && u.internacion.detalle) parrafo(`Fletes e internación según la IA: ${{ sube: 'suben', baja: 'bajan', igual: 'sin cambios', sin_dato: 'sin datos' }[u.internacion.cambio] || ''}${u.internacion.usd != null ? ` (~US$ ${fmtNumMer(Math.abs(u.internacion.usd))})` : ''}. ${u.internacion.detalle}`, 8.5, 45);
       if (FP.filas.length || I.bolsa.some(x => x.B)) y += 2;
       if (!u) { parrafo('Sin revisión del mercado mundial todavía.', 10, 110); return; }
       pdf.setFontSize(10.5); pdf.setTextColor(...(COL[inv(u.perspectiva, m.insumo)] || [30, 30, 30])); pdf.text(T(`Perspectiva${m.insumo ? ' del precio' : ''}: ${PE[u.perspectiva] || ''}`), M, y); pdf.setTextColor(110); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9);

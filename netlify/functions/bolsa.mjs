@@ -3,6 +3,7 @@
 // (curva) y la historia mensual de 5 años (cierres), ya convertidos a una unidad útil (US$/t, US$/litro…).
 // Fuente: cotizaciones de las bolsas (CME, ICE, NYMEX; con ~10 minutos de retraso) leídas desde Yahoo Finance, como
 // /api/trigo. No necesita clave. Caché de 3 horas por instrumento.
+// ?id=maiz&fecha=AAAA-MM-DD: cierre del contrato continuo ese día (o el último día hábil antes), para registros con fecha pasada.
 
 export const config = { path: '/api/bolsa' };
 
@@ -21,8 +22,9 @@ const cache = {};
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
 const r2 = v => Math.round(v * 1000) / 1000;
 
-async function chart(simbolo, rango, intervalo) {
-  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(simbolo)}?range=${rango}&interval=${intervalo}`, { headers: { 'User-Agent': 'Mozilla/5.0 (ControlLosMaitenes)', Accept: 'application/json' }, signal: AbortSignal.timeout(6000) });
+async function chart(simbolo, rango, intervalo, periodo) {
+  const q = periodo ? `period1=${periodo[0]}&period2=${periodo[1]}&interval=${intervalo}` : `range=${rango}&interval=${intervalo}`;
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(simbolo)}?${q}`, { headers: { 'User-Agent': 'Mozilla/5.0 (ControlLosMaitenes)', Accept: 'application/json' }, signal: AbortSignal.timeout(6000) });
   if (!r.ok) throw new Error(`${simbolo}: respuesta ${r.status}`);
   const j = await r.json(), res = j && j.chart && j.chart.result && j.chart.result[0];
   if (!res || !res.meta || !(res.meta.regularMarketPrice > 0)) throw new Error(`${simbolo}: sin precio`);
@@ -32,6 +34,19 @@ async function chart(simbolo, rango, intervalo) {
 export default async function handler(req) {
   const id = new URL(req.url).searchParams.get('id') || '', I = INSTR[id];
   if (!I) return json({ ok: false, error: 'Instrumento desconocido' }, 400);
+  const fecha = new URL(req.url).searchParams.get('fecha') || '';
+  if (fecha) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json({ ok: false, error: 'Fecha no válida' }, 400);
+    const k = id + '|' + fecha; if (cache[k]) return json(cache[k]);
+    try {
+      const t = Math.floor(new Date(fecha + 'T23:59:59Z').getTime() / 1000), h = await chart(I.cont, '', '1d', [t - 12 * 86400, t]);
+      const ts = h.timestamp || [], c = ((h.indicators || {}).quote || [{}])[0].close || [];
+      let i = ts.length - 1; while (i >= 0 && !(c[i] > 0)) i--;
+      if (i < 0) return json({ ok: false, error: 'Sin cierre para esa fecha' }, 404);
+      const resp = { ok: true, id, nombre: I.nombre, unidad: I.unidad, fecha: new Date(ts[i] * 1000).toISOString().slice(0, 10), valor: r2(I.conv(c[i])), orig: c[i], fuente: `${I.nombre}, cierre (Yahoo Finance)` };
+      cache[k] = resp; return json(resp);
+    } catch (e) { return json({ ok: false, error: e.message }, 502); }
+  }
   if (cache[id] && Date.now() - cache[id].ts < 3 * 3600000) return json(cache[id]);
   try {
     // Precio actual e historia mensual de 5 años (contrato continuo)

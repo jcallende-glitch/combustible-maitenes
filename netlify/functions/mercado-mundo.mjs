@@ -53,6 +53,7 @@ export const PRODUCTOS = {
   },
   trigo: {
     estimar: 'el precio Carozzi del trigo candeal a la cosecha de enero–febrero, en $/qq (quintal de 100 kg)',
+    internacion: 'el flete marítimo de granos del Golfo de EE.UU. a Chile, la prima FOB del trigo HRW sobre Kansas City y los costos de puerto (todo eso está dentro del ICI de ODEPA)',
     nombre: 'Trigo candeal', doc: '_mercado_trigo',
     temas: ['Precio internacional', 'Trigo duro (candeal)', 'Cosechas mundiales', 'Inventarios y demanda', 'Argentina', 'Chile', 'Dólar y fletes', 'Clima', 'Otro'],
     fuentes: [...GRANOS, 'grainscanada.gc.ca', 'statcan.gc.ca', 'ismeamercati.it', 'agronotizie.imagelinenetwork.com', 'agweb.com'],
@@ -70,6 +71,7 @@ export const PRODUCTOS = {
   },
   maiz: {
     estimar: 'el precio del maíz grano en Chile a la cosecha de abril–mayo, en $/qq (quintal de 100 kg)',
+    internacion: 'el flete de granos a Chile (marítimo desde Argentina, Paraguay o el Golfo de EE.UU., o por camión desde Argentina), el precio FOB del maíz argentino (Up River) y del Golfo comparado con Chicago, y los costos de puerto (todo eso está dentro del costo alternativo de importación, CAI, de ODEPA)',
     nombre: 'Maíz', doc: '_mercado_maiz',
     temas: ['Precio internacional', 'Estados Unidos', 'Brasil', 'Argentina', 'Inventarios y demanda', 'Chile', 'Dólar y fletes', 'Clima', 'Otro'],
     fuentes: [...GRANOS, 'conab.gov.br', 'noticiasagricolas.com.br', 'canalrural.com.br'],
@@ -211,6 +213,7 @@ export const PRODUCTOS = {
   },
   diesel: {
     estimar: 'el precio del diésel en Chile en el próximo mes, en $/litro',
+    internacion: 'la diferencia entre el diésel de la Costa del Golfo de EE.UU. y el precio de ENAP: fletes, márgenes, impuesto específico y el MEPCO',
     nombre: 'Diésel', doc: '_mercado_diesel', insumo: true,
     temas: ['Petróleo crudo', 'Diésel internacional', 'Chile: precio ENAP y MEPCO', 'Impuestos', 'OPEP+ y geopolítica', 'Dólar', 'Otro'],
     fuentes: ['enap.cl', 'cne.cl', 'energia.gob.cl', 'hacienda.cl', 'eia.gov', 'iea.org', 'opec.org', 'oilprice.com', 'df.cl', 'latercera.com', 'biobiochile.cl', 'emol.com', 'cooperativa.cl'],
@@ -260,7 +263,7 @@ ${contexto || 'sin datos'}
 Tu última revisión del mercado de este producto:
 ${previo}
 
-Tarea: da valores estimativos de ${P.estimar}, uno por plazo: hoy, corto plazo (1 a 3 meses), en los meses de cosecha o entrega${P.insumo ? ' (en un insumo, cuando normalmente se compra)' : ''}, mediano plazo (6 a 12 meses) y largo plazo (1 a 2 años), cada uno con rango (min y max) y base. Combina los indicadores históricos (precios de años anteriores en la misma época), actuales y futuros (contratos en bolsa, si los hay) con lo que dice la revisión. Si la app trae una relación entre el precio publicado en Chile y la bolsa, o una fórmula de contrato, úsala y di en la base si tu valor se aparta de lo que calcula la app y por qué. Si no hay datos suficientes para un plazo, igual da un rango amplio y dilo en la base. No inventes cifras de mercado que no estén arriba.
+Tarea: da valores estimativos de ${P.estimar}, uno por plazo: hoy, corto plazo (1 a 3 meses), en los meses de cosecha o entrega${P.insumo ? ' (en un insumo, cuando normalmente se compra)' : ''}, mediano plazo (6 a 12 meses) y largo plazo (1 a 2 años), cada uno con rango (min y max) y base. Combina los indicadores históricos (precios de años anteriores en la misma época), actuales y futuros (contratos en bolsa, si los hay) con lo que dice la revisión. Si la app trae la diferencia entre el precio en Chile y la bolsa (internación: origen, fletes, puerto), el costo alternativo de importación (CAI) o una fórmula de contrato, úsalos y di en la base si tu valor se aparta de lo que calcula la app y por qué. Si no hay datos suficientes para un plazo, igual da un rango amplio y dilo en la base. No inventes cifras de mercado que no estén arriba.
 Escribe en español de Chile. Entrega el resultado con la herramienta entregar_estimaciones.`;
 
 function herramienta(P) {
@@ -281,11 +284,13 @@ function herramienta(P) {
               cuando: { type: 'string', description: 'Mes o período concreto (ej. "dic-2026", "mar–abr 2027", "temporada 2027-28").' },
               valor: { type: 'number' }, min: { type: 'number' }, max: { type: 'number' },
               moneda: { type: 'string', description: '$, US$, €' }, unidad: { type: 'string', description: 'qq, kg, t, litro, kWh…' },
-              base: { type: 'string', description: 'Cómo lo calculaste, en 1 frase (ej. futuro de mayo × dólar estimado × relación histórica con el precio publicado).' },
+              base: { type: 'string', description: 'Cómo lo calculaste, en 1 frase (ej. (futuro de mayo + diferencia de internación) × dólar estimado).' },
             },
             required: ['plazo', 'valor', 'moneda', 'unidad'],
           },
         },
+        ...(P.internacion ? { internacion: { type: 'object', description: `Revisa ${P.internacion}: ¿cambiaron en los últimos meses o desde la revisión anterior? Esa diferencia es la que la app suma a la bolsa para llegar al precio en Chile.`,
+          properties: { cambio: { type: 'string', enum: ['sube', 'baja', 'igual', 'sin_dato'], description: 'sube = la diferencia entre el precio en Chile y la bolsa debería ser mayor que antes.' }, usd: { type: 'number', description: 'Cuánto cambió, aproximado, en US$ por tonelada (o por litro en el diésel); omitir si no se sabe.' }, detalle: { type: 'string', description: '1 o 2 frases con los datos y su fuente.' } }, required: ['cambio', 'detalle'] } } : {}),
         cambios: { type: 'string', description: 'Solo si hay revisión anterior: 2 a 4 frases sobre qué cambió desde esa revisión (datos nuevos, precios que subieron o bajaron, si cambia la perspectiva y por qué).' },
         confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
         factores: {
@@ -345,9 +350,11 @@ ${previo}
 ` : ''}Tarea: busca en internet${conLista ? ', priorizando las fuentes permitidas,' : ''} noticias y datos publicados en los últimos ${dias} días que puedan mover ${P.referencia}. Revisa al menos un dato por tema:
 ${P.tareas}
 
-Además, da valores estimativos de ${P.estimar} en el campo estimaciones, uno por plazo: hoy, corto plazo (1 a 3 meses), en los meses de cosecha o entrega, mediano plazo (6 a 12 meses) y largo plazo (1 a 2 años), cada uno con rango y base. Para eso combina indicadores históricos (precios de años anteriores en la misma época), actuales y futuros (contratos en bolsa, si los hay), y si la app ya calcula un precio con la fórmula del contrato o con la relación entre el precio publicado en Chile y los futuros, compáralo y di si coincides.
+Además, da valores estimativos de ${P.estimar} en el campo estimaciones, uno por plazo: hoy, corto plazo (1 a 3 meses), en los meses de cosecha o entrega, mediano plazo (6 a 12 meses) y largo plazo (1 a 2 años), cada uno con rango y base. Para eso combina indicadores históricos (precios de años anteriores en la misma época), actuales y futuros (contratos en bolsa, si los hay), y si la app ya calcula un precio con la fórmula del contrato o con la bolsa más la diferencia de internación (o el CAI de ODEPA), compáralo y di si coincides.
 
-Reglas:
+${P.internacion ? `La app calcula el precio en Chile como (bolsa + una diferencia fija en US$) × dólar. Revisa también ${P.internacion} y entrégalo en el campo internacion (si sube, baja o sigue igual esa diferencia).
+
+` : ''}Reglas:
 - Cada factor y cada precio con su fuente, su fecha y su enlace. No inventes cifras; si no encuentras algo, ponlo en sin_novedad.
 - Prefiere datos de los últimos ${dias} días; si usas algo más antiguo, dilo en el detalle.
 - Si conviertes monedas, di qué tipo de cambio usaste.
@@ -441,7 +448,7 @@ export async function buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes, 
     const data = await r.json(), u = data.usage || {};
     tokIn += u.input_tokens || 0; tokOut += u.output_tokens || 0; busquedas += (u.server_tool_use && u.server_tool_use.web_search_requests) || 0;
     const uso = (data.content || []).find(b => b.type === 'tool_use' && b.name === 'entregar_panorama');
-    if (uso) return { panorama: limpiarPanorama(uso.input || {}, P.temas), busquedas, tokIn, tokOut, excluidas, fuentesUsadas: web.allowed_domains ? web.allowed_domains.length : 0 };
+    if (uso) return { panorama: Object.assign(limpiarPanorama(uso.input || {}, P.temas), P.internacion && uso.input && uso.input.internacion && typeof uso.input.internacion === 'object' ? { internacion: { cambio: ['sube', 'baja', 'igual', 'sin_dato'].includes(uso.input.internacion.cambio) ? uso.input.internacion.cambio : 'sin_dato', usd: isFinite(Number(uso.input.internacion.usd)) && uso.input.internacion.usd !== null && uso.input.internacion.usd !== '' ? Number(uso.input.internacion.usd) : null, detalle: txt(uso.input.internacion.detalle, 400) } } : {}), busquedas, tokIn, tokOut, excluidas, fuentesUsadas: web.allowed_domains ? web.allowed_domains.length : 0 };
     if (data.stop_reason === 'pause_turn') { messages = [...messages, { role: 'assistant', content: data.content }]; continue; }
     // Terminó sin usar la herramienta: se le pide que entregue lo que tiene
     messages = [...messages, { role: 'assistant', content: data.content }, { role: 'user', content: 'Entrega ahora el panorama con lo que ya encontraste, usando la herramienta entregar_panorama.' }];

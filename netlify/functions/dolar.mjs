@@ -12,6 +12,7 @@
 //   BCCH_PASS   la clave de ese registro (después de registrarte hay que "Activar uso de API" en el mismo sitio)
 //   Opcionales, solo si la búsqueda automática de series no acierta: BCCH_TC2, BCCH_TC11, BCCH_TC23, BCCH_TASA (código de serie).
 // Seguridad: la clave nunca llega al navegador; la app solo recibe los valores.
+// Día pasado: /api/dolar?fecha=AAAA-MM-DD → dólar observado de ese día (o el último día hábil antes).
 // Diagnóstico: /api/dolar?debug=1 muestra qué series de la encuesta y de la tasa encontró (nombres y códigos, sin la clave).
 
 const API = 'https://si3.bcentral.cl/SieteRestWS/SieteRestWS.ashx';
@@ -101,7 +102,18 @@ export const config = { path: '/api/dolar' };
 
 export default async function handler(request) {
   if (!env('BCCH_USER') || !env('BCCH_PASS')) return json({ ok: false, codigo: 'SIN_CLAVE', error: 'Falta configurar BCCH_USER y BCCH_PASS en Netlify (registro gratis en si3.bcentral.cl)' });
-  const debug = new URL(request.url).searchParams.get('debug') === '1';
+  const debug = new URL(request.url).searchParams.get('debug') === '1', fecha = new URL(request.url).searchParams.get('fecha') || '';
+  if (fecha) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json({ ok: false, error: 'Fecha no válida' }, 400);
+    try {
+      const hasta = new Date(fecha + 'T12:00:00Z'), desde = new Date(hasta.getTime() - 12 * 86400000);
+      const j = await bde({ function: 'GetSeries', timeseries: OBSERVADO, firstdate: iso(desde), lastdate: iso(hasta) });
+      const obs = ((j.Series && j.Series.Obs) || []).filter(o => o.statusCode === 'OK' && isFinite(parseFloat(o.value)));
+      if (!obs.length) return json({ ok: false, error: 'Sin dólar para esa fecha' }, 404);
+      const o = obs[obs.length - 1], [d, m, y] = String(o.indexDateString).split('-');
+      return json({ ok: true, valor: Math.round(parseFloat(o.value) * 100) / 100, fecha: `${y}-${m}-${d}`, fuente: 'Dólar observado (Banco Central)' });
+    } catch (e) { return json({ ok: false, error: e.message }, 502); }
+  }
   if (!debug && cache && Date.now() - cacheTs < HORAS_CACHE * 3600000) return json(cache);
   try {
     const [hoy, tasa] = await Promise.all([ultimo(OBSERVADO, 15), tasaColocacion().catch(e => ({ error: e.message }))]);
