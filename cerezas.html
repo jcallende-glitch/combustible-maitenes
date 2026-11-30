@@ -362,6 +362,21 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
         <input type="file" id="fileResp" accept=".csv,text/csv" style="display:none" onchange="subirRespaldoCel(this.files[0])"></div>
       <div class="nota" style="margin-top:6px">Si un celular no pudo subir sus pesadas (por ejemplo, se le borraron los datos del navegador pero alcanzó a guardar su respaldo), sube aquí ese archivo. Las pesadas que ya estaban en la app no se duplican.</div>
     </div>
+    <div class="card">
+      <h2><span>🗑️ Borrar pesadas</span></h2>
+      <div class="nota">Para dejar en cero las pruebas antes de partir. Solo administradores. No se pierden: pasan a <b>Kilos borrados</b> con quién, cuándo y el motivo, y se pueden restaurar.</div>
+      <div class="grid2" style="margin-top:8px">
+        <div><label class="l">Desde</label><input type="date" id="bDesde"></div>
+        <div><label class="l">Hasta</label><input type="date" id="bHasta"></div>
+      </div>
+      <label class="l">Cosechero</label><select id="bCos"></select>
+      <label class="l">Motivo</label><input id="bMot" value="pruebas" autocomplete="off">
+      <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="bTiempos" checked> Reiniciar los promedios de tiempo entre bandejas de esos cosecheros</label>
+      <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="bSp" checked> Borrar también los avisos de sobrepeso de esas fechas</label>
+      <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="buscarBorrar()">🔎 Ver qué se borra</button><button class="btn" onclick="verBorradas()">📦 Kilos borrados</button></div>
+      <div id="bRes"></div>
+      <div class="nota" style="margin-top:6px">Antes de borrar, sube los registros de todos los celulares: lo que un celular tenga sin subir no se puede borrar desde otro.</div>
+    </div>
   </section>
 </main>
 
@@ -413,6 +428,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 //   cerezas_cosecheros    { numero (correlativo 1..X, automático), nombre, rut, cuadrilla, codigo (texto del QR), activo, creado, por, editado }
 //   cerezas_cosecheros_pago/{id del cosechero}  { banco, cuenta } (aparte: solo lo cargan los administradores)
 //   config/cerezas_cred   { sig, ultimo{desde,hasta,tipo,ts,por} }  correlativo de las credenciales QR propias (LM-0001…)
+//   cerezas_pesadas_borradas/{id de la pesada}  la pesada completa + borradoTs, borradoPor, motivoBorrado, lote (solo admin).
+//                         Los celulares la escuchan y la sacan de su memoria; se puede restaurar.
 //   cerezas_celulares/{dispositivo}  estado de cada celular: pesador, balanza, pendientes, última subida, visto, alias
 //   cerezas_pesadas/{id}  una por bandeja (id único creado en el celular): cosechero, cuartel, variedad, envase,
 //                         tara, bruto, neto, pesador, balanza, dispositivo, ts, dia (sin número de carga: puede confundir
@@ -424,7 +441,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.6';
+const VERSION = '3.7';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -594,7 +611,9 @@ async function revisarAcceso() {
 function quitarSesion(m) { sesion = null; LS.set('sesion', null); desuscribir(); $('capa-login').classList.add('on'); $('loginMsg').textContent = m; }
 
 // ═════════════════════════════ DATOS (Firestore) ═════════════════════════════
-let subs = [];
+let subs = [], borradas = new Map();
+const diaMenos = n => { const d = new Date(); d.setDate(d.getDate() - n); return fechaIsoD(d); };
+const fechaIsoD = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 function suscribir() {
   desuscribir();
   subs.push(onSnapshot(doc(db, 'config', 'cerezas'), s => {
@@ -605,6 +624,11 @@ function suscribir() {
     if (esAdmin() && !s.metadata?.fromCache) numerarFaltantes();
   }, e => { console.warn('cerezas_cosecheros', e); if (esAdmin()) toast('No se pudo leer cosecheros: ' + e.message); }));
   suscribirPesadasHoy();
+  subs.push(onSnapshot(query(collection(db, 'cerezas_pesadas_borradas'), where('dia', '>=', diaMenos(60))), s => {
+    borradas = new Map(s.docs.map(d => [d.id, d.data()]));
+    const antes = pesadas.length; pesadas = pesadas.filter(p => !borradas.has(p.id));
+    if (pesadas.length !== antes) { guardarLocal(); pintarPesadas(); pintarFlujo(); setTimeout(() => latido(), 0); }
+  }, e => console.warn('cerezas_pesadas_borradas', e)));
   subs.push(onSnapshot(doc(db, 'config', 'cerezas_envio'), s => { envio = s.exists() ? s.data() : {}; pintarEnvio(); }, e => console.warn('cerezas_envio', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_tarifas'), s => { tarifas = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarTarifas(); }, e => console.warn('cerezas_tarifas', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_cosecheros_pago'), s => { pagoC = {}; s.docs.forEach(d => { pagoC[d.id] = d.data(); }); }, e => console.warn('pago', e)));
@@ -623,7 +647,7 @@ function suscribirPesadasHoy() {
   subSpHoy = onSnapshot(query(collection(db, 'cerezas_sobrepesos'), where('dia', '==', diaSub)), s => { spRemotos = new Map(s.docs.map(d => [d.id, d.data()])); }, e => console.warn('cerezas_sobrepesos', e));
   subHoy = onSnapshot(query(collection(db, 'cerezas_pesadas'), where('dia', '==', diaSub)), { includeMetadataChanges: true }, s => {
     remotasServidor = !(s.metadata && s.metadata.fromCache);
-    remotas = new Map(s.docs.map(d => { const x = d.data(); return [d.id, Object.assign({}, x, { id: d.id, neto: Number(x.neto) || 0, dispositivo: x.dispositivo || '' })]; }));
+    remotas = new Map(s.docs.filter(d => !borradas.has(d.id)).map(d => { const x = d.data(); return [d.id, Object.assign({}, x, { id: d.id, neto: Number(x.neto) || 0, dispositivo: x.dispositivo || '' })]; }));
     pintarPesadas(); pintarFlujo();
   }, e => console.warn('cerezas_pesadas', e));
 }
@@ -1248,6 +1272,7 @@ async function planillaEjemplo() {
 // ═════════════════════════════ CONFIGURACIÓN ═════════════════════════════
 function pintarConfig() {
   if (!$('listaEnv')) return;
+  pintarBorrar();
   const it = (fn, id, t, s, inact) => `<div class="item" onclick="${fn}('${esc(id)}')"><div style="min-width:0"><div class="t">${t}${inact ? '<span class="chip">inactivo</span>' : ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div><span class="d">›</span></div>`;
   $('listaEnv').innerHTML = cfgC.envases.map(e => it('editarEnvase', e.id, esc(e.nombre), `tara ${fmtG(e.tara)} · neto ${fmtKgV(e.min)} a ${fmtKgV(e.max)} kg`, e.activo === false)).join('') || '<div class="vacio">Sin envases. Agrega al menos uno para poder pesar.</div>';
   $('listaCua').innerHTML = cfgC.cuarteles.slice().sort((a, b) => cmpEs(a.nombre, b.nombre)).map(c => { const v = variedadDe(c.variedad); return it('editarCuartel', c.id, esc(c.nombre), v ? esc(v.nombre) + ' · ' + esc(v.especie || '') : '<span style="color:var(--rojo)">sin variedad</span>', c.activo === false); }).join('') || '<div class="vacio">Sin cuarteles.</div>';
@@ -1488,6 +1513,121 @@ async function reiniciarTiempos() {
   const ahora = Date.now();
   for (let i = 0; i < ids.length; i += 400) { const lote = writeBatch(db); ids.slice(i, i + 400).forEach(id => { const d = { suma: 0, n: 0, entregas: 0, reset: ahora, resetPor: sesion.nombre }; tiempos[id] = d; lote.set(doc(db, 'cerezas_tiempos', id), d); }); await escribir(lote.commit()); }
   cerrarHoja(); toast(`✓ Promedio reiniciado: ${ids.length}`);
+}
+
+// ═════════════════════════════ BORRAR PESADAS (solo administradores) ═════════════════════════════
+// Las pesadas borradas no se pierden: se copian completas a cerezas_pesadas_borradas (con quién, cuándo, motivo y lote)
+// y se sacan de cerezas_pesadas. Todos los celulares escuchan las borradas y las sacan de su memoria. Se pueden restaurar.
+let porBorrar = [];
+function pintarBorrar() {
+  if (!$('bCos')) return;
+  const v = $('bCos').value;
+  $('bCos').innerHTML = '<option value="">Todos los cosecheros</option>' + cosecheros.slice().sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9)).map(c => `<option value="${esc(c.id)}">${esc(etiquetaCos(c))}</option>`).join('');
+  if (v) $('bCos').value = v;
+  if (!$('bDesde').value) $('bDesde').value = hoyIso();
+  if (!$('bHasta').value) $('bHasta').value = hoyIso();
+}
+const limpiaPesada = p => { const d = {}; Object.entries(p).forEach(([k, v]) => { if (!k.startsWith('_') && k !== 'subida' && v !== undefined) d[k] = v; }); return d; };
+async function buscarBorrar() {
+  if (!esAdmin()) return;
+  const d1 = $('bDesde').value, d2 = $('bHasta').value || d1, cid = $('bCos').value;
+  if (!d1) { toast('Elige desde qué fecha'); return; }
+  if (d2 < d1) { toast('La fecha "hasta" es anterior a "desde"'); return; }
+  if (!navigator.onLine) { toast('Se necesita internet para borrar pesadas'); return; }
+  $('bRes').innerHTML = '<div class="nota" style="margin-top:8px">Buscando…</div>';
+  try {
+    const m = new Map(), s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('dia', '>=', d1), where('dia', '<=', d2))), 60000);
+    s.docs.forEach(d => m.set(d.id, Object.assign({ id: d.id }, d.data())));
+    pesadas.filter(p => p.dia >= d1 && p.dia <= d2).forEach(p => m.set(p.id, Object.assign({}, m.get(p.id) || {}, p, { _local: true })));
+    const c = cid ? cosecheros.find(x => x.id === cid) : null;
+    porBorrar = [...m.values()].filter(p => !c || p.cosecheroId === c.id || (c.codigo && p.cod === c.codigo)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    if (!porBorrar.length) { $('bRes').innerHTML = '<div class="aviso verde" style="margin:10px 0 0">No hay pesadas con ese filtro: ya está en cero.</div>'; return; }
+    const kg = l => l.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0), dias = [...new Set(porBorrar.map(p => p.dia))].sort();
+    const cels = [...new Set(porBorrar.map(p => p.dispositivo || dispositivo))].length, nCos = new Set(porBorrar.map(llaveCos)).size;
+    $('bRes').innerHTML = `<div class="aviso rojo" style="margin:10px 0 0"><b>${porBorrar.length} pesadas · ${fmtKg(kg(porBorrar))} kg</b> de ${nCos} ${nCos === 1 ? 'cosechero' : 'cosecheros'}, ${cels} ${cels === 1 ? 'celular' : 'celulares'}${c ? ` (solo ${esc(c.nombre)})` : ''}
+      <div class="nota" style="margin-top:4px">${dias.map(d => `${diaCorto(d)}: ${porBorrar.filter(p => p.dia === d).length} pesadas, ${fmtKg(kg(porBorrar.filter(p => p.dia === d)))} kg`).join('<br>')}</div></div>
+      <div class="fila" style="margin-top:8px"><button class="btn rojo" id="bBorrar" onclick="ejecutarBorrado()">🗑️ Borrar ${porBorrar.length} pesadas</button></div>`;
+  } catch (e) { $('bRes').innerHTML = ''; toast('No se pudo buscar: ' + e.message); }
+}
+async function moverABorradas(lista, motivo) {
+  const lote = uid(), ahora = Date.now(), por = sesion.nombre;
+  for (let i = 0; i < lista.length; i += 200) {
+    const b = writeBatch(db);
+    lista.slice(i, i + 200).forEach(p => { b.set(doc(db, 'cerezas_pesadas_borradas', p.id), Object.assign(limpiaPesada(p), { borradoTs: ahora, borradoPor: por, motivoBorrado: motivo, lote })); b.delete(doc(db, 'cerezas_pesadas', p.id)); });
+    await conTimeout(b.commit(), 30000);
+  }
+  lista.forEach(p => borradas.set(p.id, Object.assign({}, p, { borradoTs: ahora, borradoPor: por, motivoBorrado: motivo, lote })));
+  const ids = new Set(lista.map(p => p.id));
+  pesadas = pesadas.filter(p => !ids.has(p.id)); ids.forEach(id => remotas.delete(id)); guardarLocal(); pintarPesadas(); pintarFlujo(); setTimeout(() => latido(), 0);
+}
+async function ejecutarBorrado() {
+  if (!esAdmin() || !porBorrar.length) return;
+  const motivo = $('bMot').value.trim(); if (!motivo) { toast('Escribe el motivo'); return; }
+  const kg = porBorrar.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0);
+  if (!confirm(`¿Borrar ${porBorrar.length} pesadas (${fmtKg(kg)} kg)?\n\nPasan a "Kilos borrados" (motivo: ${motivo}) y se pueden restaurar.`)) return;
+  const btn = $('bBorrar'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Borrando…'; }
+  const d1 = $('bDesde').value, d2 = $('bHasta').value || d1, cid = $('bCos').value, lista = porBorrar.slice();
+  try {
+    await moverABorradas(lista, motivo);
+    const extra = [];
+    if ($('bTiempos').checked) {
+      const ids = [...new Set(lista.map(p => p.cosecheroId || (porCodigo(p.cod) || {}).id).filter(Boolean))], ahora = Date.now();
+      for (let i = 0; i < ids.length; i += 400) { const b = writeBatch(db); ids.slice(i, i + 400).forEach(id => { tiempos[id] = { suma: 0, n: 0, entregas: 0, reset: ahora, resetPor: sesion.nombre }; b.set(doc(db, 'cerezas_tiempos', id), tiempos[id]); }); await conTimeout(b.commit(), 30000); }
+      if (ids.length) extra.push(`promedio de tiempo reiniciado a ${ids.length}`);
+    }
+    if ($('bSp').checked) {
+      const s = await conTimeout(getDocs(query(collection(db, 'cerezas_sobrepesos'), where('dia', '>=', d1), where('dia', '<=', d2))), 30000), c = cid ? cosecheros.find(x => x.id === cid) : null;
+      const sp = s.docs.filter(d => !c || d.data().cosecheroId === c.id || (c.codigo && d.data().cod === c.codigo));
+      for (let i = 0; i < sp.length; i += 400) { const b = writeBatch(db); sp.slice(i, i + 400).forEach(d => b.delete(d.ref)); await conTimeout(b.commit(), 30000); }
+      sp.forEach(d => spRemotos.delete(d.id));
+      if (sp.length) extra.push(`${sp.length} avisos de sobrepeso borrados`);
+    }
+    // Si se borró algo de hoy, el registro del día se vuelve a mandar completo en el próximo envío
+    if (d1 <= hoyIso() && hoyIso() <= d2) setDoc(doc(db, 'config', 'cerezas_envio'), { n: 0, nTotal: 0, kg: 0 }, { merge: true }).catch(() => {});
+    $('bRes').innerHTML = `<div class="aviso verde" style="margin:10px 0 0">✓ ${lista.length} pesadas (${fmtKg(kg)} kg) pasaron a Kilos borrados${extra.length ? ' · ' + extra.join(' · ') : ''}.</div>`;
+    porBorrar = [];
+  } catch (e) { toast('No se pudo borrar: ' + e.message); if (btn) { btn.disabled = false; btn.textContent = '🗑️ Borrar'; } }
+}
+async function borrarUna(id) {
+  const p = pesadas.find(x => x.id === id) || remotas.get(id); if (!p || !esAdmin()) return;
+  if (!navigator.onLine) { toast('Se necesita internet para borrar'); return; }
+  const motivo = prompt(`Borrar la pesada de ${p.nombre} de las ${hora(p.ts).slice(0, 5)} (${fmtKg(p.neto)} kg). Pasa a Kilos borrados.\n\nMotivo:`, 'prueba');
+  if (motivo == null) return;
+  cerrarHoja();
+  try { await moverABorradas([p], motivo.trim() || 'sin motivo'); toast('✓ Pesada borrada (está en Kilos borrados)'); } catch (e) { toast('No se pudo borrar: ' + e.message); }
+}
+async function verBorradas() {
+  if (!esAdmin()) return;
+  if (!navigator.onLine) { toast('Se necesita internet para ver los kilos borrados'); return; }
+  abrirHoja('<h3>📦 Kilos borrados</h3><div class="nota">Cargando…</div>');
+  try {
+    const s = await conTimeout(getDocs(collection(db, 'cerezas_pesadas_borradas')), 60000), lotes = new Map();
+    s.docs.forEach(d => { const x = d.data(), k = x.lote || x.borradoTs; if (!lotes.has(k)) lotes.set(k, []); lotes.get(k).push(Object.assign({ id: d.id }, x)); });
+    const l = [...lotes.entries()].sort((a, b) => (b[1][0].borradoTs || 0) - (a[1][0].borradoTs || 0));
+    const kg = ps => ps.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0), tot = s.docs.length;
+    $('hoja').innerHTML = `<h3>📦 Kilos borrados</h3>
+      <div class="nota">${tot ? `${tot} pesadas borradas en ${l.length} ${l.length === 1 ? 'vez' : 'veces'}. "Restaurar" las devuelve a la app tal como estaban.` : 'No hay pesadas borradas.'}</div>
+      ${l.map(([k, ps]) => { const x = ps[0], dias = [...new Set(ps.map(p => p.dia))].sort(), nCos = new Set(ps.map(llaveCos)).size; return `<div class="item" style="cursor:default;align-items:flex-start"><div style="min-width:0;flex:1">
+        <div class="t">${ps.length} pesadas · ${fmtKg(kg(ps))} kg</div>
+        <div class="s">${dias.length === 1 ? diaCorto(dias[0]) : diaCorto(dias[0]) + ' al ' + diaCorto(dias[dias.length - 1])} · ${nCos} ${nCos === 1 ? 'cosechero' : 'cosecheros'}${nCos === 1 ? ' (' + esc(ps[0].nombre || '') + ')' : ''}<br>Borradas el ${esc(new Date(x.borradoTs).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }))} por ${esc(x.borradoPor || '')} · ${esc(x.motivoBorrado || '')}</div></div>
+        <button class="btn chico" onclick="restaurarLote('${esc(String(k))}')">↩️ Restaurar</button></div>`; }).join('')}
+      <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>`;
+    window.__lotesBorrados = lotes;
+  } catch (e) { $('hoja').innerHTML = '<h3>📦 Kilos borrados</h3><div class="aviso rojo">No se pudo leer: ' + esc(e.message) + '</div><div class="fila"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>'; }
+}
+async function restaurarLote(k) {
+  const lotes = window.__lotesBorrados; if (!lotes || !esAdmin()) return;
+  const ps = lotes.get(k) || lotes.get(Number(k)); if (!ps) return;
+  if (!confirm(`¿Restaurar ${ps.length} pesadas? Vuelven a la app tal como estaban.`)) return;
+  try {
+    for (let i = 0; i < ps.length; i += 200) {
+      const b = writeBatch(db);
+      ps.slice(i, i + 200).forEach(p => { const d = limpiaPesada(p); ['id', 'borradoTs', 'borradoPor', 'motivoBorrado', 'lote'].forEach(x => delete d[x]); d.restauradaTs = Date.now(); d.restauradaPor = sesion.nombre; b.set(doc(db, 'cerezas_pesadas', p.id), d); b.delete(doc(db, 'cerezas_pesadas_borradas', p.id)); });
+      await conTimeout(b.commit(), 30000);
+    }
+    ps.forEach(p => borradas.delete(p.id));
+    toast(`✓ ${ps.length} pesadas restauradas`); verBorradas();
+  } catch (e) { toast('No se pudo restaurar: ' + e.message); }
 }
 
 // ═════════════════════════════ REPORTES Y PDF (solo administradores) ═════════════════════════════
@@ -2124,6 +2264,7 @@ function corregirPesada(id) {
       <div><label class="l">Envase</label><select id="cEnv">${envases.map(e => `<option value="${esc(e.id)}"${e.nombre === p.envase ? ' selected' : ''}>${esc(e.nombre)} (${fmtG(e.tara)})</option>`).join('')}</select></div></div>`}
     <label class="l">Motivo (opcional)</label><input id="cMot" autocomplete="off" placeholder="ej. me equivoqué de cuartel">
     ${(p.correcciones || []).length ? `<div class="nota" style="margin-top:8px"><b>Correcciones:</b><br>${p.correcciones.map(x => esc(`${hora(x.ts).slice(0, 5)} ${x.por}: ${x.cambios.map(k => `${k.campo} ${k.antes || '—'} → ${k.despues || '—'}`).join(', ')}${x.motivo ? ' (' + x.motivo + ')' : ''}`)).join('<br>')}</div>` : ''}
+    ${esAdmin() ? `<div class="fila" style="margin-top:10px"><button class="btn chico rojo" onclick="borrarUna('${esc(p.id)}')">🗑️ Borrar (pasa a Kilos borrados)</button></div>` : ''}
     <div class="fila" style="margin-top:10px">${p.anulada ? `<button class="btn" onclick="anularPesada('${esc(p.id)}', false)">↩️ Deshacer anulación</button>` : `<button class="btn chico rojo" onclick="anularPesada('${esc(p.id)}', true)">Anular (pesada repetida)</button>`}</div>
     <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button>${p.anulada ? '' : `<button class="btn pri" onclick="guardarCorreccion('${esc(p.id)}')">Guardar corrección</button>`}</div>`);
 }
@@ -2385,8 +2526,9 @@ async function subirRespaldoCel(f) {
       id: o.id, ts: Number(o.ts), dia: o.dia, cod: o.cod, cosecheroId: o.cosecheroId || '', numero: numero(o.numero), nombre: o.nombre, cuadrilla: o.cuadrilla || '', cuartel: o.cuartel || '', variedad: o.variedad || '', especie: o.especie || '',
       envase: o.envase || '', tara: numero(o.tara), bruto: numero(o.bruto), neto: numero(o.neto), netoBalanza: o.netoBalanza === 'true', pesador: o.pesador || '', balanza: o.balanza || '',
       anulada: o.anulada === 'sí' || o.anulada === 'true', obs: o.obs || '', aviso: o.aviso || '' }));
-    if (!ps.length) { toast('El archivo no tiene pesadas'); return; }
-    if (!confirm(`Subir ${ps.length} pesadas del respaldo "${f.name}"? Las que ya están en la app no se duplican.`)) return;
+    const nB = ps.filter(p => borradas.has(p.id)).length; if (nB) ps.splice(0, ps.length, ...ps.filter(p => !borradas.has(p.id)));
+    if (!ps.length) { toast(nB ? 'Todas las pesadas de ese respaldo están en Kilos borrados' : 'El archivo no tiene pesadas'); return; }
+    if (!confirm(`Subir ${ps.length} pesadas del respaldo "${f.name}"? Las que ya están en la app no se duplican.${nB ? `\n\n${nB} están en Kilos borrados y no se suben (se restauran desde ahí).` : ''}`)) return;
     const ahora = Date.now();
     for (let i = 0; i < ps.length; i += 400) { const lote = writeBatch(db); ps.slice(i, i + 400).forEach(p => lote.set(doc(db, 'cerezas_pesadas', p.id), Object.assign({}, p, { dispositivo: 'respaldo', subidaTs: ahora, subidaPor: sesion.nombre + ' (respaldo)', version: VERSION }), { merge: true })); await conTimeout(lote.commit(), 30000); }
     toast(`✓ ${ps.length} pesadas del respaldo están en la app`);
@@ -2579,7 +2721,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   toggleCamaraPesar, qrManualOk, cancelarCosechero, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
-  abrirCredenciales, pintarCred, generarCredenciales, reemplazoCredencial,
+  abrirCredenciales, pintarCred, generarCredenciales, reemplazoCredencial, buscarBorrar, ejecutarBorrado, borrarUna, verBorradas, restaurarLote,
   abrirOrden, ordenManualOk, ordenSaltar, ordenRepasar, cerrarOrden, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
   rangoRep, cargarReporte, pintarReporte, generarPdf, compartirPdf, bajarPdf, pdfListado, editarTarifa, guardarTarifa, historialTarifas, verPago,
   respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,
