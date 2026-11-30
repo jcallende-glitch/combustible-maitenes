@@ -365,7 +365,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div class="nota" style="margin-top:4px">Consultas: cuántas veces al día un cosechero puede pedir en la balanza sus kilos del día (0 = sin límite). Se cuentan sumando todas las balanzas; los administradores no gastan consultas.</div>
       <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="aMin"> avisar si queda bajo el mínimo del envase (no registra hasta completar)</label>
       <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="guardarAjustes()">Guardar ajustes</button></div>
-      <div class="nota" style="margin-top:6px" id="notaAjustes">Registra cuando el peso queda quieto ese tiempo y la balanza marca ESTABLE. Para la siguiente pesada se debe retirar la bandeja (la balanza vuelve bajo el peso de detección); si al escanear una credencial hay peso en la balanza, no pesa hasta que se retire y se vuelva a poner la bandeja. Con señal (datos o WiFi), cada celular sube sus registros al entrar, al recuperar la señal y cada tantos minutos. Rige para todos los celulares.</div>
+      <div class="nota" style="margin-top:6px" id="notaAjustes">Registra cuando el peso queda quieto ese tiempo y la balanza marca ESTABLE. Para la siguiente pesada se debe retirar la bandeja (la balanza vuelve bajo el peso de detección); si al escanear una credencial hay peso en la balanza, no la toma: hay que retirar la bandeja, volver a escanear y después poner la bandeja. Con señal (datos o WiFi), cada celular sube sus registros al entrar, al recuperar la señal y cada tantos minutos. Rige para todos los celulares.</div>
     </div>
     <div class="card">
       <h2><span>⚠️ Sobrepeso</span></h2>
@@ -494,7 +494,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.10';
+const VERSION = '3.11';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2271,20 +2271,20 @@ function flujo(cls, txt, sub) { $('flujo').className = 'flujo ' + cls; $('flujo'
 // Nombre y RUT en grande: el cosechero que está entregando (o el que acaba de entregar, hasta que retire la bandeja)
 function pintarCosGrande() {
   const el = $('cosGrande'); if (!el) return;
-  const cod = est.cos || (est.fase === 'retirar' && Date.now() - ultimoRegistrado.ts < 180000 ? ultimoRegistrado.cod : null), c = cod ? porCodigo(cod) : null;
+  const cod = est.cos || (est.fase === 'retirar' && est.mostrarUlt !== false && Date.now() - ultimoRegistrado.ts < 180000 ? ultimoRegistrado.cod : null), c = cod ? porCodigo(cod) : null;
   el.innerHTML = c ? `<div class="cg-nom">${esc(c.nombre)}</div><div class="cg-rut">${c.rut ? 'RUT ' + esc(formatoRut(c.rut)) : 'sin RUT registrado'}</div>`
     : '<div class="cg-vacio">Escanea la credencial del cosechero</div>';
 }
 function evaluar() {
   const umbral = Number(aj().umbral) || 0.5, n = ult ? netoDe(ult) : null, hay = n != null && n >= umbral, e = envaseActual();
   if (est.fase === 'retirar') {
-    if (!hay && ult && ult.kg != null) { est.fase = est.cos ? 'qr' : 'libre'; est.desde = Date.now(); est.avisado = null; pintarFlujo(); if (est.cos) beep(); }
+    if (!hay && ult && ult.kg != null) { est.fase = est.cos ? 'qr' : 'libre'; est.desde = Date.now(); est.avisado = null; pintarFlujo(); }
     return;
   }
   if (est.fase === 'qr' && Date.now() - est.desde > (Number(aj().esperaQr) || 90) * 1000 && !hay) { decir('Se acabó el tiempo, escanee de nuevo'); cancelarCosechero(); return; }
   if (!hay || !estableAhora()) { if (!hay) { est.avisado = null; est.avisoKg = null; est.spContado = false; } pintarFlujo(); return; }
   const nuevoAviso = tipo => { if (est.avisado === tipo && est.avisoKg != null && Math.abs(n - est.avisoKg) < 0.1) return false; est.avisado = tipo; est.avisoKg = n; return true; };
-  if (est.fase === 'libre') { if (est.avisado !== 'sinqr') { est.avisado = 'sinqr'; flujo('mal', 'Hay peso: falta el QR', 'Primero se escanea la credencial y después se pone la bandeja (si ya está puesta, hay que retirarla y volver a ponerla)'); decir('Falta escanear el código'); } return; }
+  if (est.fase === 'libre') { if (est.avisado !== 'sinqr') { est.avisado = 'sinqr'; flujo('mal', 'Hay peso: falta el QR', 'Retira la bandeja, escanea la credencial y después pon la bandeja'); decir('Retire la bandeja y escanee el código'); } return; }
   if (!e) { if (nuevoAviso('sinenv')) { flujo('mal', 'Falta configurar el envase', 'No se puede registrar sin envase'); decir('Falta configurar el envase'); } return; }
   if (n > e.max) {
     if (nuevoAviso('max')) {
@@ -2325,7 +2325,7 @@ function registrar(n) {
   pesadas.push(p); guardarLocal(); ultimoRegistrado = { cod, ts: ahora };
   if (c) sumarTiempo(c, prev ? (ahora - prev) / 60000 : null);
   enviarPesada(p); programarSubida();
-  est.fase = 'retirar'; est.cos = null; est.avisado = null; est.avisoKg = null;
+  est.fase = 'retirar'; est.mostrarUlt = true; est.cos = null; est.avisado = null; est.avisoKg = null;
   flujo('ok', `✓ ${p.nombre} · ${fmtKg(p.neto)} kg`, 'Retira la bandeja para la siguiente pesada');
   decir(`${p.nombre}, ${fmtVoz(p.neto)} kilos`); vibrar(150);
   pintarPesadas(); $('cosActivo').textContent = '';
@@ -2438,7 +2438,7 @@ function anularPesada(id, anular) {
 }
 
 // ── Cosechero por QR ──
-let ultimoRegistrado = { cod: null, ts: 0 }, ultimaLecturaQr = { cod: null, ts: 0 };
+let ultimoRegistrado = { cod: null, ts: 0 }, ultimaLecturaQr = { cod: null, ts: 0 }, rechazoRetirar = { cod: null, ts: 0 };
 function usarCodigo(cod, origen) {
   cod = String(cod || '').trim(); if (!cod) return;
   const ahora = Date.now();
@@ -2481,16 +2481,24 @@ function usarCodigo(cod, origen) {
   }
   // La misma credencial que ya está esperando su bandeja: no se reinicia nada (ej. la cámara la vuelve a leer)
   if (est.cos === cod && est.fase === 'qr' && origen !== 'forzar') { est.desde = ahora; if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar); return; }
-  // Si al escanear hay peso en la balanza (la bandeja anterior, o una puesta antes de escanear), no pesa hasta que se retire
-  // y se vuelva a poner: cada pesaje es de una bandeja puesta después de leer la credencial.
+  // Si al escanear hay peso en la balanza (la bandeja anterior, o una puesta antes de escanear), la credencial NO se toma:
+  // hay que retirar la bandeja, volver a escanear y después poner la bandeja (cada pesaje es de una bandeja puesta después de escanear).
   const nAhora = ult ? netoDe(ult) : null, conPeso = nAhora != null && nAhora >= (Number(aj().umbral) || 0.5);
-  est.cos = cod; est.desde = ahora; est.avisado = null; est.avisoKg = null; est.spContado = false; est.fijoHasta = 0;
-  est.fase = conPeso || est.fase === 'retirar' ? 'retirar' : 'qr';
+  if (conPeso) {
+    est.cos = null; est.fase = 'retirar'; est.mostrarUlt = false; est.avisado = null; est.avisoKg = null;
+    vibrar([200, 80, 200]);
+    flujo('mal', 'Retira la bandeja y vuelve a escanear', `${c.nombre}: no se tomó la credencial porque hay peso en la balanza. Retira la bandeja, escanea de nuevo y después pon la bandeja.`);
+    if (!(rechazoRetirar.cod === cod && ahora - rechazoRetirar.ts < 8000)) decir('Retire la bandeja y vuelva a escanear', true);
+    rechazoRetirar = { cod, ts: ahora };
+    $('cosActivo').textContent = ''; $('qrInfo').textContent = '';
+    if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
+    return;
+  }
+  est.cos = cod; est.desde = ahora; est.avisado = null; est.avisoKg = null; est.spContado = false; est.fijoHasta = 0; est.fase = 'qr';
   vibrar(80); beep();
   $('cosActivo').textContent = '👤 ' + nombreVisible(c);
   $('qrInfo').innerHTML = `${esc(nombreVisible(c))}${esAdmin() && c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${c.cuadrilla ? ' · ' + esc(txtCua(c.cuadrilla)) : ''}${sobrepesosDe(cod) ? ` · <span style="color:var(--rojo)">${sobrepesosDe(cod)} sobrepeso(s) hoy</span>` : ''}`;
-  if (est.fase === 'retirar') { flujo('mal', 'Retira la bandeja de la balanza', `${c.nombre} queda listo: después pon su bandeja`); if (conPeso) decir('Retire la bandeja', true); }
-  else pintarFlujo();
+  pintarFlujo();
   if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
   evaluar();
 }
