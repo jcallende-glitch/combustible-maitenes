@@ -499,7 +499,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.13';
+const VERSION = '3.14';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -772,6 +772,7 @@ async function guardarCfg(parcial, okMsg) {
   return escribir(setDoc(doc(db, 'config', 'cerezas'), Object.assign({}, parcial, { actualizado: Date.now(), por: sesion ? sesion.nombre : '' }), { merge: true }), okMsg);
 }
 const porCodigo = cod => cosecheros.find(c => c.codigo === cod) || null;
+const esDe = (p, c) => !!p && !!c && (p.cosecheroId ? p.cosecheroId === c.id : !!(c.codigo && p.cod === c.codigo));
 const envaseActual = () => cfgC.envases.find(e => e.id === dev.envase && e.activo !== false) || cfgC.envases.find(e => e.activo !== false) || null;
 const cuartelActual = () => cfgC.cuarteles.find(c => c.id === dev.cuartel && c.activo !== false) || null;
 const variedadDe = id => cfgC.variedades.find(v => v.id === id) || null;
@@ -905,6 +906,8 @@ function editarCosechero(id, codigoNuevo) {
     ${c && c.codigo ? `<div class="fila" style="margin-top:8px"><button class="btn chico" onclick="abrirReemplazo('${esc(c.id)}')">🔁 Reemplazar tarjeta</button></div>` : ''}
     ${c && (c.historialTarjetas || []).length ? `<div class="nota" style="margin-top:6px">Tarjetas anteriores: ${c.historialTarjetas.map(h => `${esc(txtTarjeta(h.codigo))} (${esc(h.motivo || '')}, ${new Date(h.hasta).toLocaleDateString('es-CL')}${h.por ? ' por ' + esc(h.por) : ''})`).join(' · ')}</div>` : ''}
     ${c ? `<label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="fActivo"${c.activo !== false ? ' checked' : ''}> activo (los inactivos no pueden entregar)</label>` : ''}
+    ${c && c.activo !== false ? `<div class="fila" style="margin-top:8px"><button class="btn chico" onclick="darDeBaja('${esc(c.id)}')">🚪 Dar de baja${c.codigo ? ' y liberar su tarjeta' : ''}</button></div>` : ''}
+    ${c && c.activo === false ? `<div class="aviso amarillo" style="margin:8px 0 0">Inactivo${c.baja ? ` desde el ${new Date(c.baja).toLocaleDateString('es-CL')}${c.bajaPor ? ' (' + esc(c.bajaPor) + ')' : ''}` : ''}: sus kilos siguen en los reportes. Para que vuelva, marca "activo" y dale una tarjeta.</div>` : ''}
     <div class="nota" style="margin-top:8px">Banco y cuenta solo los ven los administradores; no se cargan en los celulares de los pesadores.</div>
     <div class="fila" style="margin-top:14px">${c ? `<button class="btn rojo" onclick="borrarCosechero('${esc(c.id)}')">Borrar</button>` : ''}<button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="guardarCosechero('${c ? esc(c.id) : ''}')">Guardar</button></div>`);
 }
@@ -932,6 +935,13 @@ async function guardarCosechero(id) {
     datos.historialTarjetas = (ant.historialTarjetas || []).concat([{ codigo: ant.codigo, hasta: Date.now(), motivo: bloquear ? 'cambiada (bloqueada)' : 'cambiada (quedó libre)', por: sesion.nombre }]);
     if (bloquear) bloquearTarjeta(ant.codigo, ant, 'cambiada en la ficha');
   }
+  // Al desmarcar "activo" a alguien con tarjeta: ¿se libera la tarjeta para otra persona?
+  if (ant && ant.activo !== false && datos.activo === false) {
+    datos.baja = Date.now(); datos.bajaPor = sesion.nombre;
+    if (ant.codigo && codigo === ant.codigo && confirm(`${ant.nombre} queda inactivo (sus kilos se mantienen).\n\n¿Liberar también su ${txtTarjeta(ant.codigo).toLowerCase()} para asignarla a otra persona?`)) {
+      datos.codigo = ''; datos.historialTarjetas = (ant.historialTarjetas || []).concat([{ codigo: ant.codigo, hasta: Date.now(), motivo: 'liberada al dar de baja', por: sesion.nombre }]);
+    }
+  }
   cerrarHoja();
   if (id) {
     await escribir(updateDoc(doc(db, 'cerezas_cosecheros', id), datos), 'Cosechero guardado');
@@ -944,16 +954,52 @@ async function guardarCosechero(id) {
   }
 }
 async function borrarCosechero(id) {
-  const c = cosecheros.find(x => x.id === id); if (!c) return;
-  // Si ya tiene kilos registrados no se puede borrar: solo desactivar (así nunca se pierde su detalle)
-  if (pesadas.some(p => p.cosecheroId === id || (c.codigo && p.cod === c.codigo))) { toast('Tiene pesadas registradas: no se puede borrar. Desmárcalo como activo.'); return; }
-  if (!navigator.onLine) { toast('Sin señal no puedo revisar si tiene pesadas. Desmárcalo como activo o inténtalo con internet.'); return; }
-  try { const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('cosecheroId', '==', id), limit(1))), 15000); if (!s.empty) { toast('Tiene pesadas registradas: no se puede borrar. Desmárcalo como activo.'); return; } }
+  const c = cosecheros.find(x => x.id === id); if (!c || !esAdmin()) return;
+  // Con kilos y activo: primero se da de baja (queda inactivo con sus kilos y la tarjeta libre); después, desde inactivos, se puede borrar por completo
+  const ofrecerBaja = () => { if (confirm(`${etiquetaCos(c)} tiene pesadas registradas.\n\n¿Darlo de baja? Queda inactivo con sus kilos en los reportes${c.codigo ? ` y su ${txtTarjeta(c.codigo).toLowerCase()} queda libre para otra persona` : ''}.\n(Después, desde "mostrar inactivos", lo puedes borrar por completo.)`)) darDeBaja(id, true); };
+  if (c.activo !== false && pesadas.some(p => esDe(p, c))) { ofrecerBaja(); return; }
+  if (!navigator.onLine) { toast('Se necesita internet para revisar sus pesadas. Para sacarlo ahora usa "Dar de baja".'); return; }
+  let ps;
+  try { const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('cosecheroId', '==', id))), 30000); ps = s.docs.map(d => Object.assign({ id: d.id }, d.data())); }
   catch (e) { toast('No pude revisar si tiene pesadas (' + e.message + '). No se borró.'); return; }
-  if (!confirm(`¿Borrar a ${etiquetaCos(c)}? No tiene pesadas registradas. Su número no se vuelve a usar.`)) return;
+  pesadas.filter(p => esDe(p, c) && !ps.some(x => x.id === p.id)).forEach(p => ps.push(Object.assign({ _local: true }, p)));
+  if (ps.length && c.activo !== false) { ofrecerBaja(); return; }
+  if (!ps.length) {
+    if (!confirm(`¿Borrar a ${etiquetaCos(c)}? No tiene pesadas registradas.${c.codigo ? ` Su ${txtTarjeta(c.codigo).toLowerCase()} queda libre.` : ''}`)) return;
+    cerrarHoja(); await borrarFicha(c); return;
+  }
+  borrandoCos = { id, ps };
+  abrirHoja(`<h3>🗑️ Borrar por completo</h3>
+    <div class="aviso rojo" style="margin:6px 0 4px"><b>${esc(etiquetaCos(c))}</b>${c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${c.cuadrilla ? ' · ' + esc(txtCua(c.cuadrilla)) : ''} · inactivo</div>
+    <div class="nota">Se borra su ficha (nombre, RUT, cuadrilla, banco y cuenta) y no aparece más en Cosecheros${c.codigo ? `; su ${esc(txtTarjeta(c.codigo).toLowerCase())} queda libre` : ''}. Esto no se puede deshacer.</div>
+    <label class="l">Sus ${ps.length} ${ps.length === 1 ? 'pesada' : 'pesadas'} (${fmtKg(kgDe(ps))} kg)</label>
+    <label class="nota" style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><input type="radio" name="bcP" value="dejar" checked style="margin-top:3px"> Dejarlas en los reportes con su nombre (recomendado si ya se pagaron o hay que pagarlas)</label>
+    <label class="nota" style="display:flex;gap:8px;align-items:flex-start;margin-top:6px"><input type="radio" name="bcP" value="borrar" style="margin-top:3px"> Borrarlas también (pasan a Kilos borrados y se pueden restaurar)</label>
+    <div class="fila" style="margin-top:14px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn rojo" onclick="borrarCompleto()">🗑️ Borrar por completo</button></div>`);
+}
+let borrandoCos = null;
+async function borrarCompleto() {
+  const x = borrandoCos, c = x && cosecheros.find(y => y.id === x.id); if (!c || !esAdmin()) return;
+  const conPes = (document.querySelector('input[name=bcP]:checked') || {}).value === 'borrar';
+  if (!confirm(`¿Borrar por completo a ${etiquetaCos(c)}?\n\n${conPes ? `Sus ${x.ps.length} pesadas pasan a Kilos borrados.` : `Sus ${x.ps.length} pesadas quedan en los reportes con su nombre.`}`)) return;
   cerrarHoja();
-  await escribir(deleteDoc(doc(db, 'cerezas_cosecheros', id)), 'Cosechero borrado');
-  if (pagoC[id]) escribir(deleteDoc(doc(db, 'cerezas_cosecheros_pago', id)));
+  try { if (conPes) await moverABorradas(x.ps, 'cosechero borrado: ' + c.nombre); await borrarFicha(c); borrandoCos = null; }
+  catch (e) { toast('No se pudo borrar: ' + e.message); }
+}
+async function borrarFicha(c) {
+  await escribir(deleteDoc(doc(db, 'cerezas_cosecheros', c.id)), `${c.nombre} borrado`);
+  if (pagoC[c.id]) escribir(deleteDoc(doc(db, 'cerezas_cosecheros_pago', c.id)));
+  if (tiempos[c.id]) { escribir(deleteDoc(doc(db, 'cerezas_tiempos', c.id))); delete tiempos[c.id]; guardarTiempos(); }
+}
+// Dar de baja: queda inactivo (sus kilos siguen en los reportes y en el listado de inactivos) y su tarjeta queda libre para otra persona
+async function darDeBaja(id, sinPreguntar) {
+  const c = cosecheros.find(x => x.id === id); if (!c || !esAdmin()) return;
+  if (!sinPreguntar && !confirm(`¿Dar de baja a ${etiquetaCos(c)}?\n\nQueda inactivo: no puede entregar y sus kilos se mantienen en los reportes.${c.codigo ? `\nSu ${txtTarjeta(c.codigo).toLowerCase()} queda libre para asignarla a otra persona.` : ''}`)) return;
+  const datos = { activo: false, codigo: '', baja: Date.now(), bajaPor: sesion.nombre, editado: Date.now(), por: sesion.nombre };
+  if (c.codigo) datos.historialTarjetas = (c.historialTarjetas || []).concat([{ codigo: c.codigo, hasta: Date.now(), motivo: 'liberada al dar de baja', por: sesion.nombre }]);
+  cerrarHoja();
+  await escribir(updateDoc(doc(db, 'cerezas_cosecheros', id), datos), `${c.nombre} dado de baja${c.codigo ? `; la ${txtTarjeta(c.codigo).toLowerCase()} quedó libre` : ''}`);
+  Object.assign(c, datos); pintarCosecheros();
 }
 // ── Tarjetas: reemplazar, bloquear y desbloquear ──
 function bloquearTarjeta(cod, c, motivo) {
@@ -1687,7 +1733,7 @@ async function buscarBorrar() {
     s.docs.forEach(d => m.set(d.id, Object.assign({ id: d.id }, d.data())));
     pesadas.filter(p => p.dia >= d1 && p.dia <= d2).forEach(p => m.set(p.id, Object.assign({}, m.get(p.id) || {}, p, { _local: true })));
     const c = cid ? cosecheros.find(x => x.id === cid) : null;
-    porBorrar = [...m.values()].filter(p => !c || p.cosecheroId === c.id || (c.codigo && p.cod === c.codigo)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    porBorrar = [...m.values()].filter(p => !c || esDe(p, c)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
     if (!porBorrar.length) { $('bRes').innerHTML = '<div class="aviso verde" style="margin:10px 0 0">No hay pesadas con ese filtro: ya está en cero.</div>'; return; }
     selBorrar = new Set(porBorrar.map(p => p.id));
     const cels = [...new Set(porBorrar.map(p => p.dispositivo || dispositivo))].length, nCos = new Set(porBorrar.map(llaveCos)).size;
@@ -2394,7 +2440,7 @@ function pintarFlujo() {
 }
 
 // ── Sobrepeso escalonado (por cosechero y por día, compartido entre celulares) ──
-function eventosSp(cod) { const m = new Map(); spRemotos.forEach((x, id) => { if (x.cod === cod) m.set(id, x); }); spLocal.forEach(x => { if (x.cod === cod && x.dia === hoyIso()) m.set(x.id, x); }); return [...m.values()].sort((a, b) => a.ts - b.ts); }
+function eventosSp(cod) { const cid = (porCodigo(cod) || {}).id, es = x => x.cod === cod && (!cid || !x.cosecheroId || x.cosecheroId === cid); const m = new Map(); spRemotos.forEach((x, id) => { if (es(x)) m.set(id, x); }); spLocal.forEach(x => { if (es(x) && x.dia === hoyIso()) m.set(x.id, x); }); return [...m.values()].sort((a, b) => a.ts - b.ts); }
 const sobrepesosDe = cod => !cod ? 0 : eventosSp(cod).filter(x => x.tipo !== 'perdon').length;
 function bloqueadoSp(cod) {
   const lim = Number(aj().sobrepeso.bloqueaEn) || 0; if (!lim || !cod) return false;
@@ -2436,8 +2482,8 @@ function tiempoMinimo(c) {
 }
 function ultimaEntrega(c) {
   let u = 0; const h = hoyIso();
-  pesadas.forEach(p => { if (p.dia === h && !p.anulada && (p.cosecheroId === c.id || (c.codigo && p.cod === c.codigo)) && p.ts > u) u = p.ts; });
-  remotas.forEach(r => { if (r.dia === h && !r.anulada && (r.cosecheroId === c.id || (c.codigo && r.cod === c.codigo)) && r.ts > u) u = r.ts; });
+  pesadas.forEach(p => { if (p.dia === h && !p.anulada && esDe(p, c) && p.ts > u) u = p.ts; });
+  remotas.forEach(r => { if (r.dia === h && !r.anulada && esDe(r, c) && r.ts > u) u = r.ts; });
   return u;
 }
 function sumarTiempo(c, minutos) {
@@ -2608,7 +2654,7 @@ function consultar(cod) {
     el.innerHTML = `<div class="aviso rojo" style="margin:0;text-align:center"><div style="font-size:22px;font-weight:800">${esc(c.nombre)}</div>Ya hizo sus ${max} ${max === 1 ? 'consulta' : 'consultas'} de hoy.</div>`;
     decir(`${c.nombre}, ya hizo sus ${max} consultas de hoy`); vibrar([60, 60, 60]); return;
   }
-  const ps = pesadasDelDia(hoyIso()).filter(p => !p.anulada && (p.cosecheroId === c.id || (c.codigo && p.cod === c.codigo)));
+  const ps = pesadasDelDia(hoyIso()).filter(p => !p.anulada && esDe(p, c));
   const kg = ps.reduce((a, p) => a + (Number(p.neto) || 0), 0), n = ps.length;
   if (!esAdmin()) registrarConsulta(c);
   const quedan = !esAdmin() && max > 0 ? max - usadas - 1 : null, soloEste = !navigator.onLine || !remotasServidor;
@@ -3054,7 +3100,7 @@ window.addEventListener('offline', estadoRed);
 Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
-  pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
+  pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
   abrirCredenciales, pintarCred, generarCredenciales, reemplazoCredencial, buscarBorrar, ejecutarBorrado, borrarUna, verBorradas, restaurarLote,
   abrirOrden, ordenManualOk, ordenSaltar, ordenRepasar, cerrarOrden, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
   filaBorrar, marcarBorrar, marcarDiaBorrar, cambioBorrar,
