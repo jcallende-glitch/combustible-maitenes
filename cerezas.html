@@ -78,6 +78,11 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{padding:6px 4px;border-bottom:1px solid var(--borde);text-align:left;vertical-align:top}
 th{font-size:11px;color:var(--acero);text-transform:uppercase;letter-spacing:.04em}
 td.n,th.n{text-align:right;white-space:nowrap}
+.lista-b{overflow:auto;max-height:60vh;margin-top:8px;border:1px solid var(--borde);border-radius:8px;background:#fff}
+.lista-b table{font-size:12.5px}.lista-b th{position:sticky;top:0;background:#fff;z-index:1}
+.lista-b tr.dia td{background:var(--fondo);font-weight:600}
+.lista-b tr.fb{cursor:pointer}.lista-b tr.fb.off td{color:var(--acero)}.lista-b tr.fb.anul td{text-decoration:line-through}
+.lista-b input[type=checkbox]{width:18px;height:18px}
 pre{font-family:var(--mono);font-size:11px;background:var(--fondo);border-radius:8px;padding:8px;overflow:auto;max-height:240px;white-space:pre-wrap;word-break:break-all}
 details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -494,7 +499,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.11';
+const VERSION = '3.12';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -1639,7 +1644,28 @@ async function reiniciarTiempos() {
 // ═════════════════════════════ BORRAR PESADAS (solo administradores) ═════════════════════════════
 // Las pesadas borradas no se pierden: se copian completas a cerezas_pesadas_borradas (con quién, cuándo, motivo y lote)
 // y se sacan de cerezas_pesadas. Todos los celulares escuchan las borradas y las sacan de su memoria. Se pueden restaurar.
-let porBorrar = [];
+let porBorrar = [], selBorrar = new Set();
+const kgDe = l => l.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0);
+// Tabla de pesadas por día (para elegir qué borrar, y para ver el detalle de lo borrado)
+function tablaPesadasB(lista, conCasillas) {
+  const dias = [...new Set(lista.map(p => p.dia))].sort(), cos = p => { const c = cosecheros.find(x => x.id === p.cosecheroId); return (p.numero || (c && c.numero) ? '#' + (p.numero || c.numero) + ' ' : '') + (p.nombre || p.cod || '—'); };
+  return `<div class="lista-b"><table><thead><tr>${conCasillas ? '<th></th>' : ''}<th>Hora</th><th>Cosechero</th><th class="n">Neto</th><th>Cuartel</th><th>Pesador</th></tr></thead><tbody>${dias.map(d => {
+    const ps = lista.filter(p => p.dia === d).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    return `<tr class="dia">${conCasillas ? `<td><input type="checkbox" class="chkDia" data-dia="${esc(d)}" onchange="marcarDiaBorrar(this.dataset.dia, this.checked)"></td>` : ''}<td colspan="5">${diaCorto(d)} · ${ps.length} ${ps.length === 1 ? 'pesada' : 'pesadas'} · ${fmtKg(kgDe(ps))} kg</td></tr>`
+      + ps.map(p => `<tr class="fb${p.anulada ? ' anul' : ''}"${conCasillas ? ` data-id="${esc(p.id)}" onclick="filaBorrar(this, event)"` : ''}>${conCasillas ? `<td><input type="checkbox" class="chkB" value="${esc(p.id)}" data-dia="${esc(d)}"${selBorrar.has(p.id) ? ' checked' : ''} onchange="cambioBorrar()"></td>` : ''}<td>${p.ts ? hora(p.ts).slice(0, 5) : '—'}</td><td>${esc(cos(p))}${p.anulada ? ' <span class="nota">(anulada)</span>' : ''}${p.aviso ? ' ⏱️' : ''}${(p.correcciones || []).length ? ' ✏️' : ''}${p._local && !p.subida ? ' <span class="nota">⏳ sin subir</span>' : ''}</td><td class="n"><b>${fmtKg(Number(p.neto) || 0)}</b></td><td>${esc(p.cuartel || '—')}</td><td>${esc(p.pesador || '—')}</td></tr>`).join('');
+  }).join('')}</tbody></table></div>`;
+}
+function filaBorrar(tr, ev) { if (ev && ev.target && ev.target.tagName === 'INPUT') return; const c = tr.querySelector('input.chkB'); if (c) { c.checked = !c.checked; cambioBorrar(); } }
+function marcarBorrar(si) { document.querySelectorAll('#bRes input.chkB').forEach(c => { c.checked = si; }); cambioBorrar(); }
+function marcarDiaBorrar(dia, si) { document.querySelectorAll('#bRes input.chkB').forEach(c => { if (c.dataset.dia === dia) c.checked = si; }); cambioBorrar(); }
+function cambioBorrar() {
+  selBorrar = new Set([...document.querySelectorAll('#bRes input.chkB')].filter(c => c.checked).map(c => c.value));
+  document.querySelectorAll('#bRes tr.fb').forEach(tr => tr.classList.toggle('off', !selBorrar.has(tr.dataset.id)));
+  document.querySelectorAll('#bRes input.chkDia').forEach(c => { const ps = porBorrar.filter(p => p.dia === c.dataset.dia), n = ps.filter(p => selBorrar.has(p.id)).length; c.checked = n === ps.length && n > 0; c.indeterminate = n > 0 && n < ps.length; });
+  const sel = porBorrar.filter(p => selBorrar.has(p.id)), b = $('bBorrar');
+  if (b) { b.disabled = !sel.length; b.textContent = sel.length ? `🗑️ Borrar ${sel.length} ${sel.length === 1 ? 'pesada' : 'pesadas'} (${fmtKg(kgDe(sel))} kg)` : 'Marca las pesadas que quieres borrar'; }
+  if ($('bSel')) $('bSel').textContent = `${sel.length} de ${porBorrar.length} marcadas`;
+}
 function pintarBorrar() {
   if (!$('bCos')) return;
   const v = $('bCos').value;
@@ -1663,11 +1689,14 @@ async function buscarBorrar() {
     const c = cid ? cosecheros.find(x => x.id === cid) : null;
     porBorrar = [...m.values()].filter(p => !c || p.cosecheroId === c.id || (c.codigo && p.cod === c.codigo)).sort((a, b) => (a.ts || 0) - (b.ts || 0));
     if (!porBorrar.length) { $('bRes').innerHTML = '<div class="aviso verde" style="margin:10px 0 0">No hay pesadas con ese filtro: ya está en cero.</div>'; return; }
-    const kg = l => l.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0), dias = [...new Set(porBorrar.map(p => p.dia))].sort();
+    selBorrar = new Set(porBorrar.map(p => p.id));
     const cels = [...new Set(porBorrar.map(p => p.dispositivo || dispositivo))].length, nCos = new Set(porBorrar.map(llaveCos)).size;
-    $('bRes').innerHTML = `<div class="aviso rojo" style="margin:10px 0 0"><b>${porBorrar.length} pesadas · ${fmtKg(kg(porBorrar))} kg</b> de ${nCos} ${nCos === 1 ? 'cosechero' : 'cosecheros'}, ${cels} ${cels === 1 ? 'celular' : 'celulares'}${c ? ` (solo ${esc(c.nombre)})` : ''}
-      <div class="nota" style="margin-top:4px">${dias.map(d => `${diaCorto(d)}: ${porBorrar.filter(p => p.dia === d).length} pesadas, ${fmtKg(kg(porBorrar.filter(p => p.dia === d)))} kg`).join('<br>')}</div></div>
-      <div class="fila" style="margin-top:8px"><button class="btn rojo" id="bBorrar" onclick="ejecutarBorrado()">🗑️ Borrar ${porBorrar.length} pesadas</button></div>`;
+    $('bRes').innerHTML = `<div class="aviso rojo" style="margin:10px 0 0"><b>${porBorrar.length} pesadas · ${fmtKg(kgDe(porBorrar))} kg</b> de ${nCos} ${nCos === 1 ? 'cosechero' : 'cosecheros'}, ${cels} ${cels === 1 ? 'celular' : 'celulares'}${c ? ` (solo ${esc(c.nombre)})` : ''}
+      <div class="nota" style="margin-top:4px">Marca las que se borran (toca la fila para marcar o desmarcar). Vienen todas marcadas.</div></div>
+      <div class="fila" style="margin-top:8px"><button class="btn chico" onclick="marcarBorrar(true)">☑️ Marcar todas</button><button class="btn chico" onclick="marcarBorrar(false)">☐ Desmarcar todas</button><span class="nota" id="bSel" style="flex:1 1 100%"></span></div>
+      ${tablaPesadasB(porBorrar, true)}
+      <div class="fila" style="margin-top:8px"><button class="btn rojo" id="bBorrar" onclick="ejecutarBorrado()"></button></div>`;
+    cambioBorrar();
   } catch (e) { $('bRes').innerHTML = ''; toast('No se pudo buscar: ' + e.message); }
 }
 async function moverABorradas(lista, motivo) {
@@ -1683,11 +1712,14 @@ async function moverABorradas(lista, motivo) {
 }
 async function ejecutarBorrado() {
   if (!esAdmin() || !porBorrar.length) return;
+  const lista = porBorrar.filter(p => selBorrar.has(p.id));
+  if (!lista.length) { toast('Marca las pesadas que quieres borrar'); return; }
   const motivo = $('bMot').value.trim(); if (!motivo) { toast('Escribe el motivo'); return; }
-  const kg = porBorrar.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0);
-  if (!confirm(`¿Borrar ${porBorrar.length} pesadas (${fmtKg(kg)} kg)?\n\nPasan a "Kilos borrados" (motivo: ${motivo}) y se pueden restaurar.`)) return;
+  const kg = kgDe(lista), parcial = lista.length < porBorrar.length;
+  if (!confirm(`¿Borrar ${lista.length} ${lista.length === 1 ? 'pesada' : 'pesadas'} (${fmtKg(kg)} kg)${parcial ? ` de las ${porBorrar.length} encontradas` : ''}?\n\nPasan a "Kilos borrados" (motivo: ${motivo}) y se pueden restaurar.`)) return;
   const btn = $('bBorrar'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Borrando…'; }
-  const d1 = $('bDesde').value, d2 = $('bHasta').value || d1, cid = $('bCos').value, lista = porBorrar.slice();
+  const diasL = [...new Set(lista.map(p => p.dia))].sort(), d1 = diasL[0], d2 = diasL[diasL.length - 1];
+  const idsCos = new Set(lista.map(p => p.cosecheroId).filter(Boolean)), codsCos = new Set(lista.map(p => p.cod).filter(Boolean));
   try {
     await moverABorradas(lista, motivo);
     const extra = [];
@@ -1698,17 +1730,18 @@ async function ejecutarBorrado() {
       if (ids.length) extra.push(`promedio de tiempo reiniciado a ${ids.length}`);
     }
     if ($('bSp').checked) {
-      const s = await conTimeout(getDocs(query(collection(db, 'cerezas_sobrepesos'), where('dia', '>=', d1), where('dia', '<=', d2))), 30000), c = cid ? cosecheros.find(x => x.id === cid) : null;
-      const sp = s.docs.filter(d => !c || d.data().cosecheroId === c.id || (c.codigo && d.data().cod === c.codigo));
+      // solo los avisos de los cosecheros y días de las pesadas borradas
+      const s = await conTimeout(getDocs(query(collection(db, 'cerezas_sobrepesos'), where('dia', '>=', d1), where('dia', '<=', d2))), 30000);
+      const sp = s.docs.filter(d => { const x = d.data(); return diasL.includes(x.dia) && ((x.cosecheroId && idsCos.has(x.cosecheroId)) || (x.cod && codsCos.has(x.cod))); });
       for (let i = 0; i < sp.length; i += 400) { const b = writeBatch(db); sp.slice(i, i + 400).forEach(d => b.delete(d.ref)); await conTimeout(b.commit(), 30000); }
       sp.forEach(d => spRemotos.delete(d.id));
-      if (sp.length) extra.push(`${sp.length} avisos de sobrepeso borrados`);
+      if (sp.length) extra.push(`${sp.length} ${sp.length === 1 ? 'aviso' : 'avisos'} de sobrepeso ${sp.length === 1 ? 'borrado' : 'borrados'}`);
     }
     // Si se borró algo de hoy, el registro del día se vuelve a mandar completo en el próximo envío
-    if (d1 <= hoyIso() && hoyIso() <= d2) setDoc(doc(db, 'config', 'cerezas_envio'), { n: 0, nTotal: 0, kg: 0 }, { merge: true }).catch(() => {});
-    $('bRes').innerHTML = `<div class="aviso verde" style="margin:10px 0 0">✓ ${lista.length} pesadas (${fmtKg(kg)} kg) pasaron a Kilos borrados${extra.length ? ' · ' + extra.join(' · ') : ''}.</div>`;
-    porBorrar = [];
-  } catch (e) { toast('No se pudo borrar: ' + e.message); if (btn) { btn.disabled = false; btn.textContent = '🗑️ Borrar'; } }
+    if (diasL.includes(hoyIso())) setDoc(doc(db, 'config', 'cerezas_envio'), { n: 0, nTotal: 0, kg: 0 }, { merge: true }).catch(() => {});
+    $('bRes').innerHTML = `<div class="aviso verde" style="margin:10px 0 0">✓ ${lista.length} ${lista.length === 1 ? 'pesada' : 'pesadas'} (${fmtKg(kg)} kg) pasaron a Kilos borrados${extra.length ? ' · ' + extra.join(' · ') : ''}.${parcial ? ` Quedaron ${porBorrar.length - lista.length} sin borrar.` : ''}</div>`;
+    porBorrar = []; selBorrar = new Set();
+  } catch (e) { toast('No se pudo borrar: ' + e.message); cambioBorrar(); }
 }
 async function borrarUna(id) {
   const p = pesadas.find(x => x.id === id) || remotas.get(id); if (!p || !esAdmin()) return;
@@ -1729,10 +1762,11 @@ async function verBorradas() {
     const kg = ps => ps.filter(p => !p.anulada).reduce((a, p) => a + (Number(p.neto) || 0), 0), tot = s.docs.length;
     $('hoja').innerHTML = `<h3>📦 Kilos borrados</h3>
       <div class="nota">${tot ? `${tot} pesadas borradas en ${l.length} ${l.length === 1 ? 'vez' : 'veces'}. "Restaurar" las devuelve a la app tal como estaban.` : 'No hay pesadas borradas.'}</div>
-      ${l.map(([k, ps]) => { const x = ps[0], dias = [...new Set(ps.map(p => p.dia))].sort(), nCos = new Set(ps.map(llaveCos)).size; return `<div class="item" style="cursor:default;align-items:flex-start"><div style="min-width:0;flex:1">
-        <div class="t">${ps.length} pesadas · ${fmtKg(kg(ps))} kg</div>
+      ${l.map(([k, ps]) => { const x = ps[0], dias = [...new Set(ps.map(p => p.dia))].sort(), nCos = new Set(ps.map(llaveCos)).size; return `<div class="item" style="cursor:default;display:block"><div style="display:flex;gap:8px;align-items:flex-start"><div style="min-width:0;flex:1">
+        <div class="t">${ps.length} ${ps.length === 1 ? 'pesada' : 'pesadas'} · ${fmtKg(kg(ps))} kg</div>
         <div class="s">${dias.length === 1 ? diaCorto(dias[0]) : diaCorto(dias[0]) + ' al ' + diaCorto(dias[dias.length - 1])} · ${nCos} ${nCos === 1 ? 'cosechero' : 'cosecheros'}${nCos === 1 ? ' (' + esc(ps[0].nombre || '') + ')' : ''}<br>Borradas el ${esc(new Date(x.borradoTs).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }))} por ${esc(x.borradoPor || '')} · ${esc(x.motivoBorrado || '')}</div></div>
-        <button class="btn chico" onclick="restaurarLote('${esc(String(k))}')">↩️ Restaurar</button></div>`; }).join('')}
+        <button class="btn chico" style="flex:none" onclick="restaurarLote('${esc(String(k))}')">↩️ Restaurar</button></div>
+        <details style="margin-top:6px"${l.length === 1 ? ' open' : ''}><summary class="nota" style="cursor:pointer">📋 Ver ${ps.length === 1 ? 'la pesada borrada' : `las ${ps.length} pesadas borradas`}</summary>${tablaPesadasB(ps, false)}</details></div>`; }).join('')}
       <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>`;
     window.__lotesBorrados = lotes;
   } catch (e) { $('hoja').innerHTML = '<h3>📦 Kilos borrados</h3><div class="aviso rojo">No se pudo leer: ' + esc(e.message) + '</div><div class="fila"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>'; }
@@ -3001,6 +3035,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
   abrirCredenciales, pintarCred, generarCredenciales, reemplazoCredencial, buscarBorrar, ejecutarBorrado, borrarUna, verBorradas, restaurarLote,
   abrirOrden, ordenManualOk, ordenSaltar, ordenRepasar, cerrarOrden, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
+  filaBorrar, marcarBorrar, marcarDiaBorrar, cambioBorrar,
   rangoRep, cargarReporte, pintarReporte, generarPdf, compartirPdf, bajarPdf, pdfListado, editarTarifa, guardarTarifa, historialTarifas, verPago,
   respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
