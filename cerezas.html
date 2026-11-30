@@ -211,7 +211,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
         <button class="btn pri" onclick="editarCosechero()">➕ Agregar</button>
         <button class="btn verde" onclick="abrirSerie()">📷 Registrar credenciales</button>
       </div>
-      <div class="fila" style="margin-top:8px"><button class="btn verde" onclick="abrirOrden()">🔢 Asignar tarjetas en orden</button></div>
+      <div class="fila" style="margin-top:8px"><button class="btn verde" onclick="abrirOrden()">🔢 Asignar tarjetas en orden</button><button class="btn" onclick="abrirCredenciales()">🪪 Credenciales QR</button></div>
       <div class="fila" style="margin-top:8px">
         <button class="btn" onclick="elegirArchivoCos()">📄 Importar planilla (Excel o PDF)</button>
         <button class="btn chico" onclick="planillaEjemplo()">⬇️ Planilla de ejemplo</button>
@@ -412,6 +412,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 //   config/pines_cerezas  { nombre: pin }   (PIN de cada pesador)
 //   cerezas_cosecheros    { numero (correlativo 1..X, automático), nombre, rut, cuadrilla, codigo (texto del QR), activo, creado, por, editado }
 //   cerezas_cosecheros_pago/{id del cosechero}  { banco, cuenta } (aparte: solo lo cargan los administradores)
+//   config/cerezas_cred   { sig, ultimo{desde,hasta,tipo,ts,por} }  correlativo de las credenciales QR propias (LM-0001…)
 //   cerezas_celulares/{dispositivo}  estado de cada celular: pesador, balanza, pendientes, última subida, visto, alias
 //   cerezas_pesadas/{id}  una por bandeja (id único creado en el celular): cosechero, cuartel, variedad, envase,
 //                         tara, bruto, neto, pesador, balanza, dispositivo, ts, dia (sin número de carga: puede confundir
@@ -423,7 +424,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.4';
+const VERSION = '3.5';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -688,8 +689,9 @@ function opcionesCuadrilla(actual) {
 const etiquetaCos = c => (c.numero ? '#' + c.numero + ' · ' : '') + c.nombre;
 // El N° interno solo lo ven los administradores; el pesador ve solo el nombre
 const nombreVisible = c => esAdmin() ? etiquetaCos(c) : c.nombre;
-// Tarjetas Hubcrop: el QR trae un texto como BC-W-202303081015107178; los últimos 5 dígitos son el número impreso (07178)
-const numTarjeta = cod => { const m = /(\d{5})\s*$/.exec(String(cod || '')); return m ? m[1] : ''; };
+// Tarjetas Hubcrop: el QR trae un texto como BC-W-202303081015107178; los últimos 5 dígitos son el número impreso (07178).
+// Credenciales propias (impresas desde la app): el QR trae LM-0001 y se muestra como M-0001.
+const numTarjeta = cod => { const s = String(cod || '').trim(), p = /^LM-(\d+)$/i.exec(s); if (p) return 'M-' + p[1]; const m = /(\d{5})\s*$/.exec(s); return m ? m[1] : ''; };
 const txtTarjeta = cod => !cod ? '' : numTarjeta(cod) ? 'Tarjeta ' + numTarjeta(cod) : 'QR ' + (cod.length > 24 ? '…' + cod.slice(-24) : cod);
 const bloqueada = cod => !!cod && cfgC.bloqueadas.find(b => b.codigo === cod) || null;
 // Por qué no se puede asignar una tarjeta a esta persona ('' si se puede)
@@ -799,7 +801,7 @@ function abrirReemplazo(id) {
     <div class="fila"><input id="rCod" placeholder="escanea o escribe el código" autocomplete="off" style="flex:1;min-width:0;font-family:var(--mono);font-size:13px"><button class="btn chico verde" onclick="escanearPara('rCod')">📷</button></div>
     <video id="videoForm" playsinline muted></video>
     <div class="nota" style="margin-top:8px">La tarjeta anterior queda bloqueada: si alguien la usa, la balanza no deja pesar. Los kilos que ya entregó siguen siendo de ${esc(c.nombre)}.</div>
-    <div class="fila" style="margin-top:10px"><button class="btn chico rojo" onclick="guardarReemplazo('${esc(c.id)}', true)">Solo bloquear (queda sin tarjeta)</button></div>
+    <div class="fila" style="margin-top:10px"><button class="btn chico verde" onclick="reemplazoCredencial('${esc(c.id)}')">🪪 Darle una credencial de la app (imprimir)</button><button class="btn chico rojo" onclick="guardarReemplazo('${esc(c.id)}', true)">Solo bloquear (queda sin tarjeta)</button></div>
     <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="guardarReemplazo('${esc(c.id)}')">Reemplazar</button></div>`);
 }
 async function guardarReemplazo(id, soloBloquear) {
@@ -833,6 +835,135 @@ function pintarBloqueadas() {
 const camOrden = { stream: null, det: null, canvas: null, loop: 0, video: null, alLeer: null };
 let orden = { saltados: new Set(), actual: null, ultimo: '', malo: '', n: 0, pausa: 0 };
 const pendientesOrden = () => cosecheros.filter(c => c.activo !== false && !c.codigo && !String(c.id).startsWith('tmp-')).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
+// ── 🪪 Credenciales QR propias: para quien no tiene tarjeta Hubcrop, la perdió o se le dañó. El QR trae LM-0001, LM-0002…
+// (correlativo en config/cerezas_cred, reservado con una transacción para que dos celulares no repitan números).
+// PDF A4 con 10 tarjetas de 85,6 × 54 mm (tamaño tarjeta de crédito) y líneas de corte; el QR se dibuja con vectores (nítido al imprimir).
+const QR_URL = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+const esPropia = cod => /^LM-\d+$/i.test(String(cod || '').trim());
+const maxPropia = () => cosecheros.concat(cfgC.bloqueadas.map(b => ({ codigo: b.codigo }))).reduce((m, c) => esPropia(c.codigo) ? Math.max(m, Number(String(c.codigo).trim().slice(3))) : m, 0);
+async function reservarCred(cant, tipo) {
+  const ref = doc(db, 'config', 'cerezas_cred');
+  return conTimeout(runTransaction(db, async tx => {
+    const s = await tx.get(ref), x = s.exists() ? s.data() : {}, desde = Math.max(Number(x.sig) || 1, maxPropia() + 1);
+    tx.set(ref, { sig: desde + cant, ultimo: { desde, hasta: desde + cant - 1, tipo, ts: Date.now(), por: sesion.nombre } }, { merge: true });
+    return desde;
+  }), 15000);
+}
+const codCred = n => 'LM-' + String(n).padStart(4, '0');
+function listaCred(tipo, todasPersonas) {
+  const fc = ($('crCua') || {}).value || '*', per = todasPersonas ? '*' : ($('crPer') || {}).value || '*';
+  const enCua = c => fc === '*' || (fc === '__sin__' ? !(c.cuadrilla || '').trim() : norm(c.cuadrilla) === norm(fc));
+  const base = cosecheros.filter(c => c.activo !== false && (tipo === 'sin' ? !c.codigo : esPropia(c.codigo)) && enCua(c))
+    .sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
+  return per === '*' ? base : base.filter(c => c.id === per);
+}
+function abrirCredenciales() {
+  if (!esAdmin()) return;
+  abrirHoja(`<h3>🪪 Credenciales QR</h3>
+    <div class="nota">Tarjetas propias para imprimir: 10 por hoja A4, tamaño tarjeta de crédito, con líneas de corte. La app las lee igual que las Hubcrop. Conviene imprimirlas en cartulina y plastificarlas.</div>
+    <label class="l">Para quién</label>
+    <select id="crTipo" onchange="pintarCred('tipo')">
+      <option value="sin">Cosecheros activos sin tarjeta (con su nombre)</option>
+      <option value="blanco">Tarjetas en blanco numeradas (se asignan después)</option>
+      <option value="reimp">Reimprimir credenciales de la app ya asignadas</option>
+    </select>
+    <div id="crOpc"></div>
+    <div id="crRes" class="nota" style="margin-top:8px"></div>
+    <div class="fila" style="margin-top:10px"><button class="btn" onclick="cerrarHoja()">Cerrar</button><button class="btn pri" id="crBtn" onclick="generarCredenciales()">🪪 Generar PDF</button></div>
+    <div id="pdfCred"></div>`);
+  pintarCred('tipo');
+}
+// modo: 'tipo' rehace las opciones · 'cua' rehace la lista de personas · sin modo solo el resumen
+function pintarCred(modo) {
+  const tipo = $('crTipo').value;
+  if (modo === 'tipo') {
+    if (tipo === 'blanco') $('crOpc').innerHTML = `<label class="l">Cantidad</label><input id="crCant" type="number" inputmode="numeric" min="1" max="200" value="10" oninput="pintarCred()">`;
+    else {
+      const pool = cosecheros.filter(c => c.activo !== false && (tipo === 'sin' ? !c.codigo : esPropia(c.codigo)));
+      const cuas = [...new Set(pool.map(c => (c.cuadrilla || '').trim()).filter(Boolean))].sort(cmpEs), sinCua = pool.filter(c => !(c.cuadrilla || '').trim()).length;
+      $('crOpc').innerHTML = `<label class="l">Cuadrilla</label><select id="crCua" onchange="pintarCred('cua')"><option value="*">Todas (${pool.length})</option>${cuas.map(n => `<option value="${esc(n)}">${esc(txtCua(n))} (${pool.filter(c => norm(c.cuadrilla) === norm(n)).length})</option>`).join('')}${sinCua ? `<option value="__sin__">Sin cuadrilla (${sinCua})</option>` : ''}</select>
+        <label class="l">Persona</label><select id="crPer" onchange="pintarCred()"></select>`;
+    }
+  }
+  if ((modo === 'tipo' || modo === 'cua') && $('crPer')) {
+    const l = listaCred(tipo, true);
+    $('crPer').innerHTML = `<option value="*">${l.length === 1 ? 'La única de la lista' : `Todas las de la lista (${l.length})`}</option>` + l.map(c => `<option value="${esc(c.id)}">${esc(nombreVisible(c))}${c.codigo ? ' · ' + esc(txtTarjeta(c.codigo)) : ''}</option>`).join('');
+  }
+  let txt = '';
+  if (tipo === 'blanco') { const n = Math.round(num($('crCant').value)); txt = n >= 1 && n <= 200 ? `Se imprimen ${n} tarjeta${n === 1 ? '' : 's'} con número y líneas para el nombre. Después las asignas con "🔢 Asignar tarjetas en orden" o "📷 Registrar credenciales".` : 'Entre 1 y 200 tarjetas.'; }
+  else {
+    const l = listaCred(tipo), h = Math.ceil(l.length / 10);
+    txt = !l.length ? (tipo === 'sin' ? 'No hay cosecheros activos sin tarjeta con ese filtro.' : 'No hay credenciales de la app asignadas con ese filtro.')
+      : `${l.length} ${l.length === 1 ? 'tarjeta' : 'tarjetas'} (${h} ${h === 1 ? 'hoja' : 'hojas'}): ${l.slice(0, 6).map(c => c.nombre).join(', ')}${l.length > 6 ? ` y ${l.length - 6} más` : ''}.${tipo === 'sin' ? ' A cada uno se le asigna su credencial al generar el PDF.' : ' Se imprime el mismo código que ya tienen. Si una se perdió, mejor "Reemplazar tarjeta" en la ficha de la persona: bloquea la anterior.'}`;
+  }
+  $('crRes').textContent = txt;
+}
+function pdfCredenciales(J, tarjetas) {
+  const d = new J({ unit: 'mm', format: 'a4' }), W = 85.6, H = 54, X0 = (210 - 2 * W) / 2, Y0 = (297 - 5 * H) / 2;
+  tarjetas.forEach((t, i) => {
+    const k = i % 10; if (i && !k) d.addPage();
+    const x = X0 + (k % 2) * W, y = Y0 + Math.floor(k / 2) * H;
+    d.setDrawColor(185); d.setLineWidth(0.2); d.setLineDashPattern([1.2, 1.2], 0); d.rect(x, y, W, H); d.setLineDashPattern([], 0);
+    // QR con 4 módulos de margen blanco
+    const q = window.qrcode(0, 'M'); q.addData(t.cod); q.make();
+    const nm = q.getModuleCount(), lado = 34, m = lado / nm, qx = x + 6, qy = y + (H - lado) / 2;
+    d.setFillColor(0, 0, 0);
+    for (let r = 0; r < nm; r++) for (let c = 0; c < nm; c++) if (q.isDark(r, c)) d.rect(qx + c * m, qy + r * m, m + 0.02, m + 0.02, 'F');
+    const tx = qx + lado + 5, tw = x + W - tx - 3;
+    d.setTextColor(110); d.setFont('helvetica', 'normal'); d.setFontSize(7); d.text('Agrícola Los Maitenes · Cosecha', tx, y + 8);
+    d.setTextColor(0); d.setFont('helvetica', 'bold'); d.setFontSize(19); d.text(numTarjeta(t.cod), tx, y + 17.5);
+    if (t.c) {
+      d.setFontSize(10); const ln = d.splitTextToSize(t.c.nombre, tw).slice(0, 3); d.text(ln, tx, y + 25);
+      if ((t.c.cuadrilla || '').trim()) { d.setFont('helvetica', 'normal'); d.setFontSize(8); d.setTextColor(70); d.text(d.splitTextToSize(txtCua(t.c.cuadrilla), tw).slice(0, 2), tx, y + 25 + ln.length * 4.3 + 0.8); }
+    } else {
+      d.setFont('helvetica', 'normal'); d.setFontSize(8); d.setTextColor(90); d.text('Nombre:', tx, y + 25);
+      d.setDrawColor(150); d.line(tx, y + 32, x + W - 4, y + 32); d.line(tx, y + 39, x + W - 4, y + 39);
+    }
+    d.setFont('helvetica', 'normal'); d.setFontSize(6.3); d.setTextColor(120); const pie = d.splitTextToSize('Personal e intransferible. Si la pierdes, avisa.', tw).slice(0, 2); d.text(pie, tx, y + H - 4.5 - (pie.length - 1) * 2.6);
+  });
+  return d;
+}
+async function libQr() { if (!window.qrcode) await cargarScript(QR_URL); if (!window.qrcode) throw new Error('no se pudo cargar el generador de QR'); }
+async function generarCredenciales() {
+  if (!esAdmin()) return;
+  const tipo = $('crTipo').value, btn = $('crBtn');
+  let personas = [], n = 0;
+  if (tipo === 'blanco') { n = Math.round(num($('crCant').value)); if (!(n >= 1 && n <= 200)) { toast('Entre 1 y 200 tarjetas'); return; } }
+  else { personas = listaCred(tipo); if (!personas.length) { toast('No hay a quién hacerle credencial con ese filtro'); return; } }
+  if (tipo !== 'reimp' && !navigator.onLine) { toast('Se necesita internet para reservar los números de las credenciales'); return; }
+  if (tipo === 'sin' && !confirm(`¿Asignar credencial a ${personas.length} ${personas.length === 1 ? 'cosechero' : 'cosecheros'} e imprimirlas?`)) return;
+  btn.disabled = true; btn.textContent = '⏳ Armando…'; $('pdfCred').innerHTML = '';
+  try {
+    const [J] = await Promise.all([libPdf(), libQr()]);
+    let tarjetas;
+    if (tipo === 'reimp') tarjetas = personas.map(c => ({ cod: c.codigo.trim(), c }));
+    else {
+      const cant = tipo === 'sin' ? personas.length : n, desde = await reservarCred(cant, tipo);
+      tarjetas = Array.from({ length: cant }, (_, i) => ({ cod: codCred(desde + i), c: tipo === 'sin' ? personas[i] : null }));
+      if (tipo === 'sin') {
+        const ahora = Date.now();
+        for (let i = 0; i < tarjetas.length; i += 400) { const lote = writeBatch(db); tarjetas.slice(i, i + 400).forEach(t => lote.update(doc(db, 'cerezas_cosecheros', t.c.id), { codigo: t.cod, editado: ahora, por: sesion.nombre })); if (!(await escribir(lote.commit()))) throw new Error('no se pudieron asignar'); }
+        tarjetas.forEach(t => { t.c.codigo = t.cod; });
+      }
+    }
+    const d = pdfCredenciales(J, tarjetas), r = tarjetas.length > 1 ? `${numTarjeta(tarjetas[0].cod)}_a_${numTarjeta(tarjetas[tarjetas.length - 1].cod)}` : numTarjeta(tarjetas[0].cod);
+    mostrarPdf('pdfCred', archivoPdf(d, `credenciales-${r}.pdf`));
+    toast(tipo === 'sin' ? `✓ ${tarjetas.length} credenciales asignadas` : tipo === 'blanco' ? `✓ ${tarjetas.length} tarjetas en blanco: ${numTarjeta(tarjetas[0].cod)} a ${numTarjeta(tarjetas[tarjetas.length - 1].cod)}` : '✓ PDF listo');
+    pintarCred('tipo'); pintarCosecheros();
+  } catch (e) { toast('No se pudo: ' + (e && e.message || e)); }
+  finally { btn.disabled = false; btn.textContent = '🪪 Generar PDF'; }
+}
+// Reemplazo con una credencial nueva de la app: bloquea la anterior, asigna LM-xxxx e imprime esa tarjeta
+async function reemplazoCredencial(id) {
+  const c = cosecheros.find(x => x.id === id); if (!c || !c.codigo || !esAdmin()) return;
+  if (!navigator.onLine) { toast('Se necesita internet para reservar el número de la credencial'); return; }
+  try {
+    const [J] = await Promise.all([libPdf(), libQr()]), cod = codCred(await reservarCred(1, 'reemplazo'));
+    $('rCod').value = cod; await guardarReemplazo(id);
+    if (c.codigo !== cod) return;
+    verVista('cosecheros'); mostrarPdf('pdfCos', archivoPdf(pdfCredenciales(J, [{ cod, c }]), `credencial-${numTarjeta(cod)}.pdf`));
+  } catch (e) { toast('No se pudo: ' + (e && e.message || e)); }
+}
 function abrirOrden() {
   if (!esAdmin()) return;
   orden = { saltados: new Set(), actual: null, ultimo: '', malo: '', n: 0, pausa: 0 };
@@ -2397,6 +2528,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   toggleCamaraPesar, qrManualOk, cancelarCosechero, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
+  abrirCredenciales, pintarCred, generarCredenciales, reemplazoCredencial,
   abrirOrden, ordenManualOk, ordenSaltar, ordenRepasar, cerrarOrden, escanearPara, abrirSerie, serieGuardar, serieSaltar, cerrarSerie,
   rangoRep, cargarReporte, pintarReporte, generarPdf, compartirPdf, bajarPdf, pdfListado, editarTarifa, guardarTarifa, historialTarifas, verPago,
   respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,
