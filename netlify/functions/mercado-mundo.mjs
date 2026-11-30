@@ -6,6 +6,8 @@
 // flujo_caja/_avellana_mundo para la avellana y flujo_caja/_mercado_<producto> para el resto), que la app escucha.
 // "cola": para actualizar varios productos, al terminar uno se llama a sí misma con el siguiente (uno tras otro, para no
 // chocar con los límites de la cuenta de IA).
+// modo "estimar": sin búsqueda en internet, la IA da solo los precios estimados por plazo con la última revisión y los
+// indicadores de la app (bolsa, fórmula, precio publicado); se guardan en ultimo.estimaciones. Cuesta centavos.
 // Variables de entorno (Netlify): ANTHROPIC_API_KEY (la misma de la lectura de documentos), ADMIN_PIN opcional.
 // Seguridad: solo busca si el PIN existe en config/pines (proyecto combustible) o es ADMIN_PIN.
 
@@ -30,6 +32,7 @@ const ENERGIA_CL = ['cne.cl', 'energia.gob.cl', 'sec.cl', 'coordinador.cl', 'rev
 const CONGELADOS = ['chilealimentos.com', 'freshplaza.com', 'fruitnet.com', 'foodnavigator.com', 'quickfrozenfoods.com', 'thepacker.com', 'vegetablegrowersnews.com', 'nass.usda.gov', 'ers.usda.gov', 'fas.usda.gov', 'tridge.com', 'agraria.pe', ...CL];
 export const PRODUCTOS = {
   avellana: {
+    estimar: 'el precio Agrichile de la avellana Giffoni en cáscara para la cosecha de marzo (45% × 1,16 del KİB sep–feb), en US$/kg',
     nombre: 'Avellana', doc: '_avellana_mundo',
     temas: ['Turquía: cosecha', 'Turquía: precios y TMO', 'Turquía: exportaciones y lira', 'Italia', 'Estados Unidos', 'Georgia y Azerbaiyán', 'Chile y hemisferio sur', 'Demanda', 'Clima y próxima cosecha', 'Otro'],
     fuentes: ['kib.org.tr', 'tmo.gov.tr', 'giresuntb.org.tr', 'ordutb.org.tr', 'ekonomigazetesi.com', 'dunya.com', 'commodity-board.com', 'aa.com.tr', 'hurriyetdailynews.com', 'dailysabah.com',
@@ -49,6 +52,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Pepa natural 11–13 mm FOB Estambul", "Bolsa de Giresun (con cáscara)", "TMO Giresun".',
   },
   trigo: {
+    estimar: 'el precio Carozzi del trigo candeal a la cosecha de enero–febrero, en $/qq (quintal de 100 kg)',
     nombre: 'Trigo candeal', doc: '_mercado_trigo',
     temas: ['Precio internacional', 'Trigo duro (candeal)', 'Cosechas mundiales', 'Inventarios y demanda', 'Argentina', 'Chile', 'Dólar y fletes', 'Clima', 'Otro'],
     fuentes: [...GRANOS, 'grainscanada.gc.ca', 'statcan.gc.ca', 'ismeamercati.it', 'agronotizie.imagelinenetwork.com', 'agweb.com'],
@@ -65,6 +69,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Futuro trigo HRW Kansas City (marzo)", "Trigo duro Canadá CWAD", "Precio molinos Chile (COTRISA)".',
   },
   maiz: {
+    estimar: 'el precio del maíz grano en Chile a la cosecha de abril–mayo, en $/qq (quintal de 100 kg)',
     nombre: 'Maíz', doc: '_mercado_maiz',
     temas: ['Precio internacional', 'Estados Unidos', 'Brasil', 'Argentina', 'Inventarios y demanda', 'Chile', 'Dólar y fletes', 'Clima', 'Otro'],
     fuentes: [...GRANOS, 'conab.gov.br', 'noticiasagricolas.com.br', 'canalrural.com.br'],
@@ -81,6 +86,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Futuro maíz Chicago (marzo)", "FOB Up River Argentina", "Precio compra maíz Chile".',
   },
   arveja: {
+    estimar: 'el precio de contrato de la arveja para congelado de la próxima temporada en Chile, en $/kg',
     nombre: 'Arveja para congelado', doc: '_mercado_arveja',
     temas: ['Mercado de congelados', 'Europa', 'Estados Unidos', 'China y otros competidores', 'Chile: agroindustria', 'Costos y dólar', 'Clima', 'Otro'],
     fuentes: CONGELADOS,
@@ -96,6 +102,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Arveja congelada Europa (€/t)", "Exportación Chile arveja congelada (US$ FOB/kg)".',
   },
   poroto: {
+    estimar: 'el precio de contrato del poroto verde para congelado de la próxima temporada en Chile, en $/kg',
     nombre: 'Poroto para congelado', doc: '_mercado_poroto',
     temas: ['Mercado de congelados', 'Europa', 'Estados Unidos', 'China y otros competidores', 'Chile: agroindustria', 'Costos y dólar', 'Clima', 'Otro'],
     fuentes: CONGELADOS,
@@ -111,6 +118,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Poroto verde congelado Europa (€/t)", "Exportación Chile poroto congelado (US$ FOB/kg)".',
   },
   cerezas: {
+    estimar: 'el retorno al productor de las cerezas Lapins de la temporada en curso, en US$/kg',
     nombre: 'Cerezas', doc: '_mercado_cerezas',
     temas: ['Temporada chilena', 'Precios en China', 'Año Nuevo Chino y envíos', 'Competencia', 'Demanda y economía china', 'Clima en Chile', 'Fletes, logística y dólar', 'Otros mercados', 'Otro'],
     fuentes: ['frutasdechile.cl', 'asoex.cl', 'iqonsulting.com', 'portalfruticola.com', 'simfruit.cl', 'freshfruitportal.com', 'fruitnet.com', 'freshplaza.com', 'redagricola.com', 'df.cl', 'agraria.pe', 'producereport.com', 'hortidaily.com', 'thepacker.com'],
@@ -127,10 +135,11 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Caja 5 kg Lapins JJ en Guangzhou (RMB)", "Retorno productor Chile (US$/kg)".',
   },
   achicoria: {
+    estimar: 'el precio de contrato de la achicoria de la próxima temporada en Chile, en $/t de raíz limpia',
     nombre: 'Achicoria (industria)', doc: '_mercado_achicoria',
     temas: ['Inulina y fibras: demanda', 'Empresas (Beneo-Orafti y otras)', 'Europa: producción de raíz', 'Chile: producción y contratos', 'Azúcar y endulzantes', 'Costos y dólar', 'Clima', 'Otro'],
     fuentes: ['beneo.com', 'suedzucker.de', 'cosucra.com', 'sensus.nl', 'foodnavigator.com', 'nutraingredients.com', 'foodingredientsfirst.com', 'bakeryandsnacks.com', 'vilt.be', 'boerderij.nl', 'agriculture.gouv.fr', ...CL],
-    situacion: 'Siembra achicoria industrial con contrato con Orafti (Beneo, grupo Südzucker; planta en Pemuco, Chile): precio por tonelada de raíz limpia fijado cada temporada, con bonos por cosecha temprana y sustentabilidad. Le interesa la demanda mundial de inulina y oligofructosa (fibra prebiótica), los planes de Beneo-Orafti (capacidad, superficie que contratará en Chile) y el mercado europeo de la raíz de achicoria.',
+    situacion: 'Siembra achicoria industrial con contrato con Orafti (Beneo, grupo Südzucker; planta en Pemuco, Chile): precio por tonelada de raíz limpia fijado cada temporada. Temporada 2026-27 (contrato del 08-09-2026): precio base $68.750/t más IVA; bono de sustentabilidad $4.250/t que el contrato declara excepcional y sin derecho para futuras temporadas; bono de cosecha temprana (entregas del 1-mar al 15-abr-2027, de 49,39% a 0,65% del precio base) solo para esa temporada. Le interesa la demanda mundial de inulina y oligofructosa (fibra prebiótica), los planes de Beneo-Orafti (capacidad, superficie que contratará en Chile) y el mercado europeo de la raíz de achicoria.',
     referencia: 'el precio y la superficie de los contratos de achicoria de la próxima temporada en Chile',
     tareas: `1. Demanda de inulina, oligofructosa y fibras prebióticas: crecimiento del mercado, nuevos usos, precios.
 2. Empresas: Beneo-Orafti (resultados de Südzucker, inversiones, capacidad en Bélgica y Chile), Cosucra, Sensus y otras.
@@ -142,6 +151,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Precio raíz de achicoria Bélgica (€/t)", "Contrato Orafti Chile ($/t)".',
   },
   nitrogeno: {
+    estimar: 'el precio de la urea en Chile en los próximos 3 meses, en US$/t (y en $/t si puedes)',
     nombre: 'Fertilizante: nitrógeno (N)', doc: '_mercado_nitrogeno', insumo: true,
     temas: ['Urea y nitrogenados: precios', 'Gas natural y amoníaco', 'China e India', 'Rusia, Medio Oriente y oferta', 'Chile: precios y abastecimiento', 'Dólar y fletes', 'Otro'],
     fuentes: [...FERTI, 'yara.com', 'sqm.com', 'cfindustries.com'],
@@ -156,6 +166,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Urea granular FOB Medio Oriente (US$/t)", "Urea NOLA (US$/t)", "Urea en Chile ($/saco o $/t)".',
   },
   fosforo: {
+    estimar: 'el precio del superfosfato triple o del DAP en Chile en los próximos 3 meses, en US$/t',
     nombre: 'Fertilizante: fósforo (P)', doc: '_mercado_fosforo', insumo: true,
     temas: ['DAP, MAP y superfosfato: precios', 'Roca fosfórica, azufre y amoníaco', 'China e India', 'Marruecos y otros productores', 'Chile: precios y abastecimiento', 'Dólar y fletes', 'Otro'],
     fuentes: [...FERTI, 'ocpgroup.ma', 'mosaicco.com'],
@@ -170,6 +181,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "DAP FOB Marruecos (US$/t)", "MAP Brasil CFR (US$/t)", "Superfosfato triple en Chile ($/t)".',
   },
   potasio: {
+    estimar: 'el precio del muriato de potasio en Chile en los próximos 3 meses, en US$/t',
     nombre: 'Fertilizante: potasio (K)', doc: '_mercado_potasio', insumo: true,
     temas: ['Muriato y sulfato de potasio: precios', 'Canadá, Rusia y Bielorrusia', 'China e India: contratos', 'Chile: SQM y abastecimiento', 'Dólar y fletes', 'Otro'],
     fuentes: [...FERTI, 'nutrien.com', 'sqm.com', 'canpotex.com', 'kpluss.com'],
@@ -183,6 +195,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Muriato de potasio Brasil CFR (US$/t)", "Contrato China MOP (US$/t)", "Muriato en Chile ($/t)".',
   },
   electricidad: {
+    estimar: 'la tarifa de energía para un cliente regulado agrícola en Ñuble en los próximos 6 meses, en $/kWh',
     nombre: 'Energía eléctrica', doc: '_mercado_electricidad', insumo: true,
     temas: ['Tarifas reguladas', 'Costo marginal y generación', 'Hidrología y clima', 'Combustibles para generar', 'Política y subsidios', 'Cooperativas y distribución (Copelec)', 'Otro'],
     fuentes: [...ENERGIA_CL, 'copelec.cl', 'acera.cl', 'generadoras.cl', 'acenor.cl'],
@@ -197,6 +210,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Precio de nudo promedio ($/kWh)", "Costo marginal Charrúa ($/kWh o US$/MWh)", "Tarifa BT/AT ($/kWh)".',
   },
   diesel: {
+    estimar: 'el precio del diésel en Chile en el próximo mes, en $/litro',
     nombre: 'Diésel', doc: '_mercado_diesel', insumo: true,
     temas: ['Petróleo crudo', 'Diésel internacional', 'Chile: precio ENAP y MEPCO', 'Impuestos', 'OPEP+ y geopolítica', 'Dólar', 'Otro'],
     fuentes: ['enap.cl', 'cne.cl', 'energia.gob.cl', 'hacienda.cl', 'eia.gov', 'iea.org', 'opec.org', 'oilprice.com', 'df.cl', 'latercera.com', 'biobiochile.cl', 'emol.com', 'cooperativa.cl'],
@@ -211,6 +225,7 @@ export const PRODUCTOS = {
     ejemploPrecio: 'Ej: "Brent (US$/barril)", "Diésel Costa del Golfo (US$/galón)", "Diésel Chile ENAP ($/m³ o $/L)".',
   },
   semillas: {
+    estimar: 'el precio de contrato de la multiplicación de canola híbrida de la próxima temporada, en US$/kg de semilla limpia',
     nombre: 'Semillas (canola, girasol y otras)', doc: '_mercado_semillas',
     temas: ['Chile: industria semillera', 'Empresas y contratos', 'Canola y raps', 'Girasol', 'Maíz y otras semillas', 'Precios de los granos', 'Hemisferio norte: stocks y clima', 'Regulación y comercio', 'Otro'],
     fuentes: ['anpros.cl', 'worldseed.org', 'euroseeds.eu', 'seedworld.com', 'european-seed.com', 'agropages.com', 'canolacouncil.org', 'fas.usda.gov', 'usda.gov', 'igc.int', 'farmdoc.illinois.edu', 'bcr.com.ar', 'agriculture.com', 'mundoagro.cl', 'redagricola.com', 'df.cl'],
@@ -228,6 +243,26 @@ export const PRODUCTOS = {
   },
 };
 
+// Solo las estimaciones por plazo, sin buscar en internet: con la última revisión y los indicadores de la app
+function herramientaEstimar(P) {
+  const e = herramienta(P).input_schema.properties.estimaciones;
+  return { name: 'entregar_estimaciones', description: `Entrega los valores estimativos de ${P.estimar}.`,
+    input_schema: { type: 'object', properties: { estimaciones: e, nota: { type: 'string', description: '1 o 2 frases: qué pesó más en la estimación y qué la haría cambiar.' } }, required: ['estimaciones'] } };
+}
+const promptEstimar = (P, hoy, contexto, previo) => `Eres analista de mercados agrícolas y trabajas para un productor chileno (Agrícola Los Maitenes, Bulnes, región de Ñuble). ${P.insumo ? 'Insumo que compra' : 'Producto'}: ${P.nombre}.
+${P.situacion}
+
+Hoy es ${hoy}. No vas a buscar en internet: usa solo lo que sigue.
+
+Lo que ya tiene la app (fórmula del plan, bolsa, dólar, precios publicados):
+${contexto || 'sin datos'}
+
+Tu última revisión del mercado de este producto:
+${previo}
+
+Tarea: da valores estimativos de ${P.estimar}, uno por plazo: hoy, corto plazo (1 a 3 meses), en los meses de cosecha o entrega${P.insumo ? ' (en un insumo, cuando normalmente se compra)' : ''}, mediano plazo (6 a 12 meses) y largo plazo (1 a 2 años), cada uno con rango (min y max) y base. Combina los indicadores históricos (precios de años anteriores en la misma época), actuales y futuros (contratos en bolsa, si los hay) con lo que dice la revisión. Si la app trae una relación entre el precio publicado en Chile y la bolsa, o una fórmula de contrato, úsala y di en la base si tu valor se aparta de lo que calcula la app y por qué. Si no hay datos suficientes para un plazo, igual da un rango amplio y dilo en la base. No inventes cifras de mercado que no estén arriba.
+Escribe en español de Chile. Entrega el resultado con la herramienta entregar_estimaciones.`;
+
 function herramienta(P) {
   return {
     name: 'entregar_panorama',
@@ -237,6 +272,20 @@ function herramienta(P) {
       properties: {
         resumen: { type: 'string', description: `3 a 6 frases en español de Chile: qué está pasando en el mundo y qué significa para ${P.referencia}.` },
         perspectiva: { type: 'string', enum: ['alza', 'baja', 'estable', 'incierta'], description: 'Hacia dónde apunta el precio de referencia en los próximos meses.' },
+        estimaciones: {
+          type: 'array', description: `Valores estimativos de ${P.estimar}, uno por plazo: hoy, corto (próximos 1 a 3 meses), cosecha (los meses de cosecha o entrega; en insumos, cuando normalmente se compra), mediano (6 a 12 meses) y largo (1 a 2 años, próxima temporada). Usa indicadores históricos, actuales y futuros (bolsas) y los que te da la app.`,
+          items: {
+            type: 'object',
+            properties: {
+              plazo: { type: 'string', enum: ['hoy', 'corto', 'cosecha', 'mediano', 'largo'] },
+              cuando: { type: 'string', description: 'Mes o período concreto (ej. "dic-2026", "mar–abr 2027", "temporada 2027-28").' },
+              valor: { type: 'number' }, min: { type: 'number' }, max: { type: 'number' },
+              moneda: { type: 'string', description: '$, US$, €' }, unidad: { type: 'string', description: 'qq, kg, t, litro, kWh…' },
+              base: { type: 'string', description: 'Cómo lo calculaste, en 1 frase (ej. futuro de mayo × dólar estimado × relación histórica con el precio publicado).' },
+            },
+            required: ['plazo', 'valor', 'moneda', 'unidad'],
+          },
+        },
         cambios: { type: 'string', description: 'Solo si hay revisión anterior: 2 a 4 frases sobre qué cambió desde esa revisión (datos nuevos, precios que subieron o bajaron, si cambia la perspectiva y por qué).' },
         confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
         factores: {
@@ -296,6 +345,8 @@ ${previo}
 ` : ''}Tarea: busca en internet${conLista ? ', priorizando las fuentes permitidas,' : ''} noticias y datos publicados en los últimos ${dias} días que puedan mover ${P.referencia}. Revisa al menos un dato por tema:
 ${P.tareas}
 
+Además, da valores estimativos de ${P.estimar} en el campo estimaciones, uno por plazo: hoy, corto plazo (1 a 3 meses), en los meses de cosecha o entrega, mediano plazo (6 a 12 meses) y largo plazo (1 a 2 años), cada uno con rango y base. Para eso combina indicadores históricos (precios de años anteriores en la misma época), actuales y futuros (contratos en bolsa, si los hay), y si la app ya calcula un precio con la fórmula del contrato o con la relación entre el precio publicado en Chile y los futuros, compáralo y di si coincides.
+
 Reglas:
 - Cada factor y cada precio con su fuente, su fecha y su enlace. No inventes cifras; si no encuentras algo, ponlo en sin_novedad.
 - Prefiere datos de los últimos ${dias} días; si usas algo más antiguo, dilo en el detalle.
@@ -343,10 +394,17 @@ async function pinValido(pin, adminPin) {
 const txt = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
 const url = s => /^https?:\/\/[^\s"'<>]+$/i.test(String(s || '').trim()) ? String(s).trim().slice(0, 500) : '';
 const fecha = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '').trim()) ? String(s).trim() : '';
+const PLAZOS = ['hoy', 'corto', 'cosecha', 'mediano', 'largo'];
+function limpiarEstimaciones(l) {
+  const n = v => v != null && v !== '' && isFinite(Number(v)) ? Number(v) : null;
+  return (Array.isArray(l) ? l : []).filter(e => e && PLAZOS.includes(e.plazo) && n(e.valor) != null).slice(0, 8)
+    .map(e => ({ plazo: e.plazo, cuando: txt(e.cuando, 40), valor: Number(e.valor), min: n(e.min), max: n(e.max), moneda: txt(e.moneda, 6), unidad: txt(e.unidad, 16), base: txt(e.base, 300) }))
+    .sort((a, b) => PLAZOS.indexOf(a.plazo) - PLAZOS.indexOf(b.plazo));
+}
 export function limpiarPanorama(p, temas) {
   const en = (v, l, d) => l.includes(v) ? v : d;
   return {
-    resumen: txt(p.resumen, 1500), cambios: txt(p.cambios, 900), perspectiva: en(p.perspectiva, ['alza', 'baja', 'estable', 'incierta'], 'incierta'), confianza: en(p.confianza, ['alta', 'media', 'baja'], 'baja'),
+    resumen: txt(p.resumen, 1500), cambios: txt(p.cambios, 900), estimaciones: limpiarEstimaciones(p.estimaciones), perspectiva: en(p.perspectiva, ['alza', 'baja', 'estable', 'incierta'], 'incierta'), confianza: en(p.confianza, ['alta', 'media', 'baja'], 'baja'),
     factores: (Array.isArray(p.factores) ? p.factores : []).slice(0, 16).map(f => ({ tema: en(f.tema, temas, 'Otro'), efecto: en(f.efecto, ['alza', 'baja', 'neutro'], 'neutro'), titulo: txt(f.titulo, 140), detalle: txt(f.detalle, 600), fecha: fecha(f.fecha), fuente: txt(f.fuente, 80), url: url(f.url) })).filter(f => f.titulo || f.detalle),
     precios: (Array.isArray(p.precios) ? p.precios : []).slice(0, 12).filter(x => isFinite(Number(x.valor)) && x.valor !== '' && x.valor != null).map(x => ({ mercado: txt(x.mercado, 120), valor: Number(x.valor), moneda: txt(x.moneda, 8), unidad: txt(x.unidad, 16), usd_kg: x.usd_kg != null && isFinite(Number(x.usd_kg)) ? Number(x.usd_kg) : null, fecha: fecha(x.fecha), fuente: txt(x.fuente, 80), url: url(x.url), nota: txt(x.nota, 200) })),
     vigilar: (Array.isArray(p.vigilar) ? p.vigilar : []).slice(0, 8).map(v => txt(v, 240)).filter(Boolean),
@@ -391,6 +449,13 @@ export async function buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes, 
   throw new Error('la búsqueda no terminó (demasiadas vueltas)');
 }
 
+// Foto de lo que calculaba la app al buscar (fórmula, bolsa, relación con el precio publicado), para ver la evolución
+function limpiarApp(a) {
+  if (!a || typeof a !== 'object') return null;
+  const n = v => v != null && v !== '' && isFinite(Number(v)) ? Math.round(Number(v) * 1000) / 1000 : null;
+  return { formula: n(a.formula), formulaUni: txt(a.formulaUni, 12), bolsa: n(a.bolsa), bolsaUni: txt(a.bolsaUni, 16), bolsaMes: txt(a.bolsaMes, 7), relacion: n(a.relacion), relacionUni: txt(a.relacionUni, 12),
+    curva: (Array.isArray(a.curva) ? a.curva : []).slice(0, 8).filter(x => x && n(x.valor) != null).map(x => ({ plazo: txt(x.plazo, 10), mes: txt(x.mes, 7), valor: n(x.valor) })) };
+}
 // Errores de la cuenta de IA en palabras simples
 const SIN_SALDO = /credit balance is too low/i;
 function errorClaro(m) {
@@ -400,7 +465,7 @@ function errorClaro(m) {
   return m;
 }
 // Un producto: lee su configuración, busca y guarda
-async function procesar(prod, { apiKey, por, contexto, ahora }) {
+async function procesar(prod, { apiKey, por, contexto, ahora, app }) {
   const P = PRODUCTOS[prod], id = P.doc, doc = await leerDoc(id);
   if (doc.estado === 'buscando' && ahora - (doc.inicio || 0) < 8 * 60000) return;   // ya hay una búsqueda en curso
   const fuentes = Array.isArray(doc.fuentes) ? doc.fuentes.map(x => String(x).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '')).filter(x => /^[a-z0-9.-]+\.[a-z]{2,}(\/[\w./-]*)?$/.test(x)).slice(0, 60) : P.fuentes;
@@ -409,7 +474,7 @@ async function procesar(prod, { apiKey, por, contexto, ahora }) {
   await guardar(id, { estado: 'buscando', inicio: Date.now(), por, error: '' });
   try {
     const r = await buscarPanorama({ apiKey, P, hoy, dias, contexto, fuentes, previo: textoPrevio(doc.ultimo) });
-    const nuevo = Object.assign({ producto: prod, fecha: hoy, previoFecha: doc.ultimo && doc.ultimo.fecha ? doc.ultimo.fecha : '', ts: Date.now(), por, dias, fuentes: r.fuentesUsadas, excluidas: r.excluidas, busquedas: r.busquedas, tokIn: r.tokIn, tokOut: r.tokOut }, r.panorama);
+    const nuevo = Object.assign({ producto: prod, fecha: hoy, app: app || null, previoFecha: doc.ultimo && doc.ultimo.fecha ? doc.ultimo.fecha : '', ts: Date.now(), por, dias, fuentes: r.fuentesUsadas, excluidas: r.excluidas, busquedas: r.busquedas, tokIn: r.tokIn, tokOut: r.tokOut }, r.panorama);
     const historial = [nuevo, ...(Array.isArray(doc.historial) ? doc.historial : [])].slice(0, 12);
     const extra = {};
     // Los sitios bloqueados para la IA se sacan también de la lista guardada, para que no se vuelvan a intentar
@@ -423,25 +488,67 @@ async function procesar(prod, { apiKey, por, contexto, ahora }) {
   return {};
 }
 
+// Un producto: estima los precios por plazo con la última revisión (sin búsqueda en internet, cuesta mucho menos)
+async function estimar(prod, { apiKey, por, contexto, app }) {
+  const P = PRODUCTOS[prod], id = P.doc, doc = await leerDoc(id);
+  if (!doc.ultimo || !doc.ultimo.fecha) { await guardar(id, { estimando: 0, finEst: Date.now(), errorEst: 'No hay revisión: busca tendencias primero' }); return {}; }
+  if (doc.estado === 'buscando' && Date.now() - (doc.inicio || 0) < 8 * 60000) return {};
+  const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  await guardar(id, { estimando: Date.now(), errorEst: '' });
+  try {
+    let data = null;
+    for (let i = 0; i < 4; i++) {
+      const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: MODELO, max_tokens: 3000, tools: [herramientaEstimar(P)], tool_choice: { type: 'tool', name: 'entregar_estimaciones' }, messages: [{ role: 'user', content: promptEstimar(P, hoy, contexto, textoPrevio(doc.ultimo)) }] }) });
+      if (r.ok) { data = await r.json(); break; }
+      let d = ''; try { const e = await r.json(); d = (e && e.error && e.error.message) || ''; } catch (e) {}
+      if ((r.status === 429 || r.status === 529 || r.status === 503) && i < 3) { await espera(Math.min(90, Number(r.headers.get('retry-after')) || 20 * (i + 1)) * 1000); continue; }
+      throw new Error(`la IA respondió ${r.status}${d ? ': ' + d : ''}`);
+    }
+    const uso = data && (data.content || []).find(b => b.type === 'tool_use' && b.name === 'entregar_estimaciones');
+    const est = limpiarEstimaciones(uso && uso.input && uso.input.estimaciones);
+    if (!est.length) throw new Error('la IA no entregó estimaciones');
+    const u = data.usage || {}, extra = { estimaciones: est, notaEst: txt(uso.input.nota, 400), estimadoEl: hoy, estimadoTs: Date.now(), estimadoPor: por, estimadoSinBuscar: true, app: app || doc.ultimo.app || null, tokInEst: u.input_tokens || 0, tokOutEst: u.output_tokens || 0 };
+    const ultimo = Object.assign({}, doc.ultimo, extra), historial = Array.isArray(doc.historial) ? doc.historial.slice() : [];
+    if (historial[0] && historial[0].ts === doc.ultimo.ts) historial[0] = Object.assign({}, historial[0], extra);
+    await guardar(id, { estimando: 0, finEst: Date.now(), errorEst: '', ultimo, historial });
+  } catch (e) {
+    const msg = errorClaro(e.message);
+    await guardar(id, { estimando: 0, finEst: Date.now(), errorEst: txt(msg, 300) });
+    return { error: msg, detener: SIN_SALDO.test(e.message) || /x-api-key|authentication/i.test(e.message) };
+  }
+  return {};
+}
+
 export default async function handler(req) {
   if (req.method !== 'POST') return new Response('Método no permitido', { status: 405 });
   const env = k => ((globalThis.Netlify && Netlify.env.get(k)) || process.env[k] || '').trim();
   let b = {}; try { b = await req.json(); } catch (e) {}
   const prod = PRODUCTOS[b.producto] ? b.producto : 'avellana', P = PRODUCTOS[prod], ahora = Date.now(), por = txt(b.usuario, 60);
-  const cola = (Array.isArray(b.cola) ? b.cola : []).filter(x => PRODUCTOS[x] && x !== prod).slice(0, 10);
+  const cola = (Array.isArray(b.cola) ? b.cola : []).filter(x => PRODUCTOS[x] && x !== prod).slice(0, 14);
   const contextos = b.contextos && typeof b.contextos === 'object' ? b.contextos : {};
-  const marcarCola = async msg => { for (const x of cola) await guardar(PRODUCTOS[x].doc, { estado: 'error', error: msg, fin: ahora, por }); };
-  if (!(await pinValido(String(b.pin || '').trim(), env('ADMIN_PIN')))) { await guardar(P.doc, { estado: 'error', error: 'PIN no válido para usar la IA', fin: ahora, por }); await marcarCola('PIN no válido para usar la IA'); return; }
+  const est = b.modo === 'estimar';
+  const marcar = async (x, msg) => guardar(PRODUCTOS[x].doc, est ? { estimando: 0, finEst: ahora, errorEst: msg } : { estado: 'error', error: msg, fin: ahora, por });
+  const marcarCola = async msg => { for (const x of cola) await marcar(x, msg); };
+  if (!(await pinValido(String(b.pin || '').trim(), env('ADMIN_PIN')))) { await marcar(prod, 'PIN no válido para usar la IA'); await marcarCola('PIN no válido para usar la IA'); return; }
   const apiKey = env('ANTHROPIC_API_KEY');
-  if (!apiKey) { await guardar(P.doc, { estado: 'error', error: 'Falta la clave de IA en Netlify (ANTHROPIC_API_KEY)', fin: ahora, por }); await marcarCola('Falta la clave de IA en Netlify'); return; }
-  const res = await procesar(prod, { apiKey, por, contexto: txt(contextos[prod] != null ? contextos[prod] : b.contexto, 2000), ahora }) || {};
+  if (!apiKey) { await marcar(prod, 'Falta la clave de IA en Netlify (ANTHROPIC_API_KEY)'); await marcarCola('Falta la clave de IA en Netlify'); return; }
+  const apps = b.apps && typeof b.apps === 'object' ? b.apps : {};
+  if (b.modo === 'estimar') {
+    for (const x of [prod, ...cola]) {
+      const r = await estimar(x, { apiKey, por, contexto: txt(contextos[x], 3500), app: limpiarApp(apps[x]) }) || {};
+      if (r.detener) { for (const y of [prod, ...cola].slice([prod, ...cola].indexOf(x) + 1)) await guardar(PRODUCTOS[y].doc, { estimando: 0, finEst: Date.now(), errorEst: r.error }); break; }
+    }
+    return;
+  }
+  const res = await procesar(prod, { apiKey, por, contexto: txt(contextos[prod] != null ? contextos[prod] : b.contexto, 3500), ahora, app: limpiarApp(apps[prod]) }) || {};
   // Sin saldo o con la clave mala no tiene sentido seguir con la cola
   if (res.detener && cola.length) { await marcarCola(res.error); return; }
   // Siguiente producto de la cola: se llama a sí misma (otra ejecución en segundo plano, con sus propios 15 minutos)
   if (cola.length) {
     try {
       await fetch(new URL('/api/mercado-mundo', req.url).toString(), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ usuario: b.usuario, pin: b.pin, producto: cola[0], cola: cola.slice(1), contextos }) });
+        body: JSON.stringify({ usuario: b.usuario, pin: b.pin, producto: cola[0], cola: cola.slice(1), contextos, apps }) });
     } catch (e) { await marcarCola('No se pudo seguir con la cola: ' + txt(e.message, 120)); }
   }
 }
