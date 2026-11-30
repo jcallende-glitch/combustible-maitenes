@@ -424,7 +424,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.5';
+const VERSION = '3.6';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -672,7 +672,22 @@ function pintarJornada() {
 
 // ═════════════════════════════ COSECHEROS ═════════════════════════════
 const BANCOS = ['BancoEstado', 'Banco de Chile', 'Santander', 'BCI', 'Scotiabank', 'Itaú', 'BICE', 'Security', 'Banco Falabella', 'Banco Ripley', 'Consorcio', 'Banco Internacional', 'Coopeuch', 'Tenpo', 'Mercado Pago', 'MACH'];
-const siguienteNumero = () => cosecheros.reduce((m, c) => Math.max(m, Number(c.numero) || 0), 0) + 1;
+// N° de cosechero (y de su tarjeta): si la cuadrilla tiene rango (ej. Vecinos 1 a 50), el primero libre del rango; si no tiene o se llenó,
+// el siguiente después del mayor que no esté en ningún rango. Nunca se reusa un número (cuentan también los inactivos). extra: números ya tomados en una tanda.
+const rangoOk = q => !!q && Number(q.desde) > 0 && Number(q.hasta) >= Number(q.desde);
+const rangosCua = () => cfgC.cuadrillas.filter(rangoOk);
+const rangoDe = nombre => { const q = cuadrillaDe(nombre); return rangoOk(q) ? q : null; };
+const enAlgunRango = n => rangosCua().some(q => n >= Number(q.desde) && n <= Number(q.hasta));
+function siguienteNumero(cuadrilla, extra) {
+  const usados = new Set(cosecheros.map(c => Number(c.numero)).filter(Boolean)); (extra || []).forEach(n => usados.add(Number(n)));
+  const r = rangoDe(cuadrilla);
+  if (r) for (let n = Number(r.desde); n <= Number(r.hasta); n++) if (!usados.has(n)) return n;
+  let n = [...usados].filter(x => !enAlgunRango(x)).reduce((m, x) => Math.max(m, x), 0) + 1;
+  while (usados.has(n) || enAlgunRango(n)) n++;
+  return n;
+}
+const numFicha = cua => { const e = $('fNumero'); if (e) e.textContent = '#' + siguienteNumero(cua); };
+const rangoLleno = cuadrilla => { const r = rangoDe(cuadrilla); if (!r) return false; const n = siguienteNumero(cuadrilla); return n < Number(r.desde) || n > Number(r.hasta); };
 // Cuadrillas: lista en Configuración (nombre, tipo, contratista). En el cosechero y en la pesada se guarda el nombre.
 const txtCua = n => !n ? '' : /^cuadrilla\b/i.test(n) ? n : 'Cuadrilla ' + n;
 const TIPOS_CUA = { contratista: 'Contratista', sector: 'Vecinos', otra: 'Otra' };
@@ -708,8 +723,7 @@ async function numerarFaltantes() {
   if (!faltan.length) return;
   numerando = true;
   try {
-    let n = siguienteNumero();
-    for (let i = 0; i < faltan.length; i += 400) { const lote = writeBatch(db); faltan.slice(i, i + 400).forEach(c => { c.numero = n; lote.update(doc(db, 'cerezas_cosecheros', c.id), { numero: n++ }); }); await conTimeout(lote.commit(), 30000); }
+    for (let i = 0; i < faltan.length; i += 400) { const lote = writeBatch(db); faltan.slice(i, i + 400).forEach(c => { c.numero = siguienteNumero(c.cuadrilla); lote.update(doc(db, 'cerezas_cosecheros', c.id), { numero: c.numero }); }); await conTimeout(lote.commit(), 30000); }
   } catch (e) { console.warn('numerar', e); }
   numerando = false;
 }
@@ -731,11 +745,11 @@ function editarCosechero(id, codigoNuevo) {
   if (!esAdmin()) return;
   const c = id ? cosecheros.find(x => x.id === id) : null, pg = c ? (pagoC[c.id] || {}) : {};
   const cod = c ? (c.codigo || '') : (codigoNuevo || '');
-  abrirHoja(`<h3>${c ? 'Editar cosechero' : 'Nuevo cosechero'} <span style="font-family:var(--mono);color:var(--acero);font-size:15px">#${c && c.numero ? c.numero : siguienteNumero()}</span></h3>
-    <div class="nota">El número es correlativo y se asigna solo.</div>
+  abrirHoja(`<h3>${c ? 'Editar cosechero' : 'Nuevo cosechero'} <span id="fNumero" style="font-family:var(--mono);color:var(--acero);font-size:15px">#${c && c.numero ? c.numero : siguienteNumero('')}</span></h3>
+    <div class="nota">El número se asigna solo: el siguiente libre del rango de su cuadrilla (Configuración → Cuadrillas) o, si no tiene rango, el correlativo.</div>
     <label class="l">Nombre y apellido</label><input id="fNombre" value="${esc(c ? c.nombre : '')}" autocomplete="off">
     <div class="grid2"><div><label class="l">RUT</label><input id="fRut" value="${esc(c && c.rut ? formatoRut(c.rut) : '')}" placeholder="12.345.678-9" autocomplete="off" onblur="this.value=formatoRut(this.value)"></div>
-      <div><label class="l">Cuadrilla</label><select id="fCua">${opcionesCuadrilla(c ? c.cuadrilla : '')}</select></div>
+      <div><label class="l">Cuadrilla</label><select id="fCua"${c ? '' : ` onchange="numFicha(this.value)"`}>${opcionesCuadrilla(c ? c.cuadrilla : '')}</select></div>
       <div><label class="l">Banco</label><input id="fBan" list="dlBan" value="${esc(pg.banco || '')}" autocomplete="off"><datalist id="dlBan">${BANCOS.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
       <div><label class="l">N° de cuenta</label><input id="fCta" value="${esc(pg.cuenta || '')}" inputmode="numeric" autocomplete="off"></div></div>
     <label class="l">Tarjeta (código QR)${cod && numTarjeta(cod) ? ` · <b>N° ${numTarjeta(cod)}</b>` : ''}</label>
@@ -756,6 +770,13 @@ async function guardarCosechero(id) {
   if (rut) { const otro = cosecheros.find(c => c.id !== id && limpiarRut(c.rut) === limpiarRut(rut)); if (otro && !confirm(`Ese RUT ya es de ${etiquetaCos(otro)}. ¿Guardar igual?`)) return; }
   const datos = { nombre, rut: rut ? formatoRut(rut) : '', cuadrilla, codigo, editado: Date.now(), por: sesion.nombre };
   const act = $('fActivo'); if (act) datos.activo = act.checked;
+  if (id) {
+    const ant = cosecheros.find(x => x.id === id), r = rangoDe(cuadrilla), num = ant ? Number(ant.numero) : 0;
+    if (ant && norm(ant.cuadrilla) !== norm(cuadrilla) && r && !(num >= Number(r.desde) && num <= Number(r.hasta)) && !rangoLleno(cuadrilla)) {
+      const nuevo = siguienteNumero(cuadrilla);
+      if (confirm(`La cuadrilla ${cuadrilla} usa los números ${r.desde} a ${r.hasta}. ¿Cambiarle el N° #${num || '?'} por #${nuevo}?${ant.codigo ? '\n\nOjo: si su tarjeta tiene el N° anterior escrito atrás, corrígelo.' : ''}`)) datos.numero = nuevo;
+    }
+  }
   const pg = id ? (pagoC[id] || {}) : {}, cambiaPago = (pg.banco || '') !== banco || (pg.cuenta || '') !== cuenta;
   // Si se cambió a mano la tarjeta de alguien que ya tenía una: ¿se bloquea la anterior?
   const ant = id ? cosecheros.find(x => x.id === id) : null;
@@ -769,7 +790,8 @@ async function guardarCosechero(id) {
     await escribir(updateDoc(doc(db, 'cerezas_cosecheros', id), datos), 'Cosechero guardado');
     if (cambiaPago) escribir(setDoc(doc(db, 'cerezas_cosecheros_pago', id), { banco, cuenta, editado: Date.now(), por: sesion.nombre }, { merge: true }));
   } else {
-    const ref = doc(collection(db, 'cerezas_cosecheros')), numero = siguienteNumero();
+    const ref = doc(collection(db, 'cerezas_cosecheros')), numero = siguienteNumero(cuadrilla);
+    if (rangoLleno(cuadrilla)) toast(`El rango de ${cuadrilla} está lleno: queda con el #${numero}`);
     await escribir(setDoc(ref, Object.assign(datos, { numero, activo: true, creado: Date.now() })), `Cosechero #${numero} agregado`);
     if (banco || cuenta) escribir(setDoc(doc(db, 'cerezas_cosecheros_pago', ref.id), { banco, cuenta, editado: Date.now(), por: sesion.nombre }));
   }
@@ -1047,7 +1069,7 @@ async function serieGuardar() {
   }
   if (rut && !rutValido(rut) && !confirm('El RUT no parece válido. ¿Guardar igual?')) return;
   const cod = serie.cod;
-  const numero = siguienteNumero();
+  const numero = siguienteNumero(cua);
   escribir(addDoc(collection(db, 'cerezas_cosecheros'), { numero, nombre, rut: rut ? formatoRut(rut) : '', cuadrilla: cua, codigo: cod, activo: true, creado: Date.now(), editado: Date.now(), por: sesion.nombre }));
   cosecheros.push({ id: 'tmp-' + uid(), numero, nombre, codigo: cod, activo: true }); // para no volver a pedirla mientras llega la confirmación
   serie.n++; serie.cod = null; $('serieForm').style.display = 'none';
@@ -1181,13 +1203,13 @@ function pintarImport() {
       <div><label class="l">RUT</label>${sel('rut', true)}</div><div><label class="l">Cuadrilla</label>${sel('cua', true)}</div>
       <div><label class="l">Banco</label>${sel('ban', true)}</div><div><label class="l">N° de cuenta</label>${sel('cta', true)}</div>
       <div><label class="l">Credencial (código QR)</label>${sel('cod', true)}</div></div>
-    <div class="nota" style="margin-top:6px">Los nuevos reciben número correlativo desde el #${siguienteNumero()}, en el orden del archivo.</div>
+    <div class="nota" style="margin-top:6px">Los nuevos reciben número en el orden del archivo: el siguiente libre del rango de su cuadrilla, o el correlativo si no tiene rango.</div>
     <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" data-k="titulo" onchange="cambiarImport(this)"${imp.titulo ? ' checked' : ''}> Nombres con mayúscula inicial (JUAN PÉREZ → Juan Pérez)</label>
     <label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" data-k="actualizar" onchange="cambiarImport(this)"${imp.actualizar ? ' checked' : ''}> Completar lo que les falte a los que ya están: RUT, cuadrilla, banco, cuenta o credencial (no borra nada)</label>
     ${(() => { const nc = cuadrillasNuevasImport(fs); return nc.length ? `<div class="nota" style="margin-top:8px">Se agregan a la lista de cuadrillas: <b>${nc.map(esc).join(', ')}</b> (después les pones tipo y contratista en Configuración).</div>` : ''; })()}
     <div class="aviso ${nuevos.length || nAct ? 'verde' : 'amarillo'}" style="margin:10px 0 8px"><b>${nuevos.length} nuevos</b> · ${ya.length} ya están${nAct ? ` (a ${nAct} se les completan datos)` : ''}${om.length ? ` · ${om.length} se omiten` : ''}${malos.length ? `<br><span style="color:var(--rojo)">${malos.length} con RUT que no cuadra (se importan igual)</span>` : ''}</div>
     <div style="overflow-x:auto;max-height:38vh"><table><thead><tr><th>N°</th><th>Nombre</th><th>RUT</th><th>Cuadrilla</th><th>Banco · cuenta</th><th>Credencial</th><th></th></tr></thead><tbody>
-    ${(() => { let n = siguienteNumero(); fs.forEach(f => { f.num = f.estado === 'nuevo' ? n++ : (f.ex ? f.ex.numero : ''); }); return ''; })()}${fs.slice(0, 200).map(f => `<tr><td class="nota">${f.num ? '#' + f.num : ''}</td><td>${esc(f.nombre) || '—'}</td><td style="white-space:nowrap${f.rutMalo ? ';color:var(--rojo)' : ''}">${esc(f.rut)}</td><td>${esc(f.cuadrilla)}</td><td style="font-size:11.5px">${esc([f.banco, f.cuenta].filter(Boolean).join(' · '))}</td><td style="font-family:var(--mono);font-size:11px">${esc(f.codigo)}</td><td class="nota" style="white-space:nowrap">${f.estado === 'nuevo' ? '<b style="color:var(--verde)">nuevo</b>' + (f.motivo ? ' · ' + esc(f.motivo) : '') : f.estado === 'existe' ? ((Object.keys(f.cambios).length || Object.keys(f.pago || {}).length) && imp.actualizar ? 'completa datos' : 'ya está') + (f.motivo ? ' · ' + esc(f.motivo) : '') : esc(f.motivo || 'se omite')}</td></tr>`).join('')}
+    ${(() => { const tom = []; fs.forEach(f => { f.num = f.estado === 'nuevo' ? siguienteNumero(f.cuadrilla, tom) : (f.ex ? f.ex.numero : ''); if (f.estado === 'nuevo') tom.push(f.num); }); return ''; })()}${fs.slice(0, 200).map(f => `<tr><td class="nota">${f.num ? '#' + f.num : ''}</td><td>${esc(f.nombre) || '—'}</td><td style="white-space:nowrap${f.rutMalo ? ';color:var(--rojo)' : ''}">${esc(f.rut)}</td><td>${esc(f.cuadrilla)}</td><td style="font-size:11.5px">${esc([f.banco, f.cuenta].filter(Boolean).join(' · '))}</td><td style="font-family:var(--mono);font-size:11px">${esc(f.codigo)}</td><td class="nota" style="white-space:nowrap">${f.estado === 'nuevo' ? '<b style="color:var(--verde)">nuevo</b>' + (f.motivo ? ' · ' + esc(f.motivo) : '') : f.estado === 'existe' ? ((Object.keys(f.cambios).length || Object.keys(f.pago || {}).length) && imp.actualizar ? 'completa datos' : 'ya está') + (f.motivo ? ' · ' + esc(f.motivo) : '') : esc(f.motivo || 'se omite')}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="confirmarImport()"${nuevos.length + nAct ? '' : ' disabled'}>Importar ${nuevos.length}${nAct ? ' y completar ' + nAct : ''}</button></div>`);
 }
@@ -1200,9 +1222,9 @@ async function confirmarImport() {
   const nc = cuadrillasNuevasImport(fs);
   if (nc.length) guardarCfg({ cuadrillas: cfgC.cuadrillas.concat(nc.map(n => ({ id: uid(), nombre: n, tipo: 'otra', contratista: '', activa: true }))) });
   cerrarHoja(); toast('Importando…');
-  const ahora = Date.now(), base = { editado: ahora, por: sesion.nombre }; let n = siguienteNumero();
+  const ahora = Date.now(), base = { editado: ahora, por: sesion.nombre }, tom = [];
   const ops = [];
-  nuevos.forEach(f => { const ref = doc(collection(db, 'cerezas_cosecheros')); ops.push(l => l.set(ref, Object.assign({ numero: n++, nombre: f.nombre, rut: f.rut, cuadrilla: f.cuadrilla, codigo: f.codigo, activo: true, creado: ahora, origen: 'planilla' }, base)));
+  nuevos.forEach(f => { const ref = doc(collection(db, 'cerezas_cosecheros')), numero = siguienteNumero(f.cuadrilla, tom); tom.push(numero); ops.push(l => l.set(ref, Object.assign({ numero, nombre: f.nombre, rut: f.rut, cuadrilla: f.cuadrilla, codigo: f.codigo, activo: true, creado: ahora, origen: 'planilla' }, base)));
     if (f.banco || f.cuenta) ops.push(l => l.set(doc(db, 'cerezas_cosecheros_pago', ref.id), Object.assign({ banco: f.banco, cuenta: f.cuenta }, base))); });
   act.forEach(f => { if (Object.keys(f.cambios).length) ops.push(l => l.update(doc(db, 'cerezas_cosecheros', f.ex.id), Object.assign({}, f.cambios, base)));
     if (Object.keys(f.pago || {}).length) ops.push(l => l.set(doc(db, 'cerezas_cosecheros_pago', f.ex.id), Object.assign({}, f.pago, base), { merge: true })); });
@@ -1211,7 +1233,7 @@ async function confirmarImport() {
       const lote = writeBatch(db); ops.slice(i, i + 400).forEach(o => o(lote));
       if (navigator.onLine) await conTimeout(lote.commit(), 30000); else lote.commit().catch(e => toast('No se pudo importar: ' + e.message));
     }
-    toast(`✓ ${nuevos.length} cosecheros agregados${nuevos.length ? ` (#${n - nuevos.length} al #${n - 1})` : ''}${act.length ? ` y ${act.length} completados` : ''}${navigator.onLine ? '' : ' · se suben al volver la señal'}`);
+    toast(`✓ ${nuevos.length} cosecheros agregados${nuevos.length ? ` (#${Math.min(...tom)} al #${Math.max(...tom)})` : ''}${act.length ? ` y ${act.length} completados` : ''}${navigator.onLine ? '' : ' · se suben al volver la señal'}`);
   } catch (e) { toast('No se pudo importar: ' + e.message); }
 }
 async function planillaEjemplo() {
@@ -1317,7 +1339,8 @@ function pintarCuadrillas() {
   if (!$('listaCuad')) return;
   const n = nombre => cosecheros.filter(c => c.activo !== false && norm(c.cuadrilla) === norm(nombre)).length;
   const sueltas = cuadrillasSueltas();
-  $('listaCuad').innerHTML = (cfgC.cuadrillas.slice().sort((a, b) => (a.activa === false) - (b.activa === false) || cmpEs(a.nombre, b.nombre)).map(q => `<div class="item" data-id="${esc(q.id)}" onclick="editarCuadrilla(this.dataset.id)"><div style="min-width:0"><div class="t">${esc(q.nombre)}${q.activa === false ? '<span class="chip">inactiva</span>' : ''}</div><div class="s">${esc(TIPOS_CUA[q.tipo] || 'Otra')}${q.tipo === 'contratista' ? ' · ' + (q.contratista ? esc(q.contratista) : '<span style="color:var(--rojo)">falta el contratista</span>') : ''} · ${n(q.nombre)} cosecheros</div></div><span class="d">›</span></div>`).join('') || '<div class="vacio">Sin cuadrillas. Agrega las de los contratistas y la de los vecinos.</div>')
+  $('listaCuad').innerHTML = (cfgC.cuadrillas.slice().sort((a, b) => (a.activa === false) - (b.activa === false) || cmpEs(a.nombre, b.nombre)).map(q => `<div class="item" data-id="${esc(q.id)}" onclick="editarCuadrilla(this.dataset.id)"><div style="min-width:0"><div class="t">${esc(q.nombre)}${q.activa === false ? '<span class="chip">inactiva</span>' : ''}</div><div class="s">${esc(TIPOS_CUA[q.tipo] || 'Otra')}${q.tipo === 'contratista' ? ' · ' + (q.contratista ? esc(q.contratista) : '<span style="color:var(--rojo)">falta el contratista</span>') : ''} · ${n(q.nombre)} cosecheros${rangoOk(q) ? ` · N° ${q.desde} a ${q.hasta}${fueraDeRango(q).length ? ` · <span style="color:var(--rojo)">${fueraDeRango(q).length} fuera del rango</span>` : ''}` : ''}</div></div><span class="d">›</span></div>`).join('') || '<div class="vacio">Sin cuadrillas. Agrega las de los contratistas y la de los vecinos.</div>')
+    + (todosFueraDeRango().length ? `<div class="aviso amarillo" style="margin:8px 0 0">${todosFueraDeRango().length} cosechero${todosFueraDeRango().length === 1 ? ' tiene' : 's tienen'} un N° fuera del rango de su cuadrilla. <button class="btn chico" onclick="ordenarNumeros()">🔢 Ordenar números por cuadrilla</button></div>` : '')
     + (sueltas.length ? `<div class="aviso amarillo" style="margin:8px 0 0">Hay cosecheros con cuadrillas que no están en la lista: <b>${sueltas.map(esc).join(', ')}</b>. <button class="btn chico" onclick="agregarSueltas()">Agregarlas a la lista</button></div>` : '');
 }
 function agregarSueltas() { const l = cuadrillasSueltas(); if (l.length) guardarCfg({ cuadrillas: cfgC.cuadrillas.concat(l.map(n => ({ id: uid(), nombre: n, tipo: 'otra', contratista: '', activa: true }))) }, 'Cuadrillas agregadas: ponles tipo y contratista'); }
@@ -1327,6 +1350,9 @@ function editarCuadrilla(id) {
     <label class="l">Nombre</label><input id="fNombre" value="${esc(q ? q.nombre : '')}" placeholder="ej. Cuadrilla Soto" autocomplete="off">
     <label class="l">Tipo</label><select id="fTipo" onchange="document.getElementById('bxCon').style.display=this.value==='contratista'?'':'none'">${Object.entries(TIPOS_CUA).map(([k, t]) => `<option value="${k}"${(q ? q.tipo : 'contratista') === k ? ' selected' : ''}>${t}</option>`).join('')}</select>
     <div id="bxCon"${(q ? q.tipo : 'contratista') === 'contratista' ? '' : ' style="display:none"'}><label class="l">Nombre del contratista</label><input id="fCon" value="${esc(q ? q.contratista || '' : '')}" autocomplete="off"></div>
+    <label class="l">Números de sus cosecheros y tarjetas (opcional)</label>
+    <div class="grid2"><div><input id="fDesde" type="number" inputmode="numeric" min="1" placeholder="desde, ej. 1" value="${q && rangoOk(q) ? q.desde : ''}"></div><div><input id="fHasta" type="number" inputmode="numeric" min="1" placeholder="hasta, ej. 50" value="${q && rangoOk(q) ? q.hasta : ''}"></div></div>
+    <div class="nota">Los cosecheros nuevos de esta cuadrilla reciben el primer número libre del rango, y así se les asigna la tarjeta con ese número. Vacío = número correlativo.${(() => { const o = rangosCua().filter(x => !q || x.id !== q.id); return o.length ? ' Otros rangos: ' + o.map(x => `${esc(x.nombre)} ${x.desde}–${x.hasta}`).join(' · ') + '.' : ''; })()}</div>
     ${q ? `<label class="nota" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" id="fAct"${q.activa !== false ? ' checked' : ''}> activa (las inactivas no aparecen al elegir cuadrilla)</label>` : ''}
     ${pie(q ? `borrarCuadrilla('${esc(q.id)}')` : '', `guardarCuadrilla('${q ? esc(q.id) : ''}')`)}`);
 }
@@ -1335,14 +1361,39 @@ async function guardarCuadrilla(id) {
   if (!nombre) { toast('Falta el nombre'); return; }
   const otra = cuadrillaDe(nombre); if (otra && otra.id !== id) { toast('Ya hay una cuadrilla con ese nombre'); return; }
   const ant = id ? cfgC.cuadrillas.find(x => x.id === id) : null;
-  const q = { id: id || uid(), nombre, tipo, contratista, activa: $('fAct') ? $('fAct').checked : true };
+  const dS = $('fDesde').value.trim(), hS = $('fHasta').value.trim(), desde = dS ? Math.round(num(dS)) : null, hasta = hS ? Math.round(num(hS)) : null;
+  if ((desde == null) !== (hasta == null)) { toast('Pon el número desde y hasta, o deja los dos vacíos'); return; }
+  if (desde != null) {
+    if (!(desde >= 1 && hasta >= desde && hasta <= 99999)) { toast('Revisa el rango: desde 1 y "hasta" mayor o igual que "desde"'); return; }
+    const cruza = rangosCua().find(x => x.id !== id && !(hasta < Number(x.desde) || desde > Number(x.hasta)));
+    if (cruza) { toast(`Se cruza con ${cruza.nombre} (${cruza.desde} a ${cruza.hasta})`); return; }
+  }
+  const q = { id: id || uid(), nombre, tipo, contratista, activa: $('fAct') ? $('fAct').checked : true, desde, hasta };
   cerrarHoja();
   await guardarCfg({ cuadrillas: id ? cfgC.cuadrillas.map(x => x.id === id ? q : x) : [...cfgC.cuadrillas, q] }, 'Cuadrilla guardada');
+  if (desde != null && fueraDeRango(q).length) toast(`${fueraDeRango(q).length} de sus cosecheros tienen un N° fuera del rango: usa "🔢 Ordenar números por cuadrilla" en la lista`);
   // Si cambió el nombre, se cambia también en sus cosecheros
   if (ant && ant.nombre !== nombre) {
     const sus = cosecheros.filter(c => norm(c.cuadrilla) === norm(ant.nombre) && !String(c.id).startsWith('tmp-'));
     for (let i = 0; i < sus.length; i += 400) { const lote = writeBatch(db); sus.slice(i, i + 400).forEach(c => { c.cuadrilla = nombre; lote.update(doc(db, 'cerezas_cosecheros', c.id), { cuadrilla: nombre, editado: Date.now(), por: sesion.nombre }); }); await escribir(lote.commit(), sus.length ? `Cuadrilla renombrada en ${sus.length} cosecheros` : null); }
   }
+}
+// Cosecheros cuyo N° no calza con el rango de su cuadrilla (o que, sin rango propio, ocupan un número del rango de otra)
+const fueraDeRango = q => cosecheros.filter(c => !String(c.id).startsWith('tmp-') && norm(c.cuadrilla) === norm(q.nombre) && !(Number(c.numero) >= Number(q.desde) && Number(c.numero) <= Number(q.hasta)));
+const todosFueraDeRango = () => cosecheros.filter(c => { if (String(c.id).startsWith('tmp-') || !Number(c.numero)) return false; const r = rangoDe(c.cuadrilla), n = Number(c.numero); return r ? !(n >= Number(r.desde) && n <= Number(r.hasta)) : enAlgunRango(n); });
+// Les da a esos cosecheros un número de su rango (los demás no cambian). Pesadas ya registradas conservan el N° que tenían.
+async function ordenarNumeros() {
+  if (!esAdmin()) return;
+  const l = todosFueraDeRango().sort((a, b) => Number(a.numero) - Number(b.numero)); if (!l.length) { toast('Todos los números calzan con sus cuadrillas'); return; }
+  // Primero se liberan sus números (para que otros los puedan usar) y se reparten de nuevo, en el orden actual
+  const viejo = new Map(l.map(c => [c.id, c.numero])); l.forEach(c => { c.numero = null; });
+  const cambios = l.map(c => { const n = siguienteNumero(c.cuadrilla); c.numero = n; return { c, de: viejo.get(c.id), a: n }; });
+  cambios.forEach(x => { x.c.numero = x.de; });
+  const conTarjeta = cambios.filter(x => x.c.codigo).length, muestra = cambios.slice(0, 12).map(x => `#${x.de} → #${x.a} ${x.c.nombre}`).join('\n');
+  if (!confirm(`Se cambia el N° de ${cambios.length} cosechero${cambios.length === 1 ? '' : 's'}:\n\n${muestra}${cambios.length > 12 ? `\n… y ${cambios.length - 12} más` : ''}${conTarjeta ? `\n\n${conTarjeta} ya tienen tarjeta: si tiene el N° anterior escrito atrás, corrígelo.` : ''}\n\nLas pesadas ya registradas conservan el N° que tenían. ¿Seguir?`)) return;
+  const ahora = Date.now();
+  for (let i = 0; i < cambios.length; i += 400) { const lote = writeBatch(db); cambios.slice(i, i + 400).forEach(x => { x.c.numero = x.a; lote.update(doc(db, 'cerezas_cosecheros', x.c.id), { numero: x.a, numeroAnterior: x.de, editado: ahora, por: sesion.nombre }); }); await escribir(lote.commit()); }
+  toast(`✓ ${cambios.length} números ordenados por cuadrilla`); pintarCuadrillas(); pintarCosecheros();
 }
 function borrarCuadrilla(id) {
   const q = cfgC.cuadrillas.find(x => x.id === id); if (!q) return;
@@ -2534,7 +2585,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   respaldoCelular, respaldoCompleto, elegirRespaldoCel, subirRespaldoCel, guardarInforme, revisarEnvio, prepararPdfDia,
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
-  editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
+  editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, ordenarNumeros, numFicha, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
   cerrarCamara, camForm });
 
 (async function iniciar() {
