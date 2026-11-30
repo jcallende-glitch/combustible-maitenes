@@ -20351,12 +20351,15 @@ const MES_COSECHA_MER = { avellana: 3, trigo: 1, maiz: 4, arveja: 12, poroto: 2,
 const UNIS_MER = id => id === 'diesel' ? ['litro'] : id === 'electricidad' ? ['kWh'] : id === 'achicoria' ? ['t', 'kg'] : ['trigo', 'maiz'].includes(id) ? ['qq', 'kg', 't'] : ['kg', 'qq', 't'];
 const bolsaMerInv = {}, bolsaErrMerInv = {}, bolsaPromMerInv = {};
 // Precios de contratos ya cargados por Claude: se guardan una sola vez en el documento del producto (si se borran, no vuelven)
-// Maíz: precios de la cosecha 2026 del Boletín de Cereales de la SNA; el de Ñuble lleva el futuro de Chicago de esa semana (contrato mayo,
-// promedio 13–17 abr 2026, informe semanal del MAGA) y el dólar observado del 17-04-2026 (Diario Oficial): es la base de la relación
+// Maíz: precios de la cosecha 2026 (Boletín de Cereales de la SNA) y el que JC recibió en abril 2026 ($235/kg + IVA puesto en Nebuco o Chillán), que lleva
+// el futuro de Chicago de esa semana (contrato mayo, promedio 13–17 abr 2026, informe semanal del MAGA) y el dólar observado del 17-04-2026
+// (Diario Oficial): es la base de la relación. "ajusta" corrige registros de partida ya guardados (al de la SNA en Ñuble se le quita la bolsa).
 const SEMILLA_PUB_MER = {
   maiz: [
     { semilla: 'maiz-sna-2026-03', fecha: '2026-03-31', valor: 22000, unidad: 'qq', moneda: '$', fuente: 'SNA, Boletín Cereales N°4-2026: industria, Melipilla (RM), fines de marzo ($220/kg)' },
-    { semilla: 'maiz-sna-2026-04', fecha: '2026-04-15', valor: 23000, unidad: 'qq', moneda: '$', fuente: 'SNA, Boletín Cereales N°4-2026: industria, Ñuble ($230/kg; Maule $235, O\'Higgins y RM $240)', bolsa: 'maiz', bolsaValor: 175.69, bolsaUni: 'US$/t', bolsaFecha: '2026-04-17', dolar: 886.32 },
+    { semilla: 'maiz-sna-2026-04', fecha: '2026-04-15', valor: 23000, unidad: 'qq', moneda: '$', fuente: 'SNA, Boletín Cereales N°4-2026: industria, Ñuble ($230/kg; Maule $235, O\'Higgins y RM $240)' },
+    { semilla: 'maiz-nebuco-2026-04', fecha: '2026-04-16', valor: 23500, unidad: 'qq', moneda: '$', fuente: 'Pagado en abril 2026: $235/kg + IVA, puesto en Nebuco o Chillán', bolsa: 'maiz', bolsaValor: 175.69, bolsaUni: 'US$/t', bolsaFecha: '2026-04-17', dolar: 886.32,
+      ajusta: { 'maiz-sna-2026-04': { bolsa: '', bolsaValor: null, bolsaUni: '', bolsaFecha: '', dolar: null } } },
     { semilla: 'maiz-sna-2026-05', fecha: '2026-05-13', valor: 23500, unidad: 'qq', moneda: '$', fuente: 'SNA, Boletín Cereales N°5-2026: Melipilla (RM), referente del mercado ($235/kg)' },
   ],
   achicoria: [{ semilla: 'orafti-2026-27', fecha: '2026-09-08', valor: 68750, unidad: 't', moneda: '$', fuente: 'Contrato Orafti 2026-27 (n° 111): precio base + IVA; bono sustentabilidad $4.250/t y bono cosecha temprana solo esa temporada' }] };
@@ -20366,7 +20369,9 @@ function sembrarPublicadosMerInv() {
   Object.entries(SEMILLA_PUB_MER).forEach(([id, l]) => {
     const d = docMerInv(id), hechas = d.semillas || [], falta = l.filter(x => !hechas.includes(x.semilla) && !semillaPedidaMerInv[x.semilla]);
     if (!falta.length) return; falta.forEach(x => { semillaPedidaMerInv[x.semilla] = true; });
-    const pub = [...(d.publicados || []), ...falta.map((x, i) => Object.assign({ ts: Date.now() + i, por: 'Claude' }, x))].sort((a, c) => a.fecha < c.fecha ? -1 : a.fecha > c.fecha ? 1 : a.ts - c.ts).slice(-60);
+    const aj = Object.assign({}, ...falta.map(x => x.ajusta || {}));
+    const pub = [...(d.publicados || []).map(x => x.semilla && aj[x.semilla] ? Object.assign({}, x, aj[x.semilla]) : x), ...falta.map((x, i) => { const r = Object.assign({ ts: Date.now() + i, por: 'Claude' }, x); delete r.ajusta; return r; })]
+      .sort((a, c) => a.fecha < c.fecha ? -1 : a.fecha > c.fecha ? 1 : a.ts - c.ts).slice(-60);
     setDoc(doc(dbInv, 'flujo_caja', docIdMerInv(id)), { publicados: pub, semillas: [...hechas, ...falta.map(x => x.semilla)] }, { merge: true }).catch(e => { falta.forEach(x => delete semillaPedidaMerInv[x.semilla]); console.warn('semilla mercados', e); });
   });
 }
