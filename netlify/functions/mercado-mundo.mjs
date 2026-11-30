@@ -503,19 +503,26 @@ async function estimar(prod, { apiKey, por, contexto, app }) {
   const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   await guardar(id, { estimando: Date.now(), errorEst: '' });
   try {
-    let data = null;
-    for (let i = 0; i < 4; i++) {
-      const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: MODELO, max_tokens: 3000, tools: [herramientaEstimar(P)], tool_choice: { type: 'tool', name: 'entregar_estimaciones' }, messages: [{ role: 'user', content: promptEstimar(P, hoy, contexto, textoPrevio(doc.ultimo)) }] }) });
-      if (r.ok) { data = await r.json(); break; }
-      let d = ''; try { const e = await r.json(); d = (e && e.error && e.error.message) || ''; } catch (e) {}
-      if ((r.status === 429 || r.status === 529 || r.status === 503) && i < 3) { await espera(Math.min(90, Number(r.headers.get('retry-after')) || 20 * (i + 1)) * 1000); continue; }
-      throw new Error(`la IA respondió ${r.status}${d ? ': ' + d : ''}`);
+    // Sonnet 5.5 no acepta tool_choice forzado: se usa auto + la instrucción en el prompt; si contesta sin la herramienta, se le pide una vez más
+    const messages = [{ role: 'user', content: promptEstimar(P, hoy, contexto, textoPrevio(doc.ultimo)) }];
+    let uso = null, data = null, tokIn = 0, tokOut = 0;
+    for (let vuelta = 0; vuelta < 2 && !uso; vuelta++) {
+      data = null;
+      for (let i = 0; i < 4; i++) {
+        const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 4000, thinking: { type: 'between_tools' }, tools: [herramientaEstimar(P)], tool_choice: { type: 'auto' }, messages }) });
+        if (r.ok) { data = await r.json(); break; }
+        let d = ''; try { const e = await r.json(); d = (e && e.error && e.error.message) || ''; } catch (e) {}
+        if ((r.status === 429 || r.status === 529 || r.status === 503) && i < 3) { await espera(Math.min(90, Number(r.headers.get('retry-after')) || 20 * (i + 1)) * 1000); continue; }
+        throw new Error(`la IA respondió ${r.status}${d ? ': ' + d : ''}`);
+      }
+      tokIn += (data.usage || {}).input_tokens || 0; tokOut += (data.usage || {}).output_tokens || 0;
+      uso = (data.content || []).find(b => b.type === 'tool_use' && b.name === 'entregar_estimaciones');
+      if (!uso) { messages.push({ role: 'assistant', content: data.content || [] }); messages.push({ role: 'user', content: 'Entrega ahora el resultado con la herramienta entregar_estimaciones.' }); }
     }
-    const uso = data && (data.content || []).find(b => b.type === 'tool_use' && b.name === 'entregar_estimaciones');
     const est = limpiarEstimaciones(uso && uso.input && uso.input.estimaciones);
     if (!est.length) throw new Error('la IA no entregó estimaciones');
-    const u = data.usage || {}, extra = { estimaciones: est, notaEst: txt(uso.input.nota, 400), estimadoEl: hoy, estimadoTs: Date.now(), estimadoPor: por, estimadoSinBuscar: true, app: app || doc.ultimo.app || null, tokInEst: u.input_tokens || 0, tokOutEst: u.output_tokens || 0 };
+    const extra = { estimaciones: est, notaEst: txt(uso.input.nota, 400), estimadoEl: hoy, estimadoTs: Date.now(), estimadoPor: por, estimadoSinBuscar: true, app: app || doc.ultimo.app || null, tokInEst: tokIn, tokOutEst: tokOut };
     const ultimo = Object.assign({}, doc.ultimo, extra), historial = Array.isArray(doc.historial) ? doc.historial.slice() : [];
     if (historial[0] && historial[0].ts === doc.ultimo.ts) historial[0] = Object.assign({}, historial[0], extra);
     await guardar(id, { estimando: 0, finEst: Date.now(), errorEst: '', ultimo, historial });
