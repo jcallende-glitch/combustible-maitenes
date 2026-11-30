@@ -4,6 +4,7 @@
 // Fuente: cotizaciones de las bolsas (CME, ICE, NYMEX; con ~10 minutos de retraso) leídas desde Yahoo Finance, como
 // /api/trigo. No necesita clave. Caché de 3 horas por instrumento.
 // ?id=maiz&fecha=AAAA-MM-DD: cierre del contrato continuo ese día (o el último día hábil antes), para registros con fecha pasada.
+// ?id=maiz&promedios=1&desde=AAAA-MM: promedio mensual de los cierres diarios desde ese mes (para precios que son promedios del mes).
 
 export const config = { path: '/api/bolsa' };
 
@@ -15,6 +16,7 @@ export const INSTR = {
   canola: { nombre: 'Canola ICE (Winnipeg)', cont: 'RS=F', raiz: 'RS', bolsa: 'NYB', meses: [1, 3, 5, 7, 11], conv: v => v, unidad: 'CAD/t', orig: 'CAD/t' },
   diesel: { nombre: 'Diésel ULSD Nueva York (NYMEX)', cont: 'HO=F', raiz: 'HO', bolsa: 'NYM', meses: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], conv: v => v / GALON, unidad: 'US$/litro', orig: 'US$/galón' },
   brent: { nombre: 'Petróleo Brent (ICE)', cont: 'BZ=F', raiz: null, conv: v => v, unidad: 'US$/barril', orig: 'US$/barril' },
+  azucar: { nombre: 'Azúcar N°11 (ICE)', cont: 'SB=F', raiz: 'SB', bolsa: 'NYB', meses: [3, 5, 7, 10], conv: v => v * 22.0462, unidad: 'US$/t', orig: '¢/libra' },
   gas: { nombre: 'Gas natural Henry Hub (NYMEX)', cont: 'NG=F', raiz: 'NG', bolsa: 'NYM', meses: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], conv: v => v, unidad: 'US$/MMBtu', orig: 'US$/MMBtu' },
 };
 const LETRAS = 'FGHJKMNQUVXZ';   // enero … diciembre
@@ -34,7 +36,20 @@ async function chart(simbolo, rango, intervalo, periodo) {
 export default async function handler(req) {
   const id = new URL(req.url).searchParams.get('id') || '', I = INSTR[id];
   if (!I) return json({ ok: false, error: 'Instrumento desconocido' }, 400);
-  const fecha = new URL(req.url).searchParams.get('fecha') || '';
+  const sp = new URL(req.url).searchParams, fecha = sp.get('fecha') || '';
+  if (sp.get('promedios')) {
+    const desde = sp.get('desde') || '';
+    if (!/^\d{4}-\d{2}$/.test(desde)) return json({ ok: false, error: 'Indica desde=AAAA-MM' }, 400);
+    const k = id + '|prom|' + desde; if (cache[k] && Date.now() - cache[k].ts < 3 * 3600000) return json(cache[k]);
+    try {
+      const h = await chart(I.cont, '', '1d', [Math.floor(new Date(desde + '-01T00:00:00Z').getTime() / 1000), Math.floor(Date.now() / 1000)]);
+      const ts = h.timestamp || [], c = ((h.indicators || {}).quote || [{}])[0].close || [], suma = {};
+      ts.forEach((t, i) => { if (!(c[i] > 0)) return; const m = new Date(t * 1000).toISOString().slice(0, 7); (suma[m] = suma[m] || [0, 0])[0] += c[i]; suma[m][1]++; });
+      const meses = Object.fromEntries(Object.entries(suma).map(([m, [a, n]]) => [m, r2(I.conv(a / n))]));
+      const resp = { ok: true, id, nombre: I.nombre, unidad: I.unidad, meses, fuente: `${I.nombre}, promedio mensual de cierres (Yahoo Finance)`, ts: Date.now() };
+      cache[k] = resp; return json(resp);
+    } catch (e) { return json({ ok: false, error: e.message }, 502); }
+  }
   if (fecha) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return json({ ok: false, error: 'Fecha no válida' }, 400);
     const k = id + '|' + fecha; if (cache[k]) return json(cache[k]);
