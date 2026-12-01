@@ -3487,9 +3487,10 @@ function entrarConResultado(result) {
     if (result.pinInicial) setTimeout(() => mostrarCambioPin(true), 500);
     return;
   }
-  setTimeout(() => preguntarTareaAlEntrar(result.nombre), 800); // equipos con JDLink: ¿lo de hoy corresponde a una tarea programada?
-  // Operador con acceso a Modo tractor o Reparto: elige primero, igual que el admin
-  if (permisosPruebasDe(currentUser).length) {
+  const conCombustible = tieneCombustible(currentUser);
+  if (conCombustible) setTimeout(() => preguntarTareaAlEntrar(result.nombre), 800); // equipos con JDLink: ¿lo de hoy corresponde a una tarea programada?
+  // Operador con otras secciones (o sin Combustible): elige primero, igual que el admin; solo con Combustible entra directo a registrar
+  if (permisosPruebasDe(currentUser).length || !conCombustible) {
     document.getElementById('btn-secciones-header').style.display = 'inline-flex';
     showScreen('app');
     mostrarSelectorSecciones();
@@ -3843,7 +3844,8 @@ const SECCIONES_TABS = {
 window.mostrarSelectorSecciones = function() {
   const per = isAdmin ? ['tractor', 'reparto', 'cuaderno2', 'energia', 'cosecha', 'rendimiento', 'cerezas'] : permisosPruebasDe(currentUser);
   ['asistencia', 'campo', 'riego', 'inventario', 'autorizaciones', 'equipos'].forEach(sec => { const b = document.getElementById('sec-btn-' + sec); if (b) b.style.display = (isAdmin || (sec === 'campo' && campoTambien)) ? '' : 'none'; });
-  { const bc = document.getElementById('sec-btn-combustible'); if (bc) bc.style.display = ''; }
+  { const bc = document.getElementById('sec-btn-combustible'); if (bc) bc.style.display = (isAdmin || tieneCombustible(currentUser)) ? '' : 'none'; }
+  { const sa = document.getElementById('sec-sin-acceso'); if (sa) sa.style.display = (!isAdmin && !tieneCombustible(currentUser) && !per.length && !campoTambien) ? '' : 'none'; }
   { const bco = document.getElementById('sec-btn-contabilidad'); if (bco) bco.style.display = esAdminPleno() ? '' : 'none'; }
   { const bme = document.getElementById('sec-btn-mercados'); if (bme) bme.style.display = esAdminPleno() ? '' : 'none'; }
   { const bi = document.getElementById('sec-btn-inventario'); if (bi && !isAdmin && per.includes('inventario')) bi.style.display = ''; }
@@ -3864,7 +3866,7 @@ window.mostrarSelectorSecciones = function() {
 
 window.abrirSeccion = function(seccion) {
   if (!isAdmin) {
-    if (seccion === 'combustible') entrarCombustibleOperador();
+    if (seccion === 'combustible') { if (tieneCombustible(currentUser)) entrarCombustibleOperador(); }
     else if (seccion === 'campo' && campoTambien) {
       Object.values(SECCIONES_TABS).flat().forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
       ['tab-registro','tab-historial','tab-mantencion'].forEach(id => document.getElementById(id).style.display = 'none');
@@ -14052,6 +14054,16 @@ window.guardarEdicionEquipoOperador = async function(idx) {
 // no tengan que volver a poner el PIN; las páginas igual revisan el permiso.
 const PRUEBAS_GPS = [ { id: 'tractor', txt: '🚜 Modo tractor' }, { id: 'reparto', txt: '📍 Reparto por potrero' }, { id: 'ubicacion', txt: '📡 Ubicación equipos' }, { id: 'cuaderno2', txt: '🎤 Cuaderno v2 (dictado)' }, { id: 'energia', txt: '⚡ Energía eléctrica' }, { id: 'cosecha', txt: '🌾 Modo cosecha (celular)' }, { id: 'rendimiento', txt: '📊 Rendimiento por potrero' }, { id: 'inventario', txt: '📦 Inventario (sin valores)' }, { id: 'cerezas', txt: '🍒 Cerezas (balanza y QR)' } ];
 function permisosPruebasDe(op) { const v = (config.permisosPruebas || {})[op]; return Array.isArray(v) ? v : []; }
+// Combustible viene habilitado para todos los operadores; config.sinCombustible lista a quienes se les quitó (ej. solo pesan cerezas)
+function tieneCombustible(op) { return !(config.sinCombustible || []).includes(op); }
+window.toggleCombustibleOp = async function(op) {
+  if (!isAdmin) return;
+  const l = config.sinCombustible || [];
+  config.sinCombustible = l.includes(op) ? l.filter(x => x !== op) : [...l, op];
+  renderPanelPermisosPruebas();
+  try { await saveConfig(); toast(tieneCombustible(op) ? `✓ ${op} puede registrar combustible` : `✓ ${op} ya no ve Combustible`, true); }
+  catch (e) { toast('Error: ' + e.message, false); }
+}
 window.abrirPrueba = function(cual) {
   const pase = JSON.stringify({ nombre: currentUser, admin: !!isAdmin, ts: Date.now() });
   try { localStorage.setItem('maitenes_pase', pase); } catch (e) {}
@@ -14101,7 +14113,7 @@ function renderPanelPermisosPruebas() {
     const per = permisosPruebasDe(op);
     return `<div class="config-item" style="flex-direction:column;align-items:stretch;gap:6px">
       <strong style="font-size:14px">${op}</strong>
-      <div class="centros-selector">${PRUEBAS_GPS.map(p => `<div class="cultivo-chip ${per.includes(p.id) ? 'sel' : ''}" onclick='togglePermisoPrueba(${JSON.stringify(op)},"${p.id}")'>${p.txt}</div>`).join('')}</div>
+      <div class="centros-selector"><div class="cultivo-chip ${tieneCombustible(op) ? 'sel' : ''}" onclick='toggleCombustibleOp(${JSON.stringify(op)})'>⛽ Combustible</div>${PRUEBAS_GPS.map(p => `<div class="cultivo-chip ${per.includes(p.id) ? 'sel' : ''}" onclick='togglePermisoPrueba(${JSON.stringify(op)},"${p.id}")'>${p.txt}</div>`).join('')}</div>
     </div>`;
   }).join('') : '<div style="color:#9CA3AF;font-size:13px;padding:8px">Sin operadores.</div>';
 }
@@ -22541,6 +22553,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
        directo a su única sección disponible, igual que siempre. -->
   <div id="panel-secciones" style="display:none;max-width:640px;margin:40px auto;padding:0 16px">
     <div style="font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--acero);margin-bottom:16px;text-align:center">¿Qué sección quieres abrir?</div>
+    <div id="sec-sin-acceso" style="display:none;text-align:center;font-size:14px;color:var(--acero);background:#fff;border:1px solid var(--borde);border-radius:10px;padding:16px;margin-bottom:12px">No tienes secciones habilitadas. Habla con el administrador.</div>
     <div style="display:flex;flex-direction:column;gap:12px">
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-combustible" onclick="abrirSeccion('combustible')">⛽ Combustible</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-equipos" onclick="abrirSeccion('equipos')">🚜 Equipos y aperos</button>
@@ -23234,8 +23247,8 @@ tbody td{padding:10px 12px;vertical-align:middle;}
 
       <div style="font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--acero);margin:18px 4px 8px">Modo tractor, reparto y ubicación</div>
       <div class="panel">
-        <div class="panel-title">🧪 Acceso por operador: Modo tractor, Reparto, Ubicación, Cuaderno v2, Cosecha e Inventario</div>
-        <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Marca qué puede abrir cada operador con su PIN. Al entrar le aparece el menú de secciones (Combustible + lo que tenga permitido), y con "☰ Secciones" vuelve a él. "📦 Inventario (sin valores)": ve stock, movimientos y alertas y puede registrar ingresos, pero no ve precios, valores ni las fotos de facturas (eso solo lo ven JC y Camila).</div>
+        <div class="panel-title">🧪 Acceso por operador: Combustible, Modo tractor, Reparto, Ubicación, Cuaderno v2, Cosecha, Cerezas e Inventario</div>
+        <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Marca qué puede abrir cada operador con su PIN. "⛽ Combustible" viene marcado para todos: desmárcalo a quien no deba registrar petróleo (ej. si solo pesa cerezas). Si tiene solo Combustible, entra directo a registrar; si tiene otras secciones, al entrar le aparece el menú con lo que tenga marcado, y con "☰ Secciones" vuelve a él. "📦 Inventario (sin valores)": ve stock, movimientos y alertas y puede registrar ingresos, pero no ve precios, valores ni las fotos de facturas (eso solo lo ven JC y Camila).</div>
         <div class="config-lista" id="lista-permisos-pruebas"></div>
       </div>
     </div>
