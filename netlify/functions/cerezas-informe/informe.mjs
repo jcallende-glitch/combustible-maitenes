@@ -289,9 +289,11 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const difHist = promHist ? (prom - promHist) / promHist * 100 : null;
   const pctTxt = v => (v >= 0 ? '+' : '') + v.toLocaleString('es-CL', { maximumFractionDigits: 1 }) + '%';
   const txtComp = !ps.length ? '' : promHist != null ? `${pctTxt(difHist)} frente al promedio de ${hist.length} ${hist.length === 1 ? 'día anterior' : 'días anteriores'} a la misma hora (${kg(promHist, 1)} kg por persona)` : 'Todavía no hay días anteriores para comparar a esta hora (se guardan desde hoy).';
+  // Cada balanza va con su celular: se agrupa por celular (si las balanzas no tienen nombre propio, todas se llaman igual)
   const porBal = new Map();
-  ps.forEach(p => { const k = p.balanza || p.pesador || 'sin balanza'; if (!porBal.has(k)) porBal.set(k, { balanza: k, n: 0, kg: 0, pesadores: new Set() }); const b = porBal.get(k); b.n++; b.kg += Number(p.neto) || 0; if (p.pesador) b.pesadores.add(p.pesador); });
-  const bal = [...porBal.values()].sort((a, b) => b.kg - a.kg);
+  ps.forEach(p => { const k = p.dispositivo || p.balanza || p.pesador || 'sin balanza'; if (!porBal.has(k)) porBal.set(k, { nombres: new Set(), n: 0, kg: 0, pesadores: new Set() }); const b = porBal.get(k); b.n++; b.kg += Number(p.neto) || 0; if (p.pesador) b.pesadores.add(p.pesador); if (p.balanza) b.nombres.add(p.balanza); });
+  const bal = [...porBal.values()].map(b => Object.assign(b, { nom: [...b.nombres].join(' / ') || 'Balanza' })).sort((a, b) => b.kg - a.kg);
+  bal.forEach(b => { b.balanza = bal.filter(x => x.nom === b.nom).length > 1 ? `${b.nom} · ${[...b.pesadores].join(', ') || 'celular'}` : b.nom; });
   // Faltas por persona
   const aj = ex.ajustes || {}, spCfg = aj.sobrepeso || {}, castigoEn = spCfg.castigoEn == null ? 3 : Number(spCfg.castigoEn) || 0, castigoPct = spCfg.castigoPct == null ? 50 : Number(spCfg.castigoPct) || 0;
   const fal = new Map(), falDe = (k, nombre, numero, cuadrilla) => { if (!fal.has(k)) fal.set(k, { nombre: nombre || '', numero: numero || '', cuadrilla: cuadrilla || '', sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0 }); const f = fal.get(k); if (!f.nombre && nombre) f.nombre = nombre; if (!f.numero && numero) f.numero = numero; if (!f.cuadrilla && cuadrilla) f.cuadrilla = cuadrilla; return f; };
