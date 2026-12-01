@@ -213,6 +213,12 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div class="fila"><input id="escBus" type="number" inputmode="numeric" min="1" placeholder="N° de escalera" style="flex:1;min-width:0;font-size:20px" onkeydown="if(event.key==='Enter')buscarEscalera()"><button class="btn pri" onclick="buscarEscalera()">Buscar</button></div>
       <div id="escRes" style="margin-top:8px"></div>
     </div>
+    <div class="card">
+      <h2><span>🔢 Escaleras <span id="escRango"></span></span><button class="btn chico" onclick="pdfEscaleras()">📄 PDF</button></h2>
+      <div id="escResumen" class="nota"></div>
+      <div id="pdfEsc"></div>
+      <div id="escDetalle"></div>
+    </div>
     <div class="card" id="cardEscAdmin">
       <h2><span>📋 Registro de escaleras</span></h2>
       <div class="fila" style="align-items:flex-end"><div style="flex:1"><label class="l" style="margin-top:0">Escaleras numeradas del 1 al</label><input type="number" step="1" min="0" max="999" id="aEsc"></div><button class="btn" onclick="guardarEscalerasCfg()">Guardar</button></div>
@@ -554,7 +560,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.17';
+const VERSION = '3.18';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2724,10 +2730,24 @@ const TIPOS_AV_ESC = { huerto: 'La dejó botada en el huerto', carro: 'No la sub
 const avisosEsc = (c, dias) => (c.avisosEscalera || []).filter(a => !dias || a.ts >= Date.now() - dias * 86400000);
 const camEsc = { stream: null, det: null, canvas: null, loop: 0, video: null, alLeer: null };
 let escCos = null, ultEsc = { cod: '', ts: 0 };
+// Detalle numerado del 1 al máximo: cada escalera con su dueño (nombre, N° de tarjeta, cuadrilla) o libre
+function filasEscaleras() {
+  const m = escMax(), por = {};
+  cosecheros.filter(c => Number(c.escalera) > 0).forEach(c => { (por[Number(c.escalera)] = por[Number(c.escalera)] || []).push(c); });
+  return Array.from({ length: m }, (_, i) => ({ n: i + 1, cs: por[i + 1] || [] }));
+}
 function pintarEscaleras() {
   const m = escMax(), act = cosecheros.filter(c => c.activo !== false), con = act.filter(c => Number(c.escalera) > 0);
   if ($('escCuenta')) $('escCuenta').textContent = m ? `${con.length} de ${act.length} con escalera` : 'sin control';
   if ($('escBus')) $('escBus').max = m || '';
+  if ($('escDetalle')) {
+    const f = filasEscaleras(), ocup = f.filter(x => x.cs.length).length;
+    $('escRango').textContent = m ? `1 a ${m}` : '';
+    $('escResumen').innerHTML = m ? `<b>${ocup}</b> ocupadas · <b>${m - ocup}</b> libres` : 'Control de escaleras apagado.';
+    $('escDetalle').innerHTML = m ? `<div class="lista-b" style="max-height:55vh"><table><thead><tr><th class="n">🪜</th><th>Cosechero</th><th>Tarjeta</th><th>Cuadrilla</th></tr></thead><tbody>${f.map(x => x.cs.length
+      ? x.cs.map(c => `<tr><td class="n"><b>${x.n}</b></td><td>${esc(etiquetaCos(c))}${c.activo === false ? ' <span class="nota">(inactivo)</span>' : ''}${x.cs.length > 1 ? ' <span style="color:var(--rojo)">⚠️ repetida</span>' : ''}${avisosEsc(c).length ? ` <span style="color:var(--rojo)" title="no cumplió">⚠️${avisosEsc(c).length}</span>` : ''}</td><td>${esc(numTarjeta(c.codigo) || '—')}</td><td>${esc(c.cuadrilla || '—')}</td></tr>`).join('')
+      : `<tr><td class="n" style="color:var(--acero)">${x.n}</td><td colspan="3" style="color:var(--acero)">libre</td></tr>`).join('')}</tbody></table></div>` : '';
+  }
   $('cardEscAdmin').style.display = esAdmin() ? '' : 'none';
   if (!esAdmin()) return;
   if (document.activeElement !== $('aEsc')) $('aEsc').value = m;
@@ -2744,6 +2764,24 @@ function pintarEscaleras() {
       ${av.length ? `<div class="lista-b"><table><thead><tr><th>Fecha</th><th class="n">🪜</th><th>Cosechero</th><th>Qué pasó</th><th>Anotó</th></tr></thead><tbody>${av.map(a => `<tr><td>${fechaCorta(a.ts)}</td><td class="n">${a.escalera || '—'}</td><td>${esc(etiquetaCos(a.c))}${porPers[a.c.id] > 1 ? ` <b>(${porPers[a.c.id]})</b>` : ''}</td><td>${esc(TIPOS_AV_ESC[a.tipo] || a.tipo)}${a.obs ? ' · ' + esc(a.obs) : ''}</td><td>${esc(a.por || '')}</td></tr>`).join('')}</tbody></table></div>` : '<div class="nota" style="margin-top:4px">Nadie.</div>'}</details>
     <details style="margin-top:8px"><summary class="nota" style="cursor:pointer">👥 Activos sin escalera (${sin.length})</summary><div class="nota" style="margin-top:4px">${sin.map(c => esc(etiquetaCos(c))).join('<br>') || 'Todos tienen.'}</div></details>
     <details style="margin-top:8px"><summary class="nota" style="cursor:pointer">🪜 Escaleras asignadas (${asig.length})</summary>${asig.length ? `<div class="lista-b"><table><thead><tr><th class="n">🪜</th><th>Cosechero</th><th>Cuadrilla</th></tr></thead><tbody>${asig.map(c => `<tr><td class="n"><b>${c.escalera}</b></td><td>${esc(etiquetaCos(c))}${c.activo === false ? ' <span class="nota">(inactivo)</span>' : ''}</td><td>${esc(c.cuadrilla || '—')}</td></tr>`).join('')}</tbody></table></div>` : ''}</details>`;
+}
+async function pdfEscaleras() {
+  const m = escMax(); if (!m) { toast('El control de escaleras está apagado'); return; }
+  $('pdfEsc').innerHTML = '<div class="nota" style="margin-top:8px">Armando el PDF…</div>';
+  try {
+    const J = await libPdf(), f = filasEscaleras(), ocup = f.filter(x => x.cs.length).length;
+    const sin = cosecheros.filter(c => c.activo !== false && !(Number(c.escalera) > 0)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
+    const d = nuevoPdf(J, `Escaleras del 1 al ${m}`, `${ocup} ocupadas · ${m - ocup} libres · ${sin.length} cosecheros activos sin escalera · ${fechaIso(new Date()).split('-').reverse().join('-')} ${hora(Date.now()).slice(0, 5)}`);
+    const gris = { textColor: 150 };
+    tablaPdf(d, ['Escalera', 'Cosechero', 'N°', 'Tarjeta', 'Cuadrilla', 'No cumplió'], f.flatMap(x => x.cs.length
+      ? x.cs.map(c => [x.n, c.nombre + (c.activo === false ? ' (inactivo)' : '') + (x.cs.length > 1 ? ' (repetida)' : ''), c.numero || '', numTarjeta(c.codigo) || '—', c.cuadrilla || '—', avisosEsc(c).length || ''])
+      : [[{ content: x.n, styles: gris }, { content: 'libre', styles: gris }, '', '', '', '']]), { columnStyles: Object.assign(der([0, 2, 5]), { 0: { halign: 'right', fontStyle: 'bold' } }), styles: { font: 'helvetica', fontSize: 8, cellPadding: 2.2, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
+    if (sin.length) {
+      d.setFont('helvetica', 'bold'); d.setFontSize(10); d.text('Cosecheros activos sin escalera', 36, d.__y - 6);
+      tablaPdf(d, ['N°', 'Cosechero', 'Tarjeta', 'Cuadrilla'], sin.map(c => [c.numero || '', c.nombre, numTarjeta(c.codigo) || '—', c.cuadrilla || '—']), { columnStyles: der([0]) });
+    }
+    mostrarPdf('pdfEsc', archivoPdf(d, 'cerezas-escaleras.pdf'));
+  } catch (e) { $('pdfEsc').innerHTML = ''; toast('No se pudo armar el PDF: ' + (e && e.message || 'sin internet para cargar el generador')); }
 }
 function guardarEscalerasCfg() {
   if (!esAdmin()) return; const n = Math.round(num($('aEsc').value));
@@ -3502,7 +3540,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, ordenarNumeros, numFicha, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
   cerrarCamara, camForm, instalarApp, prepararSinRed,
-  escCamara, escManual, guardarEscalera, buscarEscalera, avisoEscalera, guardarEscalerasCfg,
+  escCamara, escManual, guardarEscalera, buscarEscalera, avisoEscalera, guardarEscalerasCfg, pdfEscaleras,
   matFotoElegida, matManual, leerGuiaIA, difMat, lineaMat, quitarLineaMat, guardarMat, verFotoMat, anularMat, excelMateriales, quienMat, agregarMaterial, quitarMaterial, pintarMatForm, matAMano });
 
 (async function iniciar() {
