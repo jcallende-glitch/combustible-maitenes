@@ -6,6 +6,7 @@
 // y limita el tamaño de las imágenes. Además conviene fijar un límite de gasto mensual en la consola de Anthropic.
 
 const FIRESTORE_PIN_URL = 'https://firestore.googleapis.com/v1/projects/combustible-los-maitenes/databases/(default)/documents/config/pines?key=AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI';
+const FIRESTORE_PIN_CEREZAS_URL = 'https://firestore.googleapis.com/v1/projects/combustible-los-maitenes/databases/(default)/documents/config/pines_cerezas?key=AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI';
 const MODELO = 'claude-sonnet-5-5';
 // Sonnet 5.5 no acepta temperature ni tool_choice forzado (tool/any): se usa tool_choice auto + instrucción en el prompt.
 const MAX_BYTES_TOTAL = 6 * 1024 * 1024;
@@ -288,17 +289,64 @@ async function llamarIngredientes(env, texto, conWeb) {
 
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 
-async function pinValido(usuario, pin, env) {
+async function pinValido(usuario, pin, env, tambienCerezas) {
   if (!pin) return false;
   if (env.ADMIN_PIN && pin === env.ADMIN_PIN) return true;
-  try {
-    const r = await fetch(FIRESTORE_PIN_URL);
-    if (!r.ok) return false;
-    const campos = (await r.json()).fields || {};
-    const f = campos[usuario];
-    return !!(f && f.stringValue === pin);
-  } catch (e) { return false; }
+  // PIN de la app (config/pines) y, para Cerezas, también el de los pesadores (config/pines_cerezas)
+  for (const url of tambienCerezas ? [FIRESTORE_PIN_URL, FIRESTORE_PIN_CEREZAS_URL] : [FIRESTORE_PIN_URL]) {
+    try {
+      const r = await fetch(url);
+      if (!r.ok) continue;
+      const f = ((await r.json()).fields || {})[usuario];
+      if (f && String(f.stringValue != null ? f.stringValue : f.integerValue) === pin) return true;
+    } catch (e) {}
+  }
+  return false;
 }
+
+// ── Guías de materiales de cosecha (bins, bandejas, arneses…) para el módulo Cerezas ──
+const HERRAMIENTA_MATERIALES = {
+  name: 'registrar_guia_materiales',
+  description: 'Registra los datos de una guía de despacho (u otro documento) con materiales de cosecha: bins, bandejas, arneses, capachos, cajas, pallets, etc.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      legible: { type: 'boolean', description: 'false si la imagen no permite leer el documento' },
+      tipo_documento: { type: 'string', enum: ['guia_despacho', 'factura', 'otro'] },
+      numero_documento: { type: 'string', description: 'Folio / N° de la guía o documento' },
+      fecha: { type: 'string', description: 'Fecha de emisión AAAA-MM-DD' },
+      emisor: { type: 'string', description: 'Razón social de quien emite el documento (arriba, junto al RUT y el recuadro del SII)' },
+      rut_emisor: { type: 'string' },
+      destinatario: { type: 'string', description: 'Razón social del destinatario o receptor (Señor(es))' },
+      rut_destinatario: { type: 'string' },
+      motivo_traslado: { type: 'string', description: 'Indicador o motivo del traslado tal como figura (ej. venta, traslado interno, préstamo o devolución de envases)' },
+      patente: { type: 'string' },
+      chofer: { type: 'string' },
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            descripcion: { type: 'string', description: 'Descripción de la línea tal como figura' },
+            cantidad: { type: 'number', description: 'Cantidad de unidades del material tal como figura (no kilos de fruta)' },
+            unidad: { type: 'string', description: 'Unidad tal como figura (UN, BIN, CJ…)' },
+            material: { type: 'string', description: 'Nombre corto del material, en plural: uno de la lista conocida si corresponde (ej. "Bins", "Bandejas", "Arneses"); si no está, un nombre corto nuevo' },
+            es_material: { type: 'boolean', description: 'false si la línea NO es un material o envase (ej. fruta en kilos, servicios, flete)' },
+          },
+          required: ['descripcion', 'cantidad'],
+        },
+      },
+      observaciones: { type: 'string', description: 'Algo importante que no cabe arriba (ej. "bins con fruta", envases de la exportadora X)' },
+    },
+    required: ['legible', 'items'],
+  },
+};
+const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de despacho) de un huerto de cerezas y registra los MATERIALES o ENVASES que se trasladan: bins, bandejas, arneses de cosecha, capachos, cajas, pallets, escaleras, etc.
+- Registra emisor y destinatario con su RUT tal como figuran, el N° (folio) y la fecha.
+- Cada línea de materiales va en items con su cantidad de unidades. Si una línea es fruta (ej. "cerezas 1.250 kg") pero dice cuántos bins o bandejas lleva, registra esos envases como material (ej. 35 Bins) y marca la fruta en kilos como es_material false.
+- Agrupa el nombre del material en un nombre corto en plural; si se parece a uno de la lista conocida, usa ese mismo nombre.
+- No inventes datos: si algo no se lee, déjalo vacío.
+Responde llamando a la herramienta registrar_guia_materiales.`;
 
 export const config = { path: '/api/leer-documento' };
 
@@ -309,7 +357,33 @@ export default async function handler(request) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'Solicitud inválida' }, 400); }
   const { usuario, pin, imagenes } = body || {};
-  if (!(await pinValido(usuario, pin, env))) return json({ error: 'No autorizado' }, 401);
+  if (!(await pinValido(usuario, pin, env, body && body.modo === 'materiales'))) return json({ error: 'No autorizado' }, 401);
+  if (body.modo === 'materiales') {
+    const docs = body.documentos;
+    if (!Array.isArray(docs) || !docs.length || docs.length > 3) return json({ error: 'Envía entre 1 y 3 fotos o PDF' }, 400);
+    let tot = 0; const cont = [];
+    for (const du of docs) {
+      const m = /^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(du || '');
+      if (!m) return json({ error: 'Formato no válido (PDF o imagen)' }, 400);
+      tot += m[2].length * 0.75; if (tot > MAX_BYTES_TOTAL) return json({ error: 'Las fotos pesan demasiado' }, 413);
+      cont.push(m[1] === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: m[1], data: m[2] } } : { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    }
+    const lista = (Array.isArray(body.materiales) ? body.materiales : []).map(x => String(x || '').trim().slice(0, 40)).filter(Boolean).slice(0, 40);
+    cont.push({ type: 'text', text: PROMPT_MATERIALES + (lista.length ? '\n\nMateriales que ya se registran (usa estos nombres cuando corresponda): ' + lista.join(', ') : '') });
+    let msgs = [{ role: 'user', content: cont }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r6;
+      try {
+        r6 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 6000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_MATERIALES], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r6.ok) { let d = ''; try { const e = await r6.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r6.status + ')' + d }, 502); }
+      const d6 = await r6.json(), u6 = (d6.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_guia_materiales');
+      if (u6) return json({ ok: true, guia: u6.input });
+      msgs = [...msgs, { role: 'assistant', content: d6.content || [] }, { role: 'user', content: 'Registra los datos de la guía llamando a la herramienta registrar_guia_materiales.' }];
+    }
+    return json({ error: 'No se pudo leer la guía' }, 502);
+  }
   if (body.modo === 'ingredientes') {
     const prods = (Array.isArray(body.productos) ? body.productos : []).map(x => String((x && x.nombre) || '').trim().slice(0, 120)).filter(Boolean).slice(0, 8);
     if (!prods.length) return json({ error: 'Faltan los nombres de los productos' }, 400);
