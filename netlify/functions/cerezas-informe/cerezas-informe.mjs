@@ -25,7 +25,7 @@ export default async function handler(req) {
   // Solo el PDF, para compartirlo desde el celular (WhatsApp, correo, etc.)
   if (b.soloPdf) {
     const cfg = await fsGet('config/cerezas').catch(() => null);
-    const [extra] = await Promise.all([datosResumen(dia, cfg).catch(() => null), guardarResumen(dia, pesadas)]);
+    const [extra] = await Promise.all([datosResumen(dia, cfg, b).catch(() => null), guardarResumen(dia, pesadas)]);
     const inf = armarInforme({ dia, pesadas, por, alias, motivo: 'manual', extra });
     return new Response(inf.pdf, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${inf.nombrePdf}"`, 'Cache-Control': 'no-store' } });
   }
@@ -37,7 +37,7 @@ export default async function handler(req) {
     if (!(Array.isArray(ci.correos) && ci.correos.length) && !ci.wsp) return json({ ok: false, error: 'No hay destinatarios configurados (Configuración → Envío automático)' });
     // Dos celulares que suben casi al mismo tiempo: solo envía el primero
     if (motivo !== 'manual' && estado && estado.ultimo && Date.now() - estado.ultimo < 120000 && estado.dia === dia && (estado.nTotal || estado.n || 0) >= pesadas.length) return json({ ok: false, omitido: true, error: 'Ya se envió hace menos de 2 minutos' });
-    const extra = await datosResumen(dia, cfg).catch(() => null);
+    const extra = await datosResumen(dia, cfg, b).catch(() => null);
     const inf = armarInforme({ dia, pesadas, por, alias, motivo, extra });
     const res = await enviarInforme(inf, ci);
     await resumenGuardado;

@@ -107,13 +107,23 @@ export async function guardarResumen(dia, pesadas) {
   } catch (e) { console.warn('guardarResumen', e.message); }
 }
 // Lo que el informe necesita además de las pesadas: sobrepesos y avisos de escalera del día, días anteriores y ajustes
-export async function datosResumen(dia, cfg) {
+// cliente (opcional): { sp: [...], esc: [...] } lo que ya tiene el celular que envía (sobrepesos y avisos de escalera del
+// día); se junta con lo que se lee de Firestore, así el informe no depende solo de esa lectura.
+export async function datosResumen(dia, cfg, cliente) {
   const [sp, cos, hist] = await Promise.all([
-    fsQuery(igualDia('cerezas_sobrepesos', dia), 5000).catch(e => { console.warn('sobrepesos', e.message); return null; }),
-    fsQuery({ from: [{ collectionId: 'cerezas_cosecheros' }], select: { fields: ['nombre', 'numero', 'cuadrilla', 'avisosEscalera'].map(fieldPath => ({ fieldPath })) } }, 5000).catch(e => { console.warn('cosecheros', e.message); return null; }),
-    fsQuery({ from: [{ collectionId: 'cerezas_resumen' }], where: { fieldFilter: { field: { fieldPath: 'dia' }, op: 'LESS_THAN', value: { stringValue: dia } } }, orderBy: [{ field: { fieldPath: 'dia' }, direction: 'DESCENDING' }], limit: 14 }, 5000).catch(e => { console.warn('resumen', e.message); return null; }),
+    fsQuery(igualDia('cerezas_sobrepesos', dia), 8000).catch(e => { console.warn('sobrepesos', e.message); return null; }),
+    fsQuery({ from: [{ collectionId: 'cerezas_cosecheros' }], select: { fields: ['nombre', 'numero', 'cuadrilla', 'avisosEscalera'].map(fieldPath => ({ fieldPath })) } }, 8000).catch(e => { console.warn('cosecheros', e.message); return null; }),
+    fsQuery({ from: [{ collectionId: 'cerezas_resumen' }], where: { fieldFilter: { field: { fieldPath: 'dia' }, op: 'LESS_THAN', value: { stringValue: dia } } }, orderBy: [{ field: { fieldPath: 'dia' }, direction: 'DESCENDING' }], limit: 14 }, 8000).catch(e => { console.warn('resumen', e.message); return null; }),
   ]);
-  return { sobrepesos: sp, cosecheros: cos, historial: hist, ajustes: (cfg && cfg.ajustes) || {} };
+  const cl = cliente || {}, txt = v => v == null ? '' : String(v).slice(0, 120), num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
+  const spCli = Array.isArray(cl.sp) ? cl.sp.slice(0, 3000).filter(x => x && x.dia === dia).map(x => ({ id: txt(x.id), tipo: txt(x.tipo), dia, ts: num(x.ts), cod: txt(x.cod), cosecheroId: txt(x.cosecheroId), nombre: txt(x.nombre), numero: num(x.numero), cuadrilla: txt(x.cuadrilla) })) : null;
+  let sobrepesos = sp;
+  if (spCli) { const m = new Map((sp || []).map(x => [x.id, x])); spCli.forEach(x => { if (x.id && !m.has(x.id)) m.set(x.id, x); }); sobrepesos = [...m.values()]; }
+  // Avisos de escalera del día, en una sola lista (de Firestore y del celular, sin repetir)
+  const esc = new Map(), clave = a => `${a.cosecheroId}|${a.ts}|${a.tipo}`;
+  (cos || []).forEach(c => (Array.isArray(c.avisosEscalera) ? c.avisosEscalera : []).filter(a => a && (a.dia === dia || (a.ts && diaChile(a.ts) === dia))).forEach(a => { const x = { cosecheroId: c.id, nombre: c.nombre, numero: c.numero, cuadrilla: c.cuadrilla, tipo: a.tipo, ts: a.ts }; esc.set(clave(x), x); }));
+  if (Array.isArray(cl.esc)) cl.esc.slice(0, 3000).filter(a => a && a.dia === dia).forEach(a => { const x = { cosecheroId: txt(a.cosecheroId), nombre: txt(a.nombre), numero: num(a.numero), cuadrilla: txt(a.cuadrilla), tipo: txt(a.tipo), ts: num(a.ts) }; if (!esc.has(clave(x))) esc.set(clave(x), x); });
+  return { sobrepesos, escaleras: cos == null && !Array.isArray(cl.esc) ? null : [...esc.values()], historial: hist, ajustes: (cfg && cfg.ajustes) || {} };
 }
 
 // ─────────────── Pesadas ───────────────
@@ -290,10 +300,10 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const spPes = new Map(); ps.forEach(p => { const v = Number(p.sobrepeso) || 0; if (v > 0) spPes.set(llave(p), (spPes.get(llave(p)) || 0) + v); });
   spPes.forEach((v, k) => { const c = porCos.get(k), f = falDe(k, c && c.nombre, c && c.numero, c && c.cuadrilla); if (v > f.sp) f.sp = v; });
   ps.filter(p => /antes de tiempo/.test(p.aviso || '')).forEach(p => { falDe(llave(p), p.nombre, p.numero, p.cuadrilla).tiempo++; });
-  (ex.cosecheros || []).forEach(c => (Array.isArray(c.avisosEscalera) ? c.avisosEscalera : []).filter(a => a && (a.dia === dia || (a.ts && diaChile(a.ts) === dia))).forEach(a => { const f = falDe(c.id, c.nombre, c.numero, c.cuadrilla); if (a.tipo === 'carro') f.carro++; else f.huerto++; }));
+  (ex.escaleras || []).forEach(a => { const f = falDe(a.cosecheroId, a.nombre, a.numero, a.cuadrilla); if (a.tipo === 'carro') f.carro++; else f.huerto++; });
   const faltas = [...fal.entries()].map(([k, f]) => Object.assign({ k, castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
   const totF = faltas.reduce((t, f) => ({ sp: t.sp + f.sp, tiempo: t.tiempo + f.tiempo, huerto: t.huerto + f.huerto, carro: t.carro + f.carro, castigo: t.castigo + (f.castigo ? 1 : 0) }), { sp: 0, tiempo: 0, huerto: 0, carro: 0, castigo: 0 });
-  const nF = totF.sp + totF.tiempo + totF.huerto + totF.carro, sinDatosSp = ex.sobrepesos == null, sinDatosEsc = ex.cosecheros == null;
+  const nF = totF.sp + totF.tiempo + totF.huerto + totF.carro, sinDatosSp = ex.sobrepesos == null, sinDatosEsc = ex.escaleras == null;
   const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
   const tiposF = [totF.sp ? plural(totF.sp, 'sobrepeso', 'sobrepesos') : '', totF.tiempo ? plural(totF.tiempo, 'entrega antes de tiempo', 'entregas antes de tiempo') : '', totF.huerto ? plural(totF.huerto, 'escalera botada en el huerto', 'escaleras botadas en el huerto') : '', totF.carro ? plural(totF.carro, 'escalera no subida al carro', 'escaleras no subidas al carro') : ''].filter(Boolean);
   const txtFaltas = nF ? `${plural(nF, 'falta', 'faltas')} de ${plural(faltas.length, 'persona', 'personas')}: ${tiposF.join(', ')}${totF.castigo ? ` · ${plural(totF.castigo, 'persona', 'personas')} con castigo de tiempo (+${castigoPct}%)` : ''}` : 'Sin faltas registradas.';
