@@ -560,7 +560,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.20';
+const VERSION = '3.21';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2509,7 +2509,11 @@ function registrar(n) {
   const p = { id: uid(), ts: ahora, dia: hoyIso(), cod, cosecheroId: c ? c.id : '', numero: c && c.numero ? c.numero : null, nombre: c ? c.nombre : cod, cuadrilla: c ? (c.cuadrilla || '') : '',
     cuartel: cu ? cu.nombre : '', variedad: v ? v.nombre : '', especie: v ? (v.especie || '') : '', envase: e.nombre, tara: e.tara,
     bruto: ult.kg, neto: Math.round(n * 100) / 100, netoBalanza: !!ult.neto, pesador: sesion ? sesion.nombre : '', balanza: b ? b.nombre : (con.nombre || '') };
-  if (tm && prev && ahora - prev < tm * 60000) p.aviso = `antes de tiempo: ${Math.round((ahora - prev) / 60000)} de ${fmtMin(tm)} min${tmh.cas ? ' (con castigo por sobrepeso)' : ''}`;
+  if (tm && prev && ahora - prev < tm * 60000) {
+    if (est.causaTiempo && !tmh.cas) { p.desbloqueo = est.causaTiempo; p.aviso = `tiempo desbloqueado: ${Math.round((ahora - prev) / 60000)} de ${fmtMin(tm)} min`; p.obs = [p.obs, `causa: ${est.causaTiempo} (${p.pesador})`].filter(Boolean).join(' · '); }
+    else p.aviso = `antes de tiempo: ${Math.round((ahora - prev) / 60000)} de ${fmtMin(tm)} min${tmh.cas ? ' (con castigo por sobrepeso)' : ''}`;
+  }
+  est.causaTiempo = null;
   if (tmh.cas) p.castigoSp = tmh.cas.pct;
   if (est.spCod === cod && est.spN) { p.sobrepeso = est.spN; p.obs = [p.obs, `${est.spN === 1 ? 'tuvo sobrepeso' : `tuvo ${est.spN} sobrepesos`} antes de registrar`].filter(Boolean).join(' · '); }
   est.spCod = null; est.spN = 0;
@@ -2560,10 +2564,17 @@ function registrarSobrepeso(c, cod, kg, e) {
   guardarEventoSp({ id: uid(), tipo: 'sobrepeso', ts: Date.now(), dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod, numero: c && c.numero ? c.numero : null, cuadrilla: c ? c.cuadrilla || '' : '',
     kg: Math.round(kg * 100) / 100, max: e ? e.max : null, envase: e ? e.nombre : '', pesador: sesion ? sesion.nombre : '', dispositivo });
 }
+// Desbloquear el tiempo mínimo de alguien que volvió antes (no si es castigo por sobrepeso): la causa es obligatoria y queda en la pesada
+function desbloquearTiempo(cod) {
+  const i = $('causaT'), causa = i ? i.value.trim() : '';
+  if (causa.length < 3) { toast('Escribe la causa para desbloquear el tiempo'); if (i) i.focus(); return; }
+  est.causaTiempo = causa.slice(0, 200); $('qrInfo').textContent = '';
+  usarCodigo(cod, 'desbloqueoTiempo');
+}
 function perdonarSp(cod) {
   if (!esAdmin()) return; const c = porCodigo(cod);
   guardarEventoSp({ id: uid(), tipo: 'perdon', ts: Date.now(), dia: hoyIso(), cod, cosecheroId: c ? c.id : '', nombre: c ? c.nombre : cod, pesador: sesion.nombre, dispositivo });
-  toast((c ? c.nombre : 'Cosechero') + ' desbloqueado por hoy'); $('qrInfo').textContent = ''; usarCodigo(cod, 'forzar');
+  toast((c ? c.nombre : 'Cosechero') + ' desbloqueado por hoy'); $('qrInfo').textContent = ''; usarCodigo(cod, 'desbloqueoSp');
 }
 // ── Tiempo mínimo entre bandejas ──
 // Las primeras entregas (desde que se reinicia) usan el tiempo manual; después, el promedio de la temporada de ese
@@ -2649,6 +2660,7 @@ function usarCodigo(cod, origen) {
   const ahora = Date.now();
   if (origen === 'camara' && ((cod === ultimaLecturaQr.cod && ahora - ultimaLecturaQr.ts < 4000) || (cod === ultimoRegistrado.cod && ahora - ultimoRegistrado.ts < 10000))) return;
   ultimaLecturaQr = { cod, ts: ahora };
+  if (origen !== 'desbloqueoTiempo' && cod !== est.cos) est.causaTiempo = null;
   const bl = bloqueada(cod);
   if (bl) {
     vibrar([200, 80, 200]); decir('Tarjeta bloqueada');
@@ -2668,7 +2680,7 @@ function usarCodigo(cod, origen) {
     return;
   }
   if (c.activo === false) { est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([60, 60, 60]); decir(c.nombre + ', inactivo'); flujoFijo('mal', `${c.nombre} está inactivo`, 'No puede entregar. Habla con el administrador.'); $('qrInfo').textContent = ''; return; }
-  if (bloqueadoSp(cod) && origen !== 'forzar') {
+  if (bloqueadoSp(cod) && origen !== 'desbloqueoSp') {
     est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([200, 80, 200]); decir(c.nombre + ', bloqueado por sobrepeso');
     flujoFijo('mal', `${c.nombre}: bloqueado por sobrepeso`, `${sobrepesosDe(cod)} sobrepesos hoy. ${esAdmin() ? 'Puedes desbloquearlo abajo.' : 'Avisa al supervisor.'}`, 8000);
     $('qrInfo').innerHTML = esAdmin() ? `<div class="fila"><button class="btn chico verde" data-c="${esc(cod)}" onclick="perdonarSp(this.dataset.c)">🔓 Desbloquear por hoy</button></div>` : '';
@@ -2676,16 +2688,18 @@ function usarCodigo(cod, origen) {
     return;
   }
   const prev = ultimaEntrega(c), tmh = tiempoMinimoHoy(c, cod, prev), tm = tmh.tm;
-  if (tm && prev && ahora - prev < tm * 60000 && origen !== 'forzar') {
+  // Desbloquear el tiempo (con causa) solo si no es castigo por sobrepeso; desbloquear un sobrepeso no salta el tiempo
+  if (tm && prev && ahora - prev < tm * 60000 && !(origen === 'desbloqueoTiempo' && !tmh.cas && est.causaTiempo)) {
     const falta = Math.max(1, Math.ceil((tm * 60000 - (ahora - prev)) / 60000));
     est.cos = null; if (est.fase === 'qr') est.fase = 'libre'; vibrar([60, 60, 60]); decir(`${c.nombre}, todavía no. Faltan ${falta} minutos${tmh.cas ? ', por sobrepeso' : ''}`);
     flujoFijo('mal', `${c.nombre}: muy pronto`, `Última entrega hace ${Math.floor((ahora - prev) / 60000)} min · mínimo ${fmtMin(tm)} min${tmh.cas ? ` (${fmtMin(tmh.base)} + ${tmh.cas.pct}% por ${tmh.cas.n}° sobrepeso)` : ''} · faltan ${falta} min`, 8000);
-    $('qrInfo').innerHTML = esAdmin() ? `<div class="fila"><button class="btn chico" data-c="${esc(cod)}" onclick="usarCodigo(this.dataset.c, 'forzar')">Pesar igual (queda marcada)</button></div>` : '';
+    $('qrInfo').innerHTML = tmh.cas ? `<div class="nota" style="color:var(--rojo)">Castigo por sobrepeso: el tiempo no se puede desbloquear.</div>`
+      : `<div class="fila" style="margin-top:6px"><input id="causaT" placeholder="Causa (obligatoria) para desbloquear" autocomplete="off" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter')desbloquearTiempo('${esc(cod)}')"><button class="btn chico" data-c="${esc(cod)}" onclick="desbloquearTiempo(this.dataset.c)">⏱️ Desbloquear tiempo</button></div>`;
     if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar);
     return;
   }
   // La misma credencial que ya está esperando su bandeja: no se reinicia nada (ej. la cámara la vuelve a leer)
-  if (est.cos === cod && est.fase === 'qr' && origen !== 'forzar') { est.desde = ahora; if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar); return; }
+  if (est.cos === cod && est.fase === 'qr' && !/^desbloqueo/.test(origen || '')) { est.desde = ahora; if (!dev.camCont && camPesar.stream) cerrarCamara(camPesar); return; }
   // Si al escanear hay peso en la balanza (la bandeja anterior, o una puesta antes de escanear), la credencial NO se toma:
   // hay que retirar la bandeja, volver a escanear y después poner la bandeja (cada pesaje es de una bandeja puesta después de escanear).
   const nAhora = ult ? netoDe(ult) : null, conPeso = nAhora != null && nAhora >= (Number(aj().umbral) || 0.5);
@@ -3317,7 +3331,7 @@ async function respaldoCompleto() {
 // todos los celulares, que llegan por la suscripción): así no se gastan lecturas extra. Un solo celular envía cada vez
 // (reserva en config/cerezas_envio). Desde la hora de cierre, Netlify revisa cada hora y manda el día completo si quedó
 // algo sin enviar, aunque nadie tenga la app abierta.
-const COLS_INF = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso', 'sobrepeso'];
+const COLS_INF = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso', 'sobrepeso', 'desbloqueo'];
 let envio = {}, enviandoInf = false, ultimoIntentoEnvio = 0, tEnvio = 0, correoListo = null, pdfDia = null;
 function pesadasDelDia(dia) {
   const m = new Map();
@@ -3548,7 +3562,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, ordenarNumeros, numFicha, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
-  cerrarCamara, camForm, instalarApp, prepararSinRed,
+  cerrarCamara, camForm, instalarApp, prepararSinRed, desbloquearTiempo,
   escCamara, escManual, guardarEscalera, buscarEscalera, avisoEscalera, guardarEscalerasCfg, pdfEscaleras,
   matFotoElegida, matManual, leerGuiaIA, difMat, lineaMat, quitarLineaMat, guardarMat, verFotoMat, anularMat, excelMateriales, quienMat, agregarMaterial, quitarMaterial, pintarMatForm, matAMano });
 
