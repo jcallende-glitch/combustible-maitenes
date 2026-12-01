@@ -117,8 +117,8 @@ export async function datosResumen(dia, cfg) {
 }
 
 // ─────────────── Pesadas ───────────────
-export const COLS = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso'];
-const NUMEROS = ['ts', 'numero', 'tara', 'bruto', 'neto'];
+export const COLS = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso', 'sobrepeso'];
+const NUMEROS = ['ts', 'numero', 'tara', 'bruto', 'neto', 'sobrepeso'];
 export function limpiarPesada(o) {
   const p = {};
   COLS.forEach(k => {
@@ -287,6 +287,8 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const fal = new Map(), falDe = (k, nombre, numero, cuadrilla) => { if (!fal.has(k)) fal.set(k, { nombre: nombre || '', numero: numero || '', cuadrilla: cuadrilla || '', sp: 0, tiempo: 0, huerto: 0, carro: 0 }); const f = fal.get(k); if (!f.nombre && nombre) f.nombre = nombre; if (!f.numero && numero) f.numero = numero; if (!f.cuadrilla && cuadrilla) f.cuadrilla = cuadrilla; return f; };
   const infoCos = k => { const c = porCos.get(k); return c ? [c.nombre, c.numero, c.cuadrilla] : []; };
   (ex.sobrepesos || []).filter(x => x.tipo !== 'perdon' && x.dia === dia).forEach(x => { const k = x.cosecheroId || x.cod; falDe(k, ...(infoCos(k).length ? infoCos(k) : [x.nombre])).sp++; });
+  const spPes = new Map(); ps.forEach(p => { const v = Number(p.sobrepeso) || 0; if (v > 0) spPes.set(llave(p), (spPes.get(llave(p)) || 0) + v); });
+  spPes.forEach((v, k) => { const c = porCos.get(k), f = falDe(k, c && c.nombre, c && c.numero, c && c.cuadrilla); if (v > f.sp) f.sp = v; });
   ps.filter(p => /antes de tiempo/.test(p.aviso || '')).forEach(p => { falDe(llave(p), p.nombre, p.numero, p.cuadrilla).tiempo++; });
   (ex.cosecheros || []).forEach(c => (Array.isArray(c.avisosEscalera) ? c.avisosEscalera : []).filter(a => a && (a.dia === dia || (a.ts && diaChile(a.ts) === dia))).forEach(a => { const f = falDe(c.id, c.nombre, c.numero, c.cuadrilla); if (a.tipo === 'carro') f.carro++; else f.huerto++; }));
   const faltas = [...fal.entries()].map(([k, f]) => Object.assign({ k, castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
@@ -380,7 +382,7 @@ ${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">
   if (ps.length) {
     wsp += `\n👤 Promedio por persona: ${kg(prom, 1)} kg` + (difHist != null ? ` (${pctTxt(difHist)} vs ${hist.length === 1 ? 'el día anterior' : 'días anteriores'} a esta hora)` : '');
     wsp += '\n⚖️ ' + bal.map(b => `${b.balanza}: ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 0 }) : 0}%)`).join(' · ');
-    wsp += `\n⚠️ ${txtFaltas}`;
+    wsp += `\n⚠️ ${txtFaltas}` + (sinDatosSp || sinDatosEsc ? ` (no se pudieron leer ${[sinDatosSp ? 'los avisos de sobrepeso' : '', sinDatosEsc ? 'los de escalera' : ''].filter(Boolean).join(' ni ')})` : '');
     if (faltas.length) wsp += '\n' + faltas.slice(0, 10).map(f => `${f.numero ? '#' + f.numero + ' ' : ''}${f.nombre}: ${marca(f)}`).join('\n') + (faltas.length > 10 ? `\n(+${faltas.length - 10} más en el PDF)` : '') + `\n(${LEYENDA})`;
   }
   if (cua.length) wsp += '\n' + cua.slice(0, 8).map(u => `${u.cuartel}${u.variedad ? ' ' + u.variedad : ''}: ${kg(u.kg, 1)} kg`).join('\n') + (cua.length > 8 ? `\n(+${cua.length - 8} cuarteles más)` : '');
