@@ -4,7 +4,7 @@
 // más tarde, en la vuelta siguiente se manda otra vez con todo. Si el último envío ya tenía todo, no hace nada.
 // Lecturas de Firestore: 1 por vuelta antes de la hora de cierre; después, 3 por vuelta; y si hay algo nuevo, además
 // una por cada pesada del día.
-import { fsGet, fsContarDia, fsPesadasDia, diaChile, horaLocalChile, armarInforme, enviarInforme, guardarEstado } from '../cerezas-informe/informe.mjs';
+import { fsGet, fsContarDia, fsPesadasDia, diaChile, horaLocalChile, armarInforme, enviarInforme, guardarEstado, datosResumen, guardarResumen } from '../cerezas-informe/informe.mjs';
 
 export const config = { schedule: '5 * * * *' };
 
@@ -19,7 +19,9 @@ export default async function handler() {
     if (!n) return;
     if (estado.dia === dia && (estado.nTotal || estado.n || 0) >= n) { console.log(`Cierre ${dia}: el último envío ya tenía las ${n} pesadas`); return; }
     const pesadas = await fsPesadasDia(dia);
-    const inf = armarInforme({ dia, pesadas, motivo: 'cierre' });
+    await guardarResumen(dia, pesadas);
+    const extra = await datosResumen(dia, cfg).catch(() => null);
+    const inf = armarInforme({ dia, pesadas, motivo: 'cierre', extra });
     const res = await enviarInforme(inf, ci);
     const r = await guardarEstado(inf, res, { por: 'Cierre automático', alias: '', dispositivo: '', motivo: 'cierre' });
     console.log(`Cierre ${dia}: ${inf.n} pesadas, ${inf.kg} kg · ${r.algunoOk ? 'enviado' : 'no se pudo enviar'} ${r.errores}`);

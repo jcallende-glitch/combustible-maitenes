@@ -6,7 +6,7 @@
 // de cierre configurada).
 //   GET  → { correoListo }  (si están puestas las claves del correo en Netlify)
 //   POST { dia, cols, filas, motivo, por, alias, dispositivo, soloPdf }
-import { json, fsGet, pesadasDeFilas, armarInforme, enviarInforme, guardarEstado, correoListo } from './informe.mjs';
+import { json, fsGet, pesadasDeFilas, armarInforme, enviarInforme, guardarEstado, correoListo, datosResumen, guardarResumen } from './informe.mjs';
 
 export const config = { path: '/api/cerezas-informe' };
 
@@ -24,18 +24,23 @@ export default async function handler(req) {
 
   // Solo el PDF, para compartirlo desde el celular (WhatsApp, correo, etc.)
   if (b.soloPdf) {
-    const inf = armarInforme({ dia, pesadas, por, alias, motivo: 'manual' });
+    const cfg = await fsGet('config/cerezas').catch(() => null);
+    const [extra] = await Promise.all([datosResumen(dia, cfg).catch(() => null), guardarResumen(dia, pesadas)]);
+    const inf = armarInforme({ dia, pesadas, por, alias, motivo: 'manual', extra });
     return new Response(inf.pdf, { headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${inf.nombrePdf}"`, 'Cache-Control': 'no-store' } });
   }
 
   try {
     const [cfg, estado] = await Promise.all([fsGet('config/cerezas'), fsGet('config/cerezas_envio')]);
     const ci = (cfg && cfg.informe) || {};
+    const resumenGuardado = guardarResumen(dia, pesadas);   // acumulado por hora para comparar los días siguientes
     if (!(Array.isArray(ci.correos) && ci.correos.length) && !ci.wsp) return json({ ok: false, error: 'No hay destinatarios configurados (Configuración → Envío automático)' });
     // Dos celulares que suben casi al mismo tiempo: solo envía el primero
     if (motivo !== 'manual' && estado && estado.ultimo && Date.now() - estado.ultimo < 120000 && estado.dia === dia && (estado.nTotal || estado.n || 0) >= pesadas.length) return json({ ok: false, omitido: true, error: 'Ya se envió hace menos de 2 minutos' });
-    const inf = armarInforme({ dia, pesadas, por, alias, motivo });
+    const extra = await datosResumen(dia, cfg).catch(() => null);
+    const inf = armarInforme({ dia, pesadas, por, alias, motivo, extra });
     const res = await enviarInforme(inf, ci);
+    await resumenGuardado;
     const { algunoOk, errores } = await guardarEstado(inf, res, { por, alias, dispositivo, motivo });
     return json({ ok: algunoOk, n: inf.n, kg: inf.kg, correo: res.correo, wsp: res.wsp, correos: res.correos, error: errores });
   } catch (e) {

@@ -69,6 +69,53 @@ export async function fsPesadasDia(dia) {
   return (await r.json()).filter(x => x.document).map(x => Object.assign({ id: x.document.name.split('/').pop() }, desdeCampos(x.document.fields)));
 }
 
+async function fsQuery(q, ms = 6000) {
+  const r = await fetch(`${FS}:runQuery?key=${API_KEY}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ structuredQuery: q }), signal: conTiempo(ms) });
+  if (!r.ok) throw new Error(`Firestore ${r.status}`);
+  return (await r.json()).filter(x => x.document).map(x => Object.assign({ id: x.document.name.split('/').pop() }, desdeCampos(x.document.fields)));
+}
+const igualDia = (col, dia) => ({ from: [{ collectionId: col }], where: { fieldFilter: { field: { fieldPath: 'dia' }, op: 'EQUAL', value: { stringValue: dia } } } });
+
+// ─────────────── Resumen: promedio por persona, balanzas y faltas ───────────────
+const minutoChile = t => { const [h, m] = new Intl.DateTimeFormat('en-GB', { timeZone: ZONA, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(t)).split(':').map(Number); return h * 60 + m; };
+// Acumulado del día por hora (kilos, entregas y personas distintas hasta el final de cada hora), para comparar los días
+// siguientes "a la misma hora". Se guarda en cerezas_resumen/{dia} con cada informe.
+export function acumuladoPorHora(pesadas) {
+  const ps = pesadas.filter(p => !p.anulada && p.ts).sort((a, b) => a.ts - b.ts), porHora = {}, vistos = new Set();
+  let kgA = 0, nA = 0, i = 0;
+  for (let h = 0; h < 24; h++) {
+    while (i < ps.length && minutoChile(ps[i].ts) < (h + 1) * 60) { kgA += Number(ps[i].neto) || 0; nA++; vistos.add(ps[i].cosecheroId || ps[i].cod || ps[i].nombre); i++; }
+    if (nA) porHora[String(h)] = { kg: r2(kgA), n: nA, personas: vistos.size };
+  }
+  return porHora;
+}
+// Valor acumulado de un día anterior a la misma hora (minuto del día), interpolando entre horas
+function aLaHora(porHora, min) {
+  const h = Math.floor(min / 60), frac = (min % 60) / 60, a = porHora[String(h - 1)] || ultimoAntes(porHora, h - 1), b = porHora[String(h)] || a;
+  if (!b && !a) return null;
+  const A = a || { kg: 0, n: 0, personas: 0 }, B = b || A;
+  return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac };
+}
+function ultimoAntes(porHora, h) { for (let k = h; k >= 0; k--) if (porHora[String(k)]) return porHora[String(k)]; return null; }
+export async function guardarResumen(dia, pesadas) {
+  const ps = pesadas.filter(p => !p.anulada);
+  if (!ps.length) return;
+  try {
+    const prev = await fsGet('cerezas_resumen/' + dia);
+    if (prev && (prev.n || 0) > ps.length) return;   // un celular con menos datos no pisa lo que ya estaba
+    await fsPatch('cerezas_resumen/' + dia, { dia, n: ps.length, kg: r2(ps.reduce((a, p) => a + (Number(p.neto) || 0), 0)), personas: new Set(ps.map(p => p.cosecheroId || p.cod || p.nombre)).size, porHora: acumuladoPorHora(ps), ts: Date.now() });
+  } catch (e) { console.warn('guardarResumen', e.message); }
+}
+// Lo que el informe necesita además de las pesadas: sobrepesos y avisos de escalera del día, días anteriores y ajustes
+export async function datosResumen(dia, cfg) {
+  const [sp, cos, hist] = await Promise.all([
+    fsQuery(igualDia('cerezas_sobrepesos', dia), 5000).catch(e => { console.warn('sobrepesos', e.message); return null; }),
+    fsQuery({ from: [{ collectionId: 'cerezas_cosecheros' }], select: { fields: ['nombre', 'numero', 'cuadrilla', 'avisosEscalera'].map(fieldPath => ({ fieldPath })) } }, 5000).catch(e => { console.warn('cosecheros', e.message); return null; }),
+    fsQuery({ from: [{ collectionId: 'cerezas_resumen' }], where: { fieldFilter: { field: { fieldPath: 'dia' }, op: 'LESS_THAN', value: { stringValue: dia } } }, orderBy: [{ field: { fieldPath: 'dia' }, direction: 'DESCENDING' }], limit: 14 }, 5000).catch(e => { console.warn('resumen', e.message); return null; }),
+  ]);
+  return { sobrepesos: sp, cosecheros: cos, historial: hist, ajustes: (cfg && cfg.ajustes) || {} };
+}
+
 // ─────────────── Pesadas ───────────────
 export const COLS = ['id', 'dia', 'ts', 'numero', 'nombre', 'cod', 'cosecheroId', 'cuadrilla', 'cuartel', 'variedad', 'especie', 'envase', 'tara', 'bruto', 'neto', 'netoBalanza', 'pesador', 'balanza', 'dispositivo', 'anulada', 'obs', 'aviso'];
 const NUMEROS = ['ts', 'numero', 'tara', 'bruto', 'neto'];
@@ -162,6 +209,14 @@ class Pdf {
     });
     this.y -= 6;
   }
+  // Párrafo que se corta en varias líneas si no cabe en el ancho
+  parrafo(t, o = {}) {
+    const size = o.size || 9, max = o.max || (this.anchoPag - 2 * this.m), bold = !!o.bold, lineas = [];
+    let l = '';
+    String(t || '').split(/\s+/).forEach(p => { const c = l ? l + ' ' + p : p; if (ancho(c, bold, size) > max && l) { lineas.push(l); l = p; } else l = c; });
+    if (l) lineas.push(l);
+    lineas.forEach((x, i) => { if (i) this.y -= size + 3; this.texto(this.m, this.y, x, Object.assign({}, o, { max: undefined })); });
+  }
   titulo(t, size = 11) { this.espacio(size + 30); this.y -= size + 4; this.texto(this.m, this.y, t, { size, bold: true, color: [0.55, 0.07, 0.17] }); this.y -= 8; }
   bytes(pie) {
     const N = this.paginas.length, objs = [];
@@ -191,7 +246,7 @@ const COLS_CSV = ['id', 'dia', 'hora', 'ts', 'numero', 'nombre', 'cod', 'coseche
 const celdaCsv = v => { const t = v == null ? '' : String(v); return /[;"\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
 const MOTIVOS = { auto: 'envío automático', manual: 'envío manual', cierre: 'cierre del día', salida: 'al salir un pesador' };
 
-export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.now() }) {
+export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.now(), extra }) {
   const todas = pesadas.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)), ps = todas.filter(p => !p.anulada);
   const conObs = todas.filter(p => p.anulada || p.obs || p.aviso);
   const totKg = r2(ps.reduce((a, p) => a + (Number(p.neto) || 0), 0));
@@ -216,6 +271,34 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const envia = cierre ? 'el cierre automático del día' : [por, alias].filter(Boolean).join(' · ') || 'la app';
   const etiqueta = c => (c.numero ? '#' + c.numero + ' · ' : '') + (c.nombre || '');
 
+  // ── Resumen (pedido de JC, 01-12-2026): promedio por persona (y contra los días anteriores a la misma hora),
+  //    kilos y % por balanza, y faltas por tipo marcadas en cada persona ──
+  const ex = extra || {}, prom = cos.length ? totKg / cos.length : 0, minAhora = minutoChile(ahora);
+  const hist = (ex.historial || []).filter(h => h && h.porHora && h.dia < dia).map(h => { const v = aLaHora(h.porHora, minAhora); return v && v.personas > 0 ? { dia: h.dia, prom: v.kg / v.personas } : null; }).filter(Boolean);
+  const promHist = hist.length ? hist.reduce((a, h) => a + h.prom, 0) / hist.length : null;
+  const difHist = promHist ? (prom - promHist) / promHist * 100 : null;
+  const pctTxt = v => (v >= 0 ? '+' : '') + v.toLocaleString('es-CL', { maximumFractionDigits: 1 }) + '%';
+  const txtComp = !ps.length ? '' : promHist != null ? `${pctTxt(difHist)} frente al promedio de ${hist.length} ${hist.length === 1 ? 'día anterior' : 'días anteriores'} a la misma hora (${kg(promHist, 1)} kg por persona)` : 'Todavía no hay días anteriores para comparar a esta hora (se guardan desde hoy).';
+  const porBal = new Map();
+  ps.forEach(p => { const k = p.balanza || p.pesador || 'sin balanza'; if (!porBal.has(k)) porBal.set(k, { balanza: k, n: 0, kg: 0, pesadores: new Set() }); const b = porBal.get(k); b.n++; b.kg += Number(p.neto) || 0; if (p.pesador) b.pesadores.add(p.pesador); });
+  const bal = [...porBal.values()].sort((a, b) => b.kg - a.kg);
+  // Faltas por persona
+  const aj = ex.ajustes || {}, spCfg = aj.sobrepeso || {}, castigoEn = spCfg.castigoEn == null ? 3 : Number(spCfg.castigoEn) || 0, castigoPct = spCfg.castigoPct == null ? 50 : Number(spCfg.castigoPct) || 0;
+  const fal = new Map(), falDe = (k, nombre, numero, cuadrilla) => { if (!fal.has(k)) fal.set(k, { nombre: nombre || '', numero: numero || '', cuadrilla: cuadrilla || '', sp: 0, tiempo: 0, huerto: 0, carro: 0 }); const f = fal.get(k); if (!f.nombre && nombre) f.nombre = nombre; if (!f.numero && numero) f.numero = numero; if (!f.cuadrilla && cuadrilla) f.cuadrilla = cuadrilla; return f; };
+  const infoCos = k => { const c = porCos.get(k); return c ? [c.nombre, c.numero, c.cuadrilla] : []; };
+  (ex.sobrepesos || []).filter(x => x.tipo !== 'perdon' && x.dia === dia).forEach(x => { const k = x.cosecheroId || x.cod; falDe(k, ...(infoCos(k).length ? infoCos(k) : [x.nombre])).sp++; });
+  ps.filter(p => /antes de tiempo/.test(p.aviso || '')).forEach(p => { falDe(llave(p), p.nombre, p.numero, p.cuadrilla).tiempo++; });
+  (ex.cosecheros || []).forEach(c => (Array.isArray(c.avisosEscalera) ? c.avisosEscalera : []).filter(a => a && (a.dia === dia || (a.ts && diaChile(a.ts) === dia))).forEach(a => { const f = falDe(c.id, c.nombre, c.numero, c.cuadrilla); if (a.tipo === 'carro') f.carro++; else f.huerto++; }));
+  const faltas = [...fal.entries()].map(([k, f]) => Object.assign({ k, castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
+  const totF = faltas.reduce((t, f) => ({ sp: t.sp + f.sp, tiempo: t.tiempo + f.tiempo, huerto: t.huerto + f.huerto, carro: t.carro + f.carro, castigo: t.castigo + (f.castigo ? 1 : 0) }), { sp: 0, tiempo: 0, huerto: 0, carro: 0, castigo: 0 });
+  const nF = totF.sp + totF.tiempo + totF.huerto + totF.carro, sinDatosSp = ex.sobrepesos == null, sinDatosEsc = ex.cosecheros == null;
+  const plural = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+  const tiposF = [totF.sp ? plural(totF.sp, 'sobrepeso', 'sobrepesos') : '', totF.tiempo ? plural(totF.tiempo, 'entrega antes de tiempo', 'entregas antes de tiempo') : '', totF.huerto ? plural(totF.huerto, 'escalera botada en el huerto', 'escaleras botadas en el huerto') : '', totF.carro ? plural(totF.carro, 'escalera no subida al carro', 'escaleras no subidas al carro') : ''].filter(Boolean);
+  const txtFaltas = nF ? `${plural(nF, 'falta', 'faltas')} de ${plural(faltas.length, 'persona', 'personas')}: ${tiposF.join(', ')}${totF.castigo ? ` · ${plural(totF.castigo, 'persona', 'personas')} con castigo de tiempo (+${castigoPct}%)` : ''}` : 'Sin faltas registradas.';
+  const marca = f => [f.sp ? 'S' + f.sp : '', f.tiempo ? 'T' + f.tiempo : '', f.huerto ? 'H' + f.huerto : '', f.carro ? 'C' + f.carro : '', f.castigo ? '+' + castigoPct + '%' : ''].filter(Boolean).join(' ');
+  const marcaDe = k => { const f = fal.get(k); return f ? marca(Object.assign({ castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)) : ''; };
+  const LEYENDA = `S = sobrepeso · T = entrega antes de tiempo · H = escalera botada en el huerto · C = escalera no subida al carro${castigoPct ? ` · +${castigoPct}% = castigo de tiempo` : ''}`;
+
   // PDF
   const pdf = new Pdf();
   pdf.y -= 10; pdf.texto(pdf.m, pdf.y, 'Cerezas · Los Maitenes', { size: 16, bold: true, color: [0.55, 0.07, 0.17] });
@@ -229,15 +312,28 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   pdf.y -= 22;
   if (!ps.length) { pdf.titulo('Sin pesadas'); pdf.y -= 6; pdf.texto(pdf.m, pdf.y, 'Todavía no hay pesadas subidas a la app este día.', { size: 9 }); }
   else {
+    pdf.titulo(`Resumen hasta las ${hhmm}`);
+    pdf.y -= 4; pdf.texto(pdf.m, pdf.y, `Promedio por persona: ${kg(prom, 1)} kg`, { size: 12, bold: true });
+    pdf.texto(pdf.m + 260, pdf.y, `(${cos.length} personas · ${(ps.length / cos.length).toLocaleString('es-CL', { maximumFractionDigits: 1 })} entregas c/u · ${kg(totKg / ps.length, 2)} kg por entrega)`, { size: 8, color: [0.35, 0.35, 0.35], max: 263 });
+    pdf.y -= 13; pdf.parrafo(txtComp, { size: 8.5, color: difHist == null ? [0.35, 0.35, 0.35] : difHist >= 0 ? [0.1, 0.45, 0.2] : [0.7, 0.1, 0.1] });
+    if (hist.length) { pdf.y -= 11; pdf.texto(pdf.m, pdf.y, 'Días anteriores a esta hora: ' + hist.slice(0, 7).map(h => `${diaLargo(h.dia).slice(0, 5)} ${kg(h.prom, 1)} kg`).join(' · '), { size: 7.5, color: [0.35, 0.35, 0.35], max: 523 }); }
+    pdf.y -= 6;
+    pdf.titulo('Por balanza', 10);
+    pdf.tabla([{ t: 'Balanza', w: 120 }, { t: 'Pesador', w: 170 }, { t: 'Entregas', w: 60, der: true }, { t: 'Kilos netos', w: 93, der: true }, { t: '% del total', w: 80, der: true }],
+      bal.map(b => ({ c: [b.balanza, [...b.pesadores].join(', '), String(b.n), kg(b.kg), totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) + '%' : ''] })).concat([{ c: ['Total', '', String(ps.length), kg(totKg), '100%'], estilo: 'total' }]));
+    pdf.titulo('Faltas', 10);
+    pdf.y -= 2; pdf.parrafo(txtFaltas, { size: 9, bold: !!nF, color: nF ? [0.7, 0.1, 0.1] : [0.1, 0.45, 0.2] });
+    if (sinDatosSp || sinDatosEsc) { pdf.y -= 11; pdf.texto(pdf.m, pdf.y, `(No se pudieron leer ${[sinDatosSp ? 'los sobrepesos' : '', sinDatosEsc ? 'los avisos de escalera' : ''].filter(Boolean).join(' ni ')} para este informe.)`, { size: 7.5, color: [0.35, 0.35, 0.35] }); }
+    pdf.y -= 8;
+    if (faltas.length) pdf.tabla([{ t: 'N°', w: 30, der: true }, { t: 'Nombre y apellido', w: 150 }, { t: 'Cuadrilla', w: 78 }, { t: 'Sobrepeso', w: 55, der: true }, { t: 'Antes de tiempo', w: 72, der: true }, { t: 'Esc. huerto', w: 52, der: true }, { t: 'Esc. carro', w: 48, der: true }, { t: 'Castigo', w: 38 }],
+      faltas.map(f => ({ c: [f.numero ? String(f.numero) : '', f.nombre, f.cuadrilla || '', f.sp ? String(f.sp) : '', f.tiempo ? String(f.tiempo) : '', f.huerto ? String(f.huerto) : '', f.carro ? String(f.carro) : '', f.castigo ? '+' + castigoPct + '%' : ''] })), { size: 8 });
     pdf.titulo('Por cuartel');
     pdf.tabla([{ t: 'Cuartel', w: 200 }, { t: 'Variedad', w: 160 }, { t: 'Entregas', w: 70, der: true }, { t: 'Kilos netos', w: 93, der: true }],
       cua.map(u => ({ c: [u.cuartel, u.variedad, String(u.n), kg(u.kg)] })).concat([{ c: ['Total', '', String(ps.length), kg(totKg)], estilo: 'total' }]));
-    pdf.titulo('Por pesador');
-    pdf.tabla([{ t: 'Pesador', w: 360 }, { t: 'Entregas', w: 70, der: true }, { t: 'Kilos netos', w: 93, der: true }],
-      pes.map(w => ({ c: [w.pesador, String(w.n), kg(w.kg)] })));
     pdf.titulo('Kilos por cosechero');
-    pdf.tabla([{ t: 'N°', w: 40, der: true }, { t: 'Nombre y apellido', w: 230 }, { t: 'Cuadrilla', w: 90 }, { t: 'Entregas', w: 70, der: true }, { t: 'Kilos netos', w: 93, der: true }],
-      cos.map(c => ({ c: [c.numero ? String(c.numero) : '', c.nombre, c.cuadrilla || '', String(c.n), kg(c.kg)] })).concat([{ c: ['', 'Total', '', String(ps.length), kg(totKg)], estilo: 'total' }]));
+    if (nF) { pdf.y -= 2; pdf.parrafo('Faltas: ' + LEYENDA, { size: 7, color: [0.35, 0.35, 0.35] }); pdf.y -= 8; }
+    pdf.tabla([{ t: 'N°', w: 34, der: true }, { t: 'Nombre y apellido', w: 205 }, { t: 'Cuadrilla', w: 80 }, { t: 'Entregas', w: 52, der: true }, { t: 'Kilos netos', w: 72, der: true }, { t: 'Faltas', w: 80 }],
+      cos.map(c => ({ c: [c.numero ? String(c.numero) : '', c.nombre, c.cuadrilla || '', String(c.n), kg(c.kg), marcaDe(llave(c.ps[0]))] })).concat([{ c: ['', 'Total', '', String(ps.length), kg(totKg), nF ? String(nF) : ''], estilo: 'total' }]));
     pdf.nueva();
     pdf.titulo('Detalle de cada entrega, por cosechero');
     const filas = [];
@@ -268,20 +364,30 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
 <h2 style="color:#8c1230;margin:0 0 4px">🍒 Cerezas · ${esc(fecha)}${cierre ? ' · cierre del día' : ''}</h2>
 <div style="color:#666;font-size:13px;margin-bottom:12px">Registro acumulado hasta las ${esc(hhmm)} (todo lo subido a la app por los celulares). Generado por ${esc(envia)}.</div>
 <div style="font-size:15px;margin-bottom:14px"><b>${esc(kg(totKg))} kg netos</b> · ${ps.length} entregas · ${cos.length} cosecheros · ${celulares} ${celulares === 1 ? 'celular' : 'celulares'}</div>
-${ps.length ? `<b>Por cuartel</b>${tablaH(['Cuartel', 'Variedad', '>Entregas', '>Kilos netos'], cua.map(u => filaH([u.cuartel, u.variedad, { n: u.n }, { n: kg(u.kg) }])))}
+${ps.length ? `<div style="background:#f7f3ef;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:14px"><b>Promedio por persona: ${esc(kg(prom, 1))} kg</b> <span style="color:#666;font-size:12px">(${cos.length} personas)</span><br><span style="color:${difHist == null ? '#666' : difHist >= 0 ? '#1a7a33' : '#b01c1c'}">${esc(txtComp)}</span><br>
+<b>Por balanza:</b> ${bal.map(b => `${esc(b.balanza)} ${esc(kg(b.kg, 1))} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}<br>
+<b style="color:${nF ? '#b01c1c' : '#1a7a33'}">${esc(txtFaltas)}</b></div>
+${faltas.length ? `<b>Personas con faltas</b>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Sobrepeso', '>Antes de tiempo', '>Esc. huerto', '>Esc. carro', 'Castigo'], faltas.map(f => filaH([{ n: f.numero || '' }, f.nombre, f.cuadrilla || '', { n: f.sp || '' }, { n: f.tiempo || '' }, { n: f.huerto || '' }, { n: f.carro || '' }, f.castigo ? '+' + castigoPct + '%' : ''])))}` : ''}
+<b>Por cuartel</b>${tablaH(['Cuartel', 'Variedad', '>Entregas', '>Kilos netos'], cua.map(u => filaH([u.cuartel, u.variedad, { n: u.n }, { n: kg(u.kg) }])))}
 ${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">${conObs.filter(p => p.anulada).length} anuladas, ${conObs.filter(p => p.obs && !p.anulada).length} corregidas y ${conObs.filter(p => p.aviso).length} antes de tiempo: el detalle está al final del PDF.</div>` : ''}
-<b>Kilos por cosechero</b>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos'], cos.map(c => filaH([{ n: c.numero || '' }, c.nombre, c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }])).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }], true)]))}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
+<b>Kilos por cosechero</b>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos', 'Faltas'], cos.map(c => filaH([{ n: c.numero || '' }, c.nombre, c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }, marcaDe(llave(c.ps[0]))])).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }, nF ? String(nF) : ''], true)]))}${nF ? `<div style="color:#666;font-size:12px;margin:-10px 0 14px">Faltas: ${esc(LEYENDA)}</div>` : ''}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
 <div style="color:#666;font-size:12px;border-top:1px solid #ddd;padding-top:8px">Adjuntos: <b>PDF</b> con el detalle de cada entrega de cada cosechero y <b>CSV</b> de respaldo (se abre en Excel). Si alguna vez se perdieran registros, ese CSV se puede volver a subir en Cerezas → Configuración → Respaldos → "Subir respaldo de un celular", sin duplicar nada.<br>Cada correo trae todo el día hasta esa hora: el último del día es el completo.</div></div>`;
-  const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros\n\n` + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg`).join('\n');
+  const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros\n` + (ps.length ? `Promedio por persona: ${kg(prom, 1)} kg · ${txtComp}\nPor balanza: ${bal.map(b => `${b.balanza} ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}\n${txtFaltas}\n` : '') + '\n' + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg${marcaDe(llave(c.ps[0])) ? ' · faltas ' + marcaDe(llave(c.ps[0])) : ''}`).join('\n');
 
   // WhatsApp (texto corto)
   const [, mes, d] = dia.split('-');
   let wsp = `🍒 Cerezas ${d}-${mes}${cierre ? ' · cierre del día' : ' · ' + hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros`;
+  if (ps.length) {
+    wsp += `\n👤 Promedio por persona: ${kg(prom, 1)} kg` + (difHist != null ? ` (${pctTxt(difHist)} vs ${hist.length === 1 ? 'el día anterior' : 'días anteriores'} a esta hora)` : '');
+    wsp += '\n⚖️ ' + bal.map(b => `${b.balanza}: ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 0 }) : 0}%)`).join(' · ');
+    wsp += `\n⚠️ ${txtFaltas}`;
+    if (faltas.length) wsp += '\n' + faltas.slice(0, 10).map(f => `${f.numero ? '#' + f.numero + ' ' : ''}${f.nombre}: ${marca(f)}`).join('\n') + (faltas.length > 10 ? `\n(+${faltas.length - 10} más en el PDF)` : '') + `\n(${LEYENDA})`;
+  }
   if (cua.length) wsp += '\n' + cua.slice(0, 8).map(u => `${u.cuartel}${u.variedad ? ' ' + u.variedad : ''}: ${kg(u.kg, 1)} kg`).join('\n') + (cua.length > 8 ? `\n(+${cua.length - 8} cuarteles más)` : '');
 
   const base = `cerezas_${dia}_${hhmm.replace(':', '')}`;
   return {
-    dia, n: ps.length, nTotal: todas.length, kg: totKg, cosecheros: cos.length, celulares, hhmm,
+    dia, n: ps.length, nTotal: todas.length, kg: totKg, cosecheros: cos.length, celulares, hhmm, prom: r2(prom), promHist: promHist == null ? null : r2(promHist), faltas: nF,
     asunto: `🍒 Cerezas ${fecha}${cierre ? ' · cierre del día' : ' · hasta las ' + hhmm}: ${kg(totKg)} kg, ${ps.length} entregas`,
     html, texto, wsp, pdf: pdfBuf, nombrePdf: base + '.pdf', csv: Buffer.from(csv, 'utf8'), nombreCsv: base + '_respaldo.csv',
   };
