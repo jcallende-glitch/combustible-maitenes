@@ -203,10 +203,11 @@ class Pdf {
     this.ops.push(`${col.map(n2).join(' ')} rg BT /${bold ? 'F2' : 'F1'} ${size} Tf ${n2(x)} ${n2(y)} Td ${cadenaPdf(s)} Tj ET`);
   }
   rect(x, y, w, h, gris) { this.ops.push(`${n2(gris)} g ${n2(x)} ${n2(y)} ${n2(w)} ${n2(h)} re f`); }
+  rectColor(x, y, w, h, col) { this.ops.push(`${col.map(n2).join(' ')} rg ${n2(x)} ${n2(y)} ${n2(w)} ${n2(h)} re f`); }
   linea(x1, y1, x2, y2, gris = 0.8, grosor = 0.5) { this.ops.push(`${n2(gris)} G ${n2(grosor)} w ${n2(x1)} ${n2(y1)} m ${n2(x2)} ${n2(y2)} l S`); }
   // Si no caben h puntos más en la página, salta a una nueva
   espacio(h) { if (this.y - h < this.m + 18) { this.nueva(); return true; } return false; }
-  // Tabla con encabezado repetido en cada página. cols: [{ t, w, der }]; filas: { c: [...], estilo: 'grupo' | 'sub' | 'total' }
+  // Tabla con encabezado repetido en cada página. cols: [{ t, w, der }]; filas: { c: [...], estilo: 'grupo' | 'sub' | 'total', rojo }
   tabla(cols, filas, o = {}) {
     const size = o.size || 8.5, alto = size + 5.5, x0 = this.m;
     const enc = () => {
@@ -220,8 +221,9 @@ class Pdf {
       const total = cols.reduce((a, c) => a + c.w, 0), bold = !!f.estilo;
       if (f.estilo === 'grupo') this.rect(x0, this.y - alto + 2, total, alto, 0.95);
       if (f.estilo === 'total') this.rect(x0, this.y - alto + 2, total, alto, 0.9);
+      if (f.rojo) this.rectColor(x0, this.y - alto + 2, total, alto, [0.99, 0.91, 0.91]);
       if (f.estilo === 'grupo' && f.texto) this.texto(x0 + 3, this.y - alto + 5.5, f.texto, { size, bold: true, max: total - 6 });
-      else { let x = x0; cols.forEach((c, i) => { const v = f.c[i]; if (v !== '' && v != null) this.texto(c.der ? x + c.w - 3 : x + 3, this.y - alto + 5.5, v, { size, bold, der: c.der, max: c.w - 6 }); x += c.w; }); }
+      else { let x = x0; cols.forEach((c, i) => { const v = f.c[i]; if (v !== '' && v != null) this.texto(c.der ? x + c.w - 3 : x + 3, this.y - alto + 5.5, v, { size, bold: bold || !!f.rojo, der: c.der, max: c.w - 6, color: f.rojo ? [0.69, 0.11, 0.11] : undefined }); x += c.w; }); }
       this.y -= alto;
       if (f.estilo === 'sub') { this.linea(x0, this.y + 1.5, x0 + total, this.y + 1.5, 0.6, 0.6); this.y -= 3; }
     });
@@ -313,8 +315,8 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   ps.filter(p => p.desbloqueo).forEach(p => { falDe(llave(p), p.nombre, p.numero, p.cuadrilla).desb++; });   // tiempo desbloqueado con causa: se informa, no es falta
   (ex.escaleras || []).forEach(a => { const f = falDe(a.cosecheroId, a.nombre, a.numero, a.cuadrilla); if (a.tipo === 'carro') f.carro++; else f.huerto++; });
   // Entregas a menos de X min de la anterior de la misma persona (todas las balanzas), aunque el tiempo mínimo esté apagado
-  const tCfg = aj.tiempo || {}, X = tCfg.alertaMin == null ? 10 : Number(tCfg.alertaMin) || 0, rapidas = [];
-  if (X > 0) cos.forEach(c => c.ps.forEach((p, i) => { if (!i) return; const ant = c.ps[i - 1], gap = ((p.ts || 0) - (ant.ts || 0)) / 60000; if (gap < X) { rapidas.push({ c, p, ant, gap }); falDe(llave(p), c.nombre, c.numero, c.cuadrilla).rap++; } }));
+  const tCfg = aj.tiempo || {}, X = tCfg.alertaMin == null ? 10 : Number(tCfg.alertaMin) || 0, rapidas = [], gapDe = new Map(), rapSet = new Set();
+  cos.forEach(c => c.ps.forEach((p, i) => { if (!i) return; const ant = c.ps[i - 1], gap = ((p.ts || 0) - (ant.ts || 0)) / 60000; gapDe.set(p, gap); if (X > 0 && gap < X) { rapidas.push({ c, p, ant, gap }); rapSet.add(p); falDe(llave(p), c.nombre, c.numero, c.cuadrilla).rap++; } }));
   const fmtMinI = m => (Math.round(m * 10) / 10).toLocaleString('es-CL', { maximumFractionDigits: 1 });
   const faltas = [...fal.entries()].map(([k, f]) => Object.assign({ k, castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
   const totF = faltas.reduce((t, f) => ({ sp: t.sp + f.sp, tiempo: t.tiempo + f.tiempo, huerto: t.huerto + f.huerto, carro: t.carro + f.carro, desb: t.desb + f.desb, rap: t.rap + f.rap, castigo: t.castigo + (f.castigo ? 1 : 0) }), { sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0, rap: 0, castigo: 0 });
@@ -383,13 +385,14 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
       cos.map(c => ({ c: [c.numero ? String(c.numero) : '', c.nombre, c.cuadrilla || '', String(c.n), kg(c.kg), marcaDe(llave(c.ps[0]))] })).concat([{ c: ['', 'Total', '', String(ps.length), kg(totKg), nF ? String(nF) : ''], estilo: 'total' }]));
     pdf.nueva();
     pdf.titulo('Detalle de cada entrega, por cosechero');
+    pdf.y -= 2; pdf.texto(pdf.m, pdf.y, `"Desde ant." = minutos desde su entrega anterior (cualquier balanza).${X > 0 ? ` En rojo: a menos de ${X} min de la anterior.` : ''}`, { size: 7.5, color: X > 0 && rapidas.length ? [0.69, 0.11, 0.11] : [0.35, 0.35, 0.35], max: 523 }); pdf.y -= 8;
     const filas = [];
     cos.forEach(c => {
       filas.push({ estilo: 'grupo', texto: etiqueta(c) + (c.cuadrilla ? ' · cuadrilla ' + c.cuadrilla : '') });
-      c.ps.forEach(p => filas.push({ c: [horaChile(p.ts, true) + (p.obs ? ' *' : '') + (p.aviso ? ' !' : ''), p.cuartel || '', p.envase || '', kg(p.bruto), gramos(p.tara), kg(p.neto), p.pesador || ''] }));
-      filas.push({ c: ['', '', `${c.n} ${c.n === 1 ? 'entrega' : 'entregas'}`, '', '', kg(c.kg), ''], estilo: 'sub' });
+      c.ps.forEach(p => filas.push({ c: [horaChile(p.ts, true) + (p.obs ? ' *' : '') + (p.aviso ? ' !' : ''), p.cuartel || '', p.envase || '', kg(p.bruto), gramos(p.tara), kg(p.neto), gapDe.has(p) ? fmtMinI(gapDe.get(p)) : '', p.pesador || ''], rojo: rapSet.has(p) }));
+      filas.push({ c: ['', '', `${c.n} ${c.n === 1 ? 'entrega' : 'entregas'}`, '', '', kg(c.kg), '', ''], estilo: 'sub' });
     });
-    pdf.tabla([{ t: 'Hora', w: 52 }, { t: 'Cuartel', w: 110 }, { t: 'Envase', w: 90 }, { t: 'Bruto kg', w: 58, der: true }, { t: 'Tara', w: 52, der: true }, { t: 'Neto kg', w: 58, der: true }, { t: 'Pesador', w: 103 }], filas, { size: 8 });
+    pdf.tabla([{ t: 'Hora', w: 52 }, { t: 'Cuartel', w: 95 }, { t: 'Envase', w: 80 }, { t: 'Bruto kg', w: 55, der: true }, { t: 'Tara', w: 48, der: true }, { t: 'Neto kg', w: 55, der: true }, { t: 'Desde ant.', w: 50, der: true }, { t: 'Pesador', w: 88 }], filas, { size: 8 });
   }
   if (conObs.length) {
     pdf.titulo('Observaciones: correcciones, anuladas, tiempos desbloqueados y entregas antes de tiempo');
