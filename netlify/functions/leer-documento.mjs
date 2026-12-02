@@ -341,6 +341,45 @@ const HERRAMIENTA_MATERIALES = {
     required: ['legible', 'items'],
   },
 };
+// ── Cerezas → Liquidación: guía de despacho de la fruta, recepción en la planta y resultado del proceso ──
+const HERRAMIENTA_FRUTA = {
+  name: 'registrar_documento_fruta',
+  description: 'Registra los datos de un documento de la fruta de un huerto de cerezas: guía de despacho, recepción en la planta o resultado del proceso (packing).',
+  input_schema: {
+    type: 'object',
+    properties: {
+      legible: { type: 'boolean', description: 'false si la imagen no permite leer el documento' },
+      tipo_documento: { type: 'string', enum: ['guia_despacho', 'recepcion', 'proceso', 'otro'], description: 'guia_despacho: la fruta sale del huerto; recepcion: la planta o exportadora recibe (romana, recepción de fruta); proceso: resultado del proceso o packing (exportable, comercial, desecho, cajas, calibres)' },
+      numero_documento: { type: 'string', description: 'Folio o N° del documento (guía, recepción, lote o proceso)' },
+      fecha: { type: 'string', description: 'Fecha del documento AAAA-MM-DD' },
+      emisor: { type: 'string', description: 'Quien emite el documento' },
+      rut_emisor: { type: 'string' },
+      destinatario: { type: 'string', description: 'Destinatario (guía) o productor (recepción y proceso)' },
+      rut_destinatario: { type: 'string' },
+      planta: { type: 'string', description: 'Planta, packing o exportadora que recibe o procesa' },
+      guias: { type: 'array', items: { type: 'string' }, description: 'N° de las guías de despacho que menciona (en una guía, su propio folio)' },
+      especie: { type: 'string' },
+      variedad: { type: 'string' },
+      kilos: { type: 'number', description: 'Kilos netos de fruta: despachados (guía), recibidos (recepción) o procesados (proceso). No incluir el peso de los envases si se distingue.' },
+      kilos_brutos: { type: 'number' },
+      bins: { type: 'number', description: 'Cantidad de bins' },
+      bandejas: { type: 'number', description: 'Cantidad de bandejas o totes' },
+      kilos_exportables: { type: 'number', description: 'Proceso: kilos exportables (de exportación)' },
+      kilos_comercial: { type: 'number', description: 'Proceso: kilos comercial, mercado nacional o pre-calibre' },
+      kilos_desecho: { type: 'number', description: 'Proceso: kilos de desecho, descarte o merma' },
+      porcentaje_exportable: { type: 'number', description: 'Proceso: % exportable tal como figura (0 a 100)' },
+      cajas: { type: 'number', description: 'Proceso: cajas embaladas' },
+      calibres: { type: 'string', description: 'Proceso: resumen de calibres tal como figura (ej. "J 20%, XL 35%, L 30%")' },
+      observaciones: { type: 'string' },
+    },
+    required: ['legible', 'tipo_documento'],
+  },
+};
+const PROMPT_FRUTA = `Lee este documento chileno de la fruta de un huerto de cerezas (Agrícola Los Pastores) y registra sus datos llamando a la herramienta registrar_documento_fruta.
+- Puede ser una guía de despacho (la fruta sale del huerto), una recepción de fruta en la planta o exportadora (romana), o el resultado del proceso o packing (exportable, comercial, desecho, cajas, calibres).
+- "kilos" son los kilos netos de fruta del documento. En una guía, los kilos de cerezas; en una recepción, los netos recibidos; en un proceso, los procesados.
+- Anota en "guias" los números de guía de despacho que aparecen. En una guía, su propio folio.
+- Escribe los números sin puntos de miles (1.250 kg = 1250). No inventes datos: si algo no se lee, déjalo vacío.`;
 const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de despacho) de un huerto de cerezas y registra los MATERIALES o ENVASES que se trasladan: bins, bandejas, arneses de cosecha, capachos, cajas, pallets, escaleras, etc.
 - Registra emisor y destinatario con su RUT tal como figuran, el N° (folio) y la fecha.
 - Cada línea de materiales va en items con su cantidad de unidades. Si una línea es fruta (ej. "cerezas 1.250 kg") pero dice cuántos bins o bandejas lleva, registra esos envases como material (ej. 35 Bins) y marca la fruta en kilos como es_material false.
@@ -357,7 +396,7 @@ export default async function handler(request) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'Solicitud inválida' }, 400); }
   const { usuario, pin, imagenes } = body || {};
-  if (!(await pinValido(usuario, pin, env, body && body.modo === 'materiales'))) return json({ error: 'No autorizado' }, 401);
+  if (!(await pinValido(usuario, pin, env, body && (body.modo === 'materiales' || body.modo === 'fruta')))) return json({ error: 'No autorizado' }, 401);
   if (body.modo === 'materiales') {
     const docs = body.documentos;
     if (!Array.isArray(docs) || !docs.length || docs.length > 3) return json({ error: 'Envía entre 1 y 3 fotos o PDF' }, 400);
@@ -383,6 +422,32 @@ export default async function handler(request) {
       msgs = [...msgs, { role: 'assistant', content: d6.content || [] }, { role: 'user', content: 'Registra los datos de la guía llamando a la herramienta registrar_guia_materiales.' }];
     }
     return json({ error: 'No se pudo leer la guía' }, 502);
+  }
+  if (body.modo === 'fruta') {
+    const docs = body.documentos;
+    if (!Array.isArray(docs) || !docs.length || docs.length > 3) return json({ error: 'Envía entre 1 y 3 fotos o PDF' }, 400);
+    let tot = 0; const cont = [];
+    for (const du of docs) {
+      const m = /^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(du || '');
+      if (!m) return json({ error: 'Formato no válido (PDF o imagen)' }, 400);
+      tot += m[2].length * 0.75; if (tot > MAX_BYTES_TOTAL) return json({ error: 'Los archivos pesan demasiado' }, 413);
+      cont.push(m[1] === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: m[1], data: m[2] } } : { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    }
+    const tipo = ['guia_despacho', 'recepcion', 'proceso'].includes(body.tipo) ? body.tipo : '';
+    cont.push({ type: 'text', text: PROMPT_FRUTA + (tipo ? `\n\nQuien lo sube dice que es: ${tipo === 'guia_despacho' ? 'una guía de despacho' : tipo === 'recepcion' ? 'una recepción en la planta' : 'el resultado del proceso'}.` : '') });
+    let msgs = [{ role: 'user', content: cont }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r7;
+      try {
+        r7 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 6000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_FRUTA], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r7.ok) { let d = ''; try { const e = await r7.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r7.status + ')' + d }, 502); }
+      const d7 = await r7.json(), u7 = (d7.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_documento_fruta');
+      if (u7) return json({ ok: true, doc: u7.input });
+      msgs = [...msgs, { role: 'assistant', content: d7.content || [] }, { role: 'user', content: 'Registra los datos del documento llamando a la herramienta registrar_documento_fruta.' }];
+    }
+    return json({ error: 'No se pudo leer el documento' }, 502);
   }
   if (body.modo === 'ingredientes') {
     const prods = (Array.isArray(body.productos) ? body.productos : []).map(x => String((x && x.nombre) || '').trim().slice(0, 120)).filter(Boolean).slice(0, 8);
