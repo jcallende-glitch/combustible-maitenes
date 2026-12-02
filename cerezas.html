@@ -145,6 +145,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 
 <main>
   <div id="compat"></div>
+  <div id="avisoVersion" class="aviso amarillo" style="display:none"></div>
   <div id="sinConexion" class="aviso amarillo" style="display:none">Sin internet: se trabaja con lo guardado en este celular. Los cambios se suben solos al volver la señal.</div>
 
   <!-- ═══════════════ PESAR ═══════════════ -->
@@ -561,7 +562,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.25';
+const VERSION = '3.26';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -3716,6 +3717,68 @@ function registrarSW() {
   navigator.serviceWorker.addEventListener('controllerchange', () => pintarSinRed());
   navigator.serviceWorker.ready.then(() => setTimeout(pintarSinRed, 1500)).catch(() => {});
 }
+// ── Actualización automática ──
+// Con internet la app revisa si hay una versión nueva: al abrir, al volver la señal, al volver a la app y cada 15 min
+// (la revisión es liviana: si no cambió, el servidor contesta "sin cambios" y no se baja de nuevo). Si hay una nueva, se
+// actualiza sola cuando no se está haciendo nada: nadie esperando bandeja, balanza vacía, sin ventanas abiertas ni
+// escribiendo y 1 minuto sin tocar la pantalla. Si no, muestra el aviso con "Actualizar ahora". No se pierde nada:
+// las pesadas y los cambios quedan guardados en el celular, y la balanza por Bluetooth clásico se reconecta sola.
+const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
+let verNueva = '', verRevisada = 0, ultToque = Date.now();
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { ultToque = Date.now(); }, true));
+const SS = { get(k) { try { return JSON.parse(sessionStorage.getItem('cerezas_' + k) || 'null'); } catch (e) { return null; } }, set(k, v) { try { v == null ? sessionStorage.removeItem('cerezas_' + k) : sessionStorage.setItem('cerezas_' + k, JSON.stringify(v)); } catch (e) {} } };
+async function revisarVersion() {
+  if (!navigator.onLine || !/^https?:$/.test(location.protocol)) return;
+  try {
+    const r = await fetch('/cerezas.html', { cache: 'no-cache' }); if (!r.ok) return;
+    const m = /const VERSION = '([\d.]+)'/.exec(await r.text()); if (!m) return;
+    verRevisada = Date.now();
+    if (cmpVer(m[1], VERSION) > 0) { verNueva = m[1]; pintarAvisoVersion(); intentarActualizar(); }
+  } catch (e) {}
+}
+function ocupadoParaActualizar() {
+  if (!sesion) return '';
+  if (est.cos || est.fase === 'qr') return 'hay un cosechero esperando bandeja';
+  if (ult && netoDe(ult) >= (Number(aj().umbral) || 0.5)) return 'hay peso en la balanza';
+  if ($('capa-hoja').classList.contains('on')) return 'hay una ventana abierta';
+  if (typeof matB !== 'undefined' && matB) return 'se está registrando una guía';
+  const a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !/^(checkbox|radio|button)$/.test(a.type || '')) return 'se está escribiendo';
+  if (Date.now() - ultToque < 60000) return 'se está usando';
+  return '';
+}
+// Con balanza BLE en un Chrome que no la reconecta sola, no se actualiza sin avisar (habría que volver a conectarla a mano)
+const bleSinReconexion = () => con.modo === 'BLE' && !(navigator.bluetooth && typeof navigator.bluetooth.getDevices === 'function');
+function intentarActualizar() {
+  if (!verNueva || bleSinReconexion()) return;
+  const prev = SS.get('actualizando');
+  if (prev && prev.v === verNueva && Date.now() - prev.ts < 10 * 60000) return;      // ya se intentó y no tomó la nueva: queda el botón
+  if (ocupadoParaActualizar()) return;
+  actualizarYa(true);
+}
+function actualizarYa(sola) {
+  const v = document.querySelector('.vista.on');
+  SS.set('actualizando', { v: verNueva, ts: Date.now(), vista: v ? v.id.replace(/^v-/, '') : 'pesar', sola: !!sola });
+  toast('Actualizando la app a la versión ' + verNueva + '…');
+  setTimeout(() => location.reload(), sola ? 1200 : 300);
+}
+function pintarAvisoVersion() {
+  const el = $('avisoVersion'); if (!el) return;
+  if (!verNueva) { el.style.display = 'none'; return; }
+  const ble = bleSinReconexion();
+  el.style.display = '';
+  el.innerHTML = `<div class="fila" style="align-items:center;gap:10px"><div style="flex:1;min-width:0">🔄 Hay una versión nueva de la app (v${esc(verNueva)}). ${ble ? 'Actualiza cuando no estés pesando (después vuelve a conectar la balanza).' : 'Se actualiza sola cuando no estés pesando.'}</div><button class="btn chico pri" onclick="actualizarYa()">Actualizar ahora</button></div>`;
+}
+function despuesDeActualizar() {
+  const a = SS.get('actualizando'); if (!a) return;
+  if (cmpVer(VERSION, a.v) >= 0) {
+    SS.set('actualizando', null);
+    setTimeout(() => { toast('✓ App actualizada a la versión ' + VERSION); if (sesion && a.vista && a.vista !== 'pesar') verVista(a.vista); }, 400);
+  }
+}
+setInterval(intentarActualizar, 20000);
+setInterval(revisarVersion, 15 * 60000);
+window.addEventListener('online', () => setTimeout(revisarVersion, 3000));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - verRevisada > 60000) revisarVersion(); });
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); pedirInstalar = e; pintarSinRed(); });
 window.addEventListener('appinstalled', () => { pedirInstalar = null; toast('✓ Instalada: busca el ícono 🍒 Cerezas en el celular'); pintarSinRed(); });
 async function instalarApp() {
@@ -3748,6 +3811,7 @@ async function pintarSinRed() {
       cosecheros.length ? `✅ ${pl(activos, 'cosechero activo', 'cosecheros activos')}, ${pl(cfgC.cuarteles.filter(c => c.activo !== false).length, 'cuartel', 'cuarteles')} y ${pl(cfgC.envases.filter(e => e.activo !== false).length, 'envase', 'envases')} guardados${cTs ? ` (al ${fechaCorta(cTs)})` : ''}` : '⚠️ Todavía no hay cosecheros guardados en este celular',
       `${/^protegido/.test(almacenamiento) ? '✅' : 'ℹ️'} Almacenamiento ${almacenamiento || '—'}`,
       comoApp() ? '✅ Abierta como app (ícono 🍒 Cerezas)' : 'ℹ️ Conviene instalarla como app para abrirla con un toque: menú ⋮ de Chrome → "Instalar app"',
+      verNueva ? `🔄 Versión ${VERSION}: hay una nueva (${esc(verNueva)}), se actualiza sola cuando no estés pesando` : `✅ Versión ${VERSION}${verRevisada ? ' · al día (revisada ' + hora(verRevisada).slice(0, 5) + ')' : ''}. Con internet se actualiza sola`,
       'Sin señal las pesadas quedan en el celular y se suben solas al volver internet (WiFi o datos).'
     ].map(x => `<div>${x}</div>`).join('');
   } finally { pintandoSinRed = false; }
@@ -3790,7 +3854,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, ordenarNumeros, numFicha, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
-  cerrarCamara, camForm, instalarApp, prepararSinRed, desbloquearTiempo,
+  cerrarCamara, camForm, instalarApp, actualizarYa, prepararSinRed, desbloquearTiempo,
   escCamara, escManual, guardarEscalera, buscarEscalera, avisoEscalera, guardarEscalerasCfg, pdfEscaleras,
   matFotoElegida, matManual, leerGuiaIA, difMat, lineaMat, quitarLineaMat, guardarMat, verFotoMat, anularMat, excelMateriales, pdfMateriales, quienMat, agregarMaterial, quitarMaterial, pintarMatForm, matAMano });
 
@@ -3802,6 +3866,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   const conPase = await usarPase();
   if (!conPase && sesion) { $('capa-login').classList.remove('on'); pintarSesion(); suscribir(); latido(); reconectarSola(); }
   if (sesion) programarSubida();
+  despuesDeActualizar(); setTimeout(revisarVersion, 6000);
 })();
 </script>
 <script>
