@@ -565,7 +565,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.29';
+const VERSION = '3.30';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2068,7 +2068,10 @@ function resumenRep(ps) {
   const pctTxt = v => (v >= 0 ? '+' : '') + v.toLocaleString('es-CL', { maximumFractionDigits: 1 }) + '%';
   const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const txtComp = !comp ? '' : comp.n ? `${pctTxt(comp.dif)} frente al promedio de ${comp.n} ${comp.n === 1 ? 'día anterior' : 'días anteriores'} hasta las ${hhmm(comp.min)} (${fmtKg(comp.ph, 1)} kg por persona)` : 'Todavía no hay días anteriores guardados para comparar a esta hora.';
-  return { kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, X, rapidas, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
+  // Indicadores: llenado de bandeja = minutos entre entregas de cada persona (las pausas más largas que "maxMin" no cuentan)
+  const pausa = Number((aj().tiempo || {}).maxMin) || 60, gaps = ps.filter(p => p._gap != null && p._gap >= 0 && p._gap <= pausa).map(p => p._gap);
+  const llenado = gaps.length ? gaps.reduce((a, g) => a + g, 0) / gaps.length : null, kgBandeja = ps.length ? kg / ps.length : 0;
+  return { kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, X, rapidas, llenado, kgBandeja, pausa, n: ps.length, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
 }
 // Celulares de pesaje: a qué hora subió cada uno por última vez y cuántos minutos antes de este reporte (pedido de JC,
 // 02-12-2026). Solo si el reporte incluye hoy. Se toman los celulares que pesaron hoy o tienen balanza.
@@ -2094,6 +2097,18 @@ function celularesPdf(d) {
   seccionPdf(d, `Última subida de cada celular (PDF generado a las ${hh(ahora)})`);
   tablaPdf(d, ['Pesador', 'Celular', 'Última subida', 'Antes de este PDF', 'Por subir'], L.map(c => [c.pesador || '—', c.nombre, c.sub ? hh(c.sub) : 'no ha subido hoy', c.sub ? txtMinAntes(c.min) : '', c.pend ? { content: String(c.pend), styles: { textColor: [176, 28, 28], fontStyle: 'bold' } } : 'nada']), { columnStyles: der([4]) });
   d.setFontSize(7.5); d.setTextColor(110); d.text('Lo que un celular pesó después de su última subida todavía no está en este PDF.', 36, d.__y - 8); d.setTextColor(20); d.__y += 12;
+}
+function kpisRep(R) {
+  return [[R.varios ? 'Kilos cosechados (período)' : 'Kilos cosechados', fmtKg(R.kg) + ' kg'], [R.varios ? 'Promedio por persona/día' : 'Promedio por persona', fmtKg(R.prom, 1) + ' kg'], ['Llenado de bandeja', R.llenado != null ? fmtMin(R.llenado) + ' min' : '—'], ['Kg por bandeja', fmtKg(R.kgBandeja) + ' kg']];
+}
+function htmlKpis(R) {
+  return `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 8px">${kpisRep(R).map(([t, v]) => `<div style="background:#fff;border:1px solid var(--borde);border-radius:10px;padding:8px 10px"><div class="nota" style="margin:0">${esc(t)}</div><div style="font-size:20px;font-weight:800">${esc(v)}</div></div>`).join('')}</div>`;
+}
+function kpisPdf(d, R) {
+  const W = d.internal.pageSize.getWidth() - 72, w = (W - 3 * 8) / 4, y = d.__y;
+  kpisRep(R).forEach(([t, v], i) => { const x = 36 + i * (w + 8); d.setFillColor(242, 239, 235); d.roundedRect(x, y, w, 34, 3, 3, 'F'); d.setFont('helvetica', 'normal'); d.setFontSize(7.5); d.setTextColor(90); d.text(t, x + 7, y + 12); d.setFont('helvetica', 'bold'); d.setFontSize(13); d.setTextColor(20); d.text(v, x + 7, y + 27); });
+  d.setFont('helvetica', 'normal'); d.setFontSize(7.5); d.setTextColor(110);
+  d.text(`${R.n} entregas · llenado de bandeja = minutos entre entregas de cada persona (no cuenta pausas de más de ${R.pausa} min)`, 36, y + 46); d.setTextColor(20); d.__y = y + 62;
 }
 function htmlResumenRep(R) {
   const t = (cab, filas) => `<div style="overflow-x:auto;margin-top:6px"><table><thead><tr>${cab.map(c => `<th${c[0] === '>' ? ' class="n"' : ''}>${esc(c.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
@@ -2128,7 +2143,7 @@ function pintarReporte() {
   const tabla = (cab, filas) => `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>${cab.map(c => `<th${c[0] === '>' ? ' class="n"' : ''}>${esc(c.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
   const R = ps.length ? resumenRep(ps) : null;
   $('repRes').innerHTML = `<div class="aviso ${ps.length ? 'verde' : 'amarillo'}" style="margin-bottom:6px"><b>${fmtKg(kg)} kg netos</b> · ${ps.length} entregas · ${g.length} cosecheros<br><span style="font-size:12px">${esc(descFiltros())}${anul ? ` · ${anul} anuladas no suman` : ''}${rep.sinApp ? ' · <b>sin señal: solo lo de este celular</b>' : ''}</span></div>`
-    + htmlCelRep() + (R ? htmlResumenRep(R) : '')
+    + (R ? htmlKpis(R) : '') + htmlCelRep() + (R ? htmlResumenRep(R) : '')
     + (dias.length > 1 ? '<b>Por día</b>' + tabla(['Día', '>Entregas', '>Cosecheros', '>Kilos'], dias.map(x => `<tr><td>${esc(diaSem(x.k))}</td><td class="n">${x.n}</td><td class="n">${x.cos.size}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
     + (cua.length ? '<div style="margin-top:10px"><b>Por cuartel</b></div>' + tabla(['Cuartel · variedad', '>Entregas', '>Kilos'], cua.map(x => `<tr><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
     + (g.length ? '<div style="margin-top:10px"><b>Kilos por cosechero</b> <span class="nota">(toca uno para ver solo el suyo)</span></div>' + tabla(['>N°', 'Cosechero', 'Cuadrilla', '>Entregas', '>Kilos', '>Prom. entre', 'Faltas'],
@@ -2296,7 +2311,7 @@ function pdfResumen(J) {
   const ps = filtrarRep(), g = agrupar(ps), kg = ps.reduce((a, p) => a + p.neto, 0);
   if (!ps.length) { toast('No hay pesadas con estos filtros'); return null; }
   const d = nuevoPdf(J, 'Resumen de kilos', descFiltros() + ` · ${fmtKg(kg)} kg netos · ${ps.length} entregas · ${g.length} cosecheros`), R = resumenRep(ps);
-  celularesPdf(d); resumenPdf(d, R);
+  kpisPdf(d, R); celularesPdf(d); resumenPdf(d, R);
   const dias = sumar(ps, p => p.dia).sort((a, b) => a.k < b.k ? -1 : 1);
   if (dias.length > 1) { seccionPdf(d, 'Por día'); tablaPdf(d, ['Día', 'Entregas', 'Cosecheros', 'Kilos netos'], dias.map(x => [diaSem(x.k), x.n, x.cos.size, fmtKg(x.kg)]).concat([filaTotal(['Total', ps.length, g.length, fmtKg(kg)])]), { columnStyles: der([1, 2, 3]) }); }
   seccionPdf(d, 'Por cuartel');
@@ -2312,6 +2327,7 @@ function pdfDetalle(J) {
   const uno = g.length === 1, varios = rep.d1 !== rep.d2;
   const d = nuevoPdf(J, uno ? `Entregas de ${g[0].numero ? '#' + g[0].numero + ' ' : ''}${g[0].nombre}` : 'Detalle de entregas por cosechero', descFiltros() + (uno && g[0].rut ? ' · RUT ' + g[0].rut : ''));
   const R = resumenRep(ps.filter(p => !p.anulada));
+  if (R.n) kpisPdf(d, R);
   if (!uno) { celularesPdf(d); resumenPdf(d, R); seccionPdf(d, 'Detalle de cada entrega'); }
   if (R.X > 0 && R.rapidas.length) { d.setFontSize(7.5); d.setTextColor(176, 28, 28); d.text(`En rojo: entrega a menos de ${R.X} min de la anterior de la misma persona (cualquier balanza).`, 36, d.__y + 2); d.setTextColor(20); d.__y += 10; }
   const cab = [...(varios ? ['Fecha'] : []), 'Hora', 'Cuartel', 'Envase', 'Bruto kg', 'Tara', 'Neto kg', 'Pesador', 'Obs.'], nc = cab.length, o = varios ? 1 : 0, body = [];
