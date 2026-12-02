@@ -145,6 +145,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 
 <main>
   <div id="compat"></div>
+  <div id="avisoVersion" class="aviso amarillo" style="display:none"></div>
   <div id="sinConexion" class="aviso amarillo" style="display:none">Sin internet: se trabaja con lo guardado en este celular. Los cambios se suben solos al volver la señal.</div>
 
   <!-- ═══════════════ PESAR ═══════════════ -->
@@ -237,7 +238,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <h2><span>➕ Registrar guía</span></h2>
       <div class="nota">Saca una foto de la guía: la IA lee los datos y los revisas antes de guardar. Las guías emitidas por Los Pastores son <b>salidas</b>; las demás, <b>recepciones</b>.</div>
       <input type="file" id="matFoto" accept="image/*" capture="environment" style="display:none" onchange="matFotoElegida(this)">
-      <div class="fila" style="margin-top:10px"><button class="btn verde btn-l" onclick="document.getElementById('matFoto').click()">📷 Foto de la guía</button><button class="btn btn-l" onclick="matManual()">✍️ A mano</button></div>
+      <input type="file" id="matPdf" accept="application/pdf,.pdf" style="display:none" onchange="matPdfElegido(this)">
+      <div class="fila" style="margin-top:10px"><button class="btn verde btn-l" onclick="document.getElementById('matFoto').click()">📷 Foto de la guía</button><button class="btn verde btn-l" onclick="document.getElementById('matPdf').click()">📄 PDF de la guía</button><button class="btn btn-l" onclick="matManual()">✍️ A mano</button></div>
       <div id="matForm" style="margin-top:10px"></div>
     </div>
     <div class="card">
@@ -561,7 +563,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.25';
+const VERSION = '3.26';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -3098,7 +3100,7 @@ function pintarMateriales() {
       <div class="t">${m.tipo === 'salida' ? 'Salida a' : 'Entrada de'} ${esc(m.contraparte || '(sin dato)')}${m.anulado ? '<span class="chip">anulada</span>' : ''}${m.diferencia ? '<span class="chip rojo">diferencia</span>' : ''}</div>
       <div class="s">${(m.items || []).map(it => `<b>${fmtN(it.cantidad)}</b> ${esc(it.material)}${it.cantidadGuia != null && it.cantidadGuia !== it.cantidad ? ` <span style="color:var(--rojo)">⚠️ guía ${fmtN(it.cantidadGuia)}</span>` : ''}`).join(' · ')}</div>
       <div class="s">${m.fecha ? diaCorto(m.fecha) : ''}${m.guia ? ' · Guía N° ' + esc(m.guia) : ' · sin guía'} · ${esc(m.por || '')}${m.origen === 'ia' ? ' · leída con IA' : ''}${m._local ? ' · ⏳ sin subir' : ''}${m.transporte ? ' · 🚚 ' + esc(m.transporte) : ''}${m.obs ? '<br>📝 ' + esc(m.obs) : ''}</div></div>
-      <div class="fila" style="flex:none;flex-direction:column;gap:4px">${m.foto ? `<button class="btn chico" onclick="verFotoMat('${esc(m.id)}')">📷</button>` : ''}${esAdmin() ? `<button class="btn chico" onclick="anularMat('${esc(m.id)}')">${m.anulado ? '↩️' : '🚫'}</button>` : ''}</div></div>`).join('')
+      <div class="fila" style="flex:none;flex-direction:column;gap:4px">${m.foto ? `<button class="btn chico" onclick="verFotoMat('${esc(m.id)}')">${m.pdf ? '📄' : '📷'}</button>` : ''}${esAdmin() ? `<button class="btn chico" onclick="anularMat('${esc(m.id)}')">${m.anulado ? '↩️' : '🚫'}</button>` : ''}</div></div>`).join('')
     + (l.length > 80 ? `<div class="nota">… y ${l.length - 80} más (en el Excel están todas)</div>` : '') : '<div class="vacio">Sin movimientos.</div>';
   $('cardMatAdmin').style.display = esAdmin() ? '' : 'none';
   if (esAdmin()) {
@@ -3129,6 +3131,31 @@ async function matFotoElegida(inp) {
   if (!navigator.onLine) { matB.origen = 'manual'; matB.aviso = 'Sin internet: no se puede leer con IA. Completa los datos a mano (la foto se guarda igual).'; pintarMatForm(); return; }
   leerGuiaIA();
 }
+// PDF de la guía (ej. la guía electrónica que llega por correo): la IA lee el PDF tal cual; para ver en la app se guarda
+// una imagen de la 1ª página y, si el PDF es liviano (hasta ~650 KB), también el PDF original.
+const PDF_GUARDAR_MAX = 650 * 1024;
+const aDataUrl = f => new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => mal(new Error('No se pudo leer el archivo')); r.readAsDataURL(f); });
+async function imagenPdf(f, maxLado, calidad) {
+  if (!window.pdfjsLib) await cargarScript(PDFJS_URL);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await f.arrayBuffer()) }).promise, pg = await pdf.getPage(1);
+  const v1 = pg.getViewport({ scale: 1 }), k = maxLado / Math.max(v1.width, v1.height), vp = pg.getViewport({ scale: k });
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+  await pg.render({ canvasContext: ctx, viewport: vp }).promise;
+  return { img: c.toDataURL('image/jpeg', calidad), paginas: pdf.numPages };
+}
+async function matPdfElegido(inp) {
+  const f = inp.files && inp.files[0]; inp.value = ''; if (!f) return;
+  if (!/pdf$/i.test(f.type) && !/\.pdf$/i.test(f.name)) { toast('Elige un archivo PDF'); return; }
+  if (f.size > 4 * 1024 * 1024) { toast('El PDF pesa más de 4 MB: saca una foto de la guía'); return; }
+  let pdfUrl;
+  try { pdfUrl = (await aDataUrl(f)).replace(/^data:[^;,]*;/, 'data:application/pdf;'); } catch (e) { toast(e.message); return; }
+  matB = { origen: 'ia', imgIA: pdfUrl, pdfNombre: f.name, pdfKb: Math.round(f.size / 1024), pdfGuardar: f.size <= PDF_GUARDAR_MAX ? pdfUrl : null, datos: matVacio() };
+  try { const r = await imagenPdf(f, 1100, 0.6); matB.imgGuardar = r.img; matB.pdfPaginas = r.paginas; } catch (e) { logInfo('Imagen del PDF: ' + e.message); }
+  if (!navigator.onLine) { matB.origen = 'manual'; matB.aviso = 'Sin internet: no se puede leer con IA. Completa los datos a mano (el PDF se guarda igual).'; pintarMatForm(); return; }
+  leerGuiaIA();
+}
 const matVacio = () => ({ tipo: 'entrada', guia: '', fecha: hoyIso(), emisor: '', rutEmisor: '', destinatario: '', rutDestinatario: '', motivo: '', obs: '', items: [{ material: '', cantidadGuia: '', cantidad: '', descripcion: '' }], noMat: [] });
 function matManual() { matB = { origen: 'manual', datos: matVacio() }; pintarMatForm(); }
 async function leerGuiaIA() {
@@ -3146,8 +3173,8 @@ async function leerGuiaIA() {
     b.datos = { tipo: esLosPastores(g.emisor, g.rut_emisor) ? 'salida' : 'entrada', guia: String(g.numero_documento || '').trim(), fecha: /^\d{4}-\d{2}-\d{2}$/.test(g.fecha || '') ? g.fecha : hoyIso(),
       emisor: g.emisor || '', rutEmisor: g.rut_emisor || '', destinatario: g.destinatario || '', rutDestinatario: g.rut_destinatario || '', motivo: g.motivo_traslado || '', obs: g.observaciones || '', transporte: [g.patente ? 'patente ' + g.patente : '', g.chofer ? 'chofer ' + g.chofer : ''].filter(Boolean).join(' · '),
       items: items.length ? items : [{ material: '', cantidadGuia: '', cantidad: '', descripcion: '' }], noMat: (g.items || []).filter(it => it.es_material === false).map(it => `${it.cantidad || ''} ${it.unidad || ''} ${it.descripcion || ''}`.trim()) };
-    b.aviso = g.legible === false ? 'La IA no pudo leer bien la foto: revisa todo o completa a mano.' : '✓ Leída con IA: revisa los datos antes de guardar.';
-  } catch (e) { b.origen = 'manual'; b.aviso = 'No se pudo leer con IA (' + e.message + '). Completa los datos a mano; la foto se guarda igual.'; }
+    b.aviso = g.legible === false ? `La IA no pudo leer bien ${b.pdfNombre ? 'el PDF' : 'la foto'}: revisa todo o completa a mano.` : '✓ Leída con IA: revisa los datos antes de guardar.';
+  } catch (e) { b.origen = 'manual'; b.aviso = 'No se pudo leer con IA (' + e.message + '). Completa los datos a mano; ' + (b.pdfNombre ? 'el PDF' : 'la foto') + ' se guarda igual.'; }
   b.leyendo = false; pintarMatForm();
 }
 function leerMatForm() {
@@ -3165,7 +3192,7 @@ function pintarMatForm() {
   const d = b.datos, inp = (id, v, ph, extra) => `<input id="${id}" value="${esc(v || '')}" placeholder="${esc(ph || '')}" autocomplete="off"${extra || ''}>`;
   // La casilla "hubo diferencias" parte marcada solo si alguna línea ya trae guía distinta de lo real
   if (d.verDif === undefined) d.verDif = (d.items || []).some(it => String(it.cantidadGuia ?? '') !== '' && String(it.cantidad ?? '') !== '' && Number(it.cantidadGuia) !== Number(it.cantidad));
-  el.innerHTML = `${b.imgGuardar ? `<img src="${b.imgGuardar}" alt="guía" style="max-width:100%;max-height:220px;border-radius:8px;border:1px solid var(--borde);display:block;margin-bottom:8px">` : ''}
+  el.innerHTML = `${b.pdfNombre ? `<div class="nota" style="margin:0 0 6px">📄 <b>${esc(b.pdfNombre)}</b> · ${b.pdfKb} KB${b.pdfPaginas > 1 ? ` · ${b.pdfPaginas} páginas (se ve la 1ª)` : ''}${b.pdfGuardar ? '' : ' · pesado: se guarda la imagen de la 1ª página'}</div>` : ''}${b.imgGuardar ? `<img src="${b.imgGuardar}" alt="guía" style="max-width:100%;max-height:220px;border-radius:8px;border:1px solid var(--borde);display:block;margin-bottom:8px">` : ''}
     ${b.aviso ? `<div class="aviso ${/^✓/.test(b.aviso) ? 'verde' : 'amarillo'}" style="margin:0 0 8px">${esc(b.aviso)}</div>` : ''}
     ${b.pedirPin ? `<label class="l" style="margin-top:0">Tu PIN (para leer con IA; queda solo mientras la app esté abierta)</label><div class="fila"><input id="matPin" type="password" inputmode="numeric" autocomplete="off" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter')leerGuiaIA()"><button class="btn pri" onclick="leerGuiaIA()">Leer con IA</button><button class="btn" onclick="matAMano()">A mano</button></div>` : `
     <div class="fila" style="gap:14px;margin:4px 0 6px"><label style="display:flex;gap:6px;align-items:center;font-weight:700"><input type="radio" name="mfTipo" id="mfTipoE" ${d.tipo !== 'salida' ? 'checked' : ''}> ⬇️ Entrada (recepción)</label><label style="display:flex;gap:6px;align-items:center;font-weight:700"><input type="radio" name="mfTipo" id="mfTipoS" ${d.tipo === 'salida' ? 'checked' : ''}> ⬆️ Salida</label></div>
@@ -3212,15 +3239,21 @@ async function guardarMat() {
   if (dup && !confirm(`Ya está registrada la guía N° ${d.guia} de ${d.emisor} (${dup.fecha ? diaCorto(dup.fecha) : ''}). ¿Guardar igual?`)) return;
   const nuevos = [...new Set(items.map(it => it.material))].filter(k => !materialesLista().includes(k));
   const id = uid(), m = { id, ts: Date.now(), dia: hoyIso(), fecha: d.fecha || hoyIso(), tipo: d.tipo, guia: d.guia, emisor: d.emisor, rutEmisor: d.rutEmisor, destinatario: d.destinatario, rutDestinatario: d.rutDestinatario,
-    contraparte: contraparte || '(sin dato)', motivo: d.motivo || '', transporte: d.transporte || '', items, diferencia: difs.length > 0 || !!(d.verDif && d.obs), obs: d.obs, por: sesion.nombre, origen: b.origen === 'ia' ? 'ia' : 'manual', foto: !!b.imgGuardar, anulado: false };
+    contraparte: contraparte || '(sin dato)', motivo: d.motivo || '', transporte: d.transporte || '', items, diferencia: difs.length > 0 || !!(d.verDif && d.obs), obs: d.obs, por: sesion.nombre, origen: b.origen === 'ia' ? 'ia' : 'manual', foto: !!(b.imgGuardar || b.pdfGuardar), pdf: !!b.pdfGuardar, archivo: b.pdfNombre || '', anulado: false };
   movMat.push(Object.assign({ _local: !navigator.onLine }, m)); matB = null; pintarMatForm(); pintarMateriales();
   if (nuevos.length) guardarCfg({ materiales: materialesLista().concat(nuevos) });
-  if (b.imgGuardar) setDoc(doc(db, 'cerezas_materiales_fotos', id), { img: b.imgGuardar, ts: m.ts, por: m.por }).catch(e => toast('No se pudo guardar la foto: ' + e.message));
+  if (b.imgGuardar || b.pdfGuardar) setDoc(doc(db, 'cerezas_materiales_fotos', id), Object.assign({ img: b.imgGuardar || '', ts: m.ts, por: m.por }, b.pdfGuardar ? { pdf: b.pdfGuardar, nombre: b.pdfNombre || 'guia.pdf' } : {})).catch(e => toast('No se pudo guardar ' + (b.pdfNombre ? 'el PDF' : 'la foto') + ': ' + e.message));
   await escribir(setDoc(doc(db, 'cerezas_materiales', id), m), `✓ ${d.tipo === 'salida' ? 'Salida' : 'Entrada'} registrada: ${items.map(it => fmtN(it.cantidad) + ' ' + it.material).join(', ')}`);
 }
 async function verFotoMat(id) {
   abrirHoja('<h3>📷 Guía</h3><div id="fotoMat" class="nota">Cargando…</div><div class="fila" style="margin-top:12px"><button class="btn btn-l" onclick="cerrarHoja()">Cerrar</button></div>');
-  try { const s = await conTimeout(getDoc(doc(db, 'cerezas_materiales_fotos', id)), 20000); $('fotoMat').innerHTML = s.exists() ? `<img src="${s.data().img}" alt="guía" style="max-width:100%;border-radius:8px">` : 'No se encontró la foto.'; }
+  try {
+    const s = await conTimeout(getDoc(doc(db, 'cerezas_materiales_fotos', id)), 20000);
+    if (!s.exists()) { $('fotoMat').textContent = 'No se encontró la foto.'; return; }
+    const x = s.data();
+    $('fotoMat').innerHTML = (x.img ? `<img src="${x.img}" alt="guía" style="max-width:100%;border-radius:8px">` : '') + (x.pdf ? '<div id="pdfGuiaMat"></div>' : '');
+    if (x.pdf) { const bin = atob(x.pdf.split(',')[1] || ''), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); mostrarPdf('pdfGuiaMat', new File([u], x.nombre || 'guia.pdf', { type: 'application/pdf' })); }
+  }
   catch (e) { if ($('fotoMat')) $('fotoMat').textContent = 'No se pudo cargar la foto (' + e.message + ').'; }
 }
 async function anularMat(id) {
@@ -3716,6 +3749,74 @@ function registrarSW() {
   navigator.serviceWorker.addEventListener('controllerchange', () => pintarSinRed());
   navigator.serviceWorker.ready.then(() => setTimeout(pintarSinRed, 1500)).catch(() => {});
 }
+// ── Actualización automática ──
+// Con internet la app revisa si hay una versión nueva: al abrir, al volver la señal, al volver a la app y cada 15 min
+// (la revisión es liviana: si no cambió, el servidor contesta "sin cambios" y no se baja de nuevo). Si hay una nueva, se
+// actualiza sola cuando no se está haciendo nada: nadie esperando bandeja, balanza vacía, sin ventanas abiertas ni
+// escribiendo y 1 minuto sin tocar la pantalla. Durante la cosecha (JC, 02-12-2026) un celular con la balanza conectada
+// NUNCA se actualiza solo: muestra el aviso y la pesadora toca "Actualizar ahora" en una pausa (después la balanza se
+// reconecta sola y, si no, lo avisa por voz). No se pierde nada: las pesadas y los cambios quedan guardados en el celular.
+const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
+let verNueva = '', verRevisada = 0, ultToque = Date.now();
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { ultToque = Date.now(); }, true));
+const SS = { get(k) { try { return JSON.parse(sessionStorage.getItem('cerezas_' + k) || 'null'); } catch (e) { return null; } }, set(k, v) { try { v == null ? sessionStorage.removeItem('cerezas_' + k) : sessionStorage.setItem('cerezas_' + k, JSON.stringify(v)); } catch (e) {} } };
+async function revisarVersion() {
+  if (!navigator.onLine || !/^https?:$/.test(location.protocol)) return;
+  try {
+    const r = await fetch('/cerezas.html', { cache: 'no-cache' }); if (!r.ok) return;
+    const m = /const VERSION = '([\d.]+)'/.exec(await r.text()); if (!m) return;
+    verRevisada = Date.now();
+    if (cmpVer(m[1], VERSION) > 0) { verNueva = m[1]; pintarAvisoVersion(); intentarActualizar(); }
+  } catch (e) {}
+}
+function ocupadoParaActualizar() {
+  if (!sesion) return '';
+  if (est.cos || est.fase === 'qr') return 'hay un cosechero esperando bandeja';
+  if (ult && netoDe(ult) >= (Number(aj().umbral) || 0.5)) return 'hay peso en la balanza';
+  if ($('capa-hoja').classList.contains('on')) return 'hay una ventana abierta';
+  if (typeof matB !== 'undefined' && matB) return 'se está registrando una guía';
+  const a = document.activeElement; if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && !/^(checkbox|radio|button)$/.test(a.type || '')) return 'se está escribiendo';
+  if (Date.now() - ultToque < 60000) return 'se está usando';
+  return '';
+}
+// Con balanza BLE en un Chrome que no la reconecta sola, no se actualiza sin avisar (habría que volver a conectarla a mano)
+const bleSinReconexion = () => con.modo === 'BLE' && !(navigator.bluetooth && typeof navigator.bluetooth.getDevices === 'function');
+function intentarActualizar() {
+  if (!verNueva || con.modo) return;                                   // con balanza conectada: solo el aviso
+  const prev = SS.get('actualizando');
+  if (prev && prev.v === verNueva && Date.now() - prev.ts < 10 * 60000) return;      // ya se intentó y no tomó la nueva: queda el botón
+  if (ocupadoParaActualizar()) return;
+  actualizarYa(true);
+}
+function actualizarYa(sola) {
+  if (!sola && sesion && (est.cos || est.fase === 'qr' || (ult && netoDe(ult) >= (Number(aj().umbral) || 0.5))) && !confirm('Hay una pesada en curso (cosechero esperando o peso en la balanza). ¿Actualizar igual?')) return;
+  const v = document.querySelector('.vista.on');
+  SS.set('actualizando', { v: verNueva, ts: Date.now(), vista: v ? v.id.replace(/^v-/, '') : 'pesar', sola: !!sola, bal: con.modo || '', cam: !!camPesar.stream });
+  toast('Actualizando la app a la versión ' + verNueva + '…');
+  setTimeout(() => location.reload(), sola ? 1200 : 300);
+}
+function pintarAvisoVersion() {
+  const el = $('avisoVersion'); if (!el) return;
+  if (!verNueva) { el.style.display = 'none'; return; }
+  const ble = bleSinReconexion();
+  el.style.display = '';
+  el.innerHTML = `<div class="fila" style="align-items:center;gap:10px"><div style="flex:1;min-width:0">🔄 Hay una versión nueva de la app (v${esc(verNueva)}). ${!con.modo ? 'Se actualiza sola en un momento.' : ble ? 'Toca "Actualizar ahora" en una pausa; después vuelve a conectar la balanza.' : 'Toca "Actualizar ahora" en una pausa (nadie esperando, balanza vacía); la balanza se vuelve a conectar sola.'}</div><button class="btn chico pri" onclick="actualizarYa()">Actualizar ahora</button></div>`;
+}
+function despuesDeActualizar() {
+  const a = SS.get('actualizando'); if (!a) return;
+  if (cmpVer(VERSION, a.v) >= 0) {
+    SS.set('actualizando', null);
+    setTimeout(() => { toast('✓ App actualizada a la versión ' + VERSION); if (sesion && a.vista && a.vista !== 'pesar') verVista(a.vista); }, 400);
+    if (sesion && a.cam && !camPesar.stream) setTimeout(() => { if (!camPesar.stream) toggleCamaraPesar(); }, 1500);   // la cámara siempre abierta vuelve a abrirse
+    if (sesion && a.bal) setTimeout(() => {                                                                             // la balanza debió reconectarse sola
+      if (!con.modo || con.cortadaTs || !(con.desdeTs > 0)) { balLog('Tras actualizar no se reconectó la balanza', a.bal); decir('Conecte la balanza', true); vibrar([200, 100, 200]); toast('⚠️ Conecta la balanza: toca 🔵 Conectar'); }
+    }, 15000);
+  }
+}
+setInterval(intentarActualizar, 20000);
+setInterval(revisarVersion, 15 * 60000);
+window.addEventListener('online', () => setTimeout(revisarVersion, 3000));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - verRevisada > 60000) revisarVersion(); });
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); pedirInstalar = e; pintarSinRed(); });
 window.addEventListener('appinstalled', () => { pedirInstalar = null; toast('✓ Instalada: busca el ícono 🍒 Cerezas en el celular'); pintarSinRed(); });
 async function instalarApp() {
@@ -3748,6 +3849,7 @@ async function pintarSinRed() {
       cosecheros.length ? `✅ ${pl(activos, 'cosechero activo', 'cosecheros activos')}, ${pl(cfgC.cuarteles.filter(c => c.activo !== false).length, 'cuartel', 'cuarteles')} y ${pl(cfgC.envases.filter(e => e.activo !== false).length, 'envase', 'envases')} guardados${cTs ? ` (al ${fechaCorta(cTs)})` : ''}` : '⚠️ Todavía no hay cosecheros guardados en este celular',
       `${/^protegido/.test(almacenamiento) ? '✅' : 'ℹ️'} Almacenamiento ${almacenamiento || '—'}`,
       comoApp() ? '✅ Abierta como app (ícono 🍒 Cerezas)' : 'ℹ️ Conviene instalarla como app para abrirla con un toque: menú ⋮ de Chrome → "Instalar app"',
+      verNueva ? `🔄 Versión ${VERSION}: hay una nueva (${esc(verNueva)}), se actualiza sola cuando no estés pesando` : `✅ Versión ${VERSION}${verRevisada ? ' · al día (revisada ' + hora(verRevisada).slice(0, 5) + ')' : ''}. Con internet se actualiza sola`,
       'Sin señal las pesadas quedan en el celular y se suben solas al volver internet (WiFi o datos).'
     ].map(x => `<div>${x}</div>`).join('');
   } finally { pintandoSinRed = false; }
@@ -3790,9 +3892,9 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   elegirArchivoCos, leerArchivoCos, cambiarImport, confirmarImport, planillaEjemplo, serieElegido, serieLeido,
   editarEnvase, guardarEnvase, editarVariedad, guardarVariedad, editarEspecies, guardarEspecies, editarCuartel, guardarCuartel,
   editarBalanza, guardarBalanza, borrarDeLista, editarCuadrilla, guardarCuadrilla, borrarCuadrilla, agregarSueltas, ordenarNumeros, numFicha, editarPesador, guardarPesador, borrarPesador, guardarAjustes, cerrarHoja, formatoRut,
-  cerrarCamara, camForm, instalarApp, prepararSinRed, desbloquearTiempo,
+  cerrarCamara, camForm, instalarApp, actualizarYa, prepararSinRed, desbloquearTiempo,
   escCamara, escManual, guardarEscalera, buscarEscalera, avisoEscalera, guardarEscalerasCfg, pdfEscaleras,
-  matFotoElegida, matManual, leerGuiaIA, difMat, lineaMat, quitarLineaMat, guardarMat, verFotoMat, anularMat, excelMateriales, pdfMateriales, quienMat, agregarMaterial, quitarMaterial, pintarMatForm, matAMano });
+  matFotoElegida, matPdfElegido, matManual, leerGuiaIA, difMat, lineaMat, quitarLineaMat, guardarMat, verFotoMat, anularMat, excelMateriales, pdfMateriales, quienMat, agregarMaterial, quitarMaterial, pintarMatForm, matAMano });
 
 (async function iniciar() {
   registrarSW(); compat(); estadoRed(); pintarJornada(); pintarPesadas(); pintarFlujo(); protegerAlmacenamiento().then(pintarSinRed);
@@ -3802,6 +3904,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   const conPase = await usarPase();
   if (!conPase && sesion) { $('capa-login').classList.remove('on'); pintarSesion(); suscribir(); latido(); reconectarSola(); }
   if (sesion) programarSubida();
+  despuesDeActualizar(); setTimeout(revisarVersion, 6000);
 })();
 </script>
 <script>
