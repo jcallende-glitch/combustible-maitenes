@@ -561,7 +561,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.24';
+const VERSION = '3.25';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -742,11 +742,11 @@ async function usarPase() {
 function entrar(s) {
   sesion = Object.assign({ ts: Date.now() }, s); LS.set('sesion', sesion);
   $('pin').value = ''; $('capa-login').classList.remove('on');
-  pintarSesion(); suscribir(); programarSubida(); latido();
+  pintarSesion(); suscribir(); programarSubida(); latido(); reconectarSola();
 }
 function salir() {
   if (!confirm('¿Cerrar la sesión de ' + (sesion ? sesion.nombre : '') + '?')) return;
-  latido({ pesador: '', rol: '' }); desconectar(); cerrarCamara(camPesar); sesion = null; LS.set('sesion', null);
+  latido({ pesador: '', rol: '' }); desconectar(true); cerrarCamara(camPesar); sesion = null; LS.set('sesion', null);
   desuscribir(); $('capa-login').classList.add('on'); verVista('pesar');
 }
 function pintarSesion() {
@@ -860,7 +860,7 @@ function verVista(v) {
   window.scrollTo(0, 0);
 }
 function abrirHoja(html) { $('hoja').innerHTML = html; $('capa-hoja').classList.add('on'); const f = $('hoja').querySelector('input:not([type=checkbox]),select'); if (f) setTimeout(() => f.focus(), 50); }
-function cerrarHoja() { cerrarCamara(camForm); $('capa-hoja').classList.remove('on'); $('hoja').innerHTML = ''; }
+function cerrarHoja() { if (typeof devolverCamara === 'function') devolverCamara(); cerrarCamara(camForm); $('capa-hoja').classList.remove('on'); $('hoja').innerHTML = ''; }
 
 // ── Jornada (cuartel y envase de este celular) ──
 function pintarJornada() {
@@ -2361,8 +2361,16 @@ function logInfo(m) { diag.info.push(hora(Date.now()) + ' ' + m); if (diag.info.
 function logCrudo(txt, bytes) { diag.crudo.push(hora(Date.now()) + ' ' + JSON.stringify(txt) + (bytes ? '  [' + Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join(' ') + ']' : '')); if (diag.crudo.length > 40) diag.crudo.shift(); pintarDiag(); }
 let tDiag = 0;
 function pintarDiag() { if (tDiag) return; tDiag = setTimeout(() => { tDiag = 0; $('diag').textContent = textoDiag(); }, 300); }
+// Cortes y reconexiones de la balanza: se guardan en el celular (últimos 40) con lo que se estaba haciendo, para saber por qué se corta.
+function balLog(t, det) {
+  const hoja = $('capa-hoja') && $('capa-hoja').classList.contains('on') ? (($('hoja').querySelector('h3') || {}).textContent || 'ventana abierta') : '';
+  const ctx = [hoja && 'en: ' + hoja, camPesar.stream && 'cámara Pesar abierta', camForm.stream && 'cámara consulta abierta', document.visibilityState !== 'visible' && 'app en segundo plano'].filter(Boolean).join(', ');
+  const l = (LS.get('balEventos', []) || []).concat([{ ts: Date.now(), t, d: det || '', ctx }]).slice(-40); LS.set('balEventos', l);
+  logInfo(t + (det ? ': ' + det : '') + (ctx ? ' (' + ctx + ')' : ''));
+}
+function textoBalLog() { return (LS.get('balEventos', []) || []).map(x => new Date(x.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) + ' ' + x.t + (x.d ? ': ' + x.d : '') + (x.ctx ? ' (' + x.ctx + ')' : '')).join('\n') || '—'; }
 function textoDiag() {
-  return `Cerezas v${VERSION} · ${navigator.userAgent}\nAlmacenamiento: ${almacenamiento || '—'}\nConexión: ${con.modo || '—'} · ${con.nombre || '—'}\nTramas leídas: ${diag.tramas} · no entendidas: ${diag.malas}\n\n— Eventos —\n${diag.info.join('\n')}\n\n— Datos crudos (texto [hex]) —\n${diag.crudo.join('\n')}`;
+  return `Cerezas v${VERSION} · ${navigator.userAgent}\nAlmacenamiento: ${almacenamiento || '—'}\nConexión: ${con.modo || '—'} · ${con.nombre || '—'}\nTramas leídas: ${diag.tramas} · no entendidas: ${diag.malas}\n\n— Cortes de la balanza (guardados en el celular) —\n${textoBalLog()}\n\n— Eventos —\n${diag.info.join('\n')}\n\n— Datos crudos (texto [hex]) —\n${diag.crudo.join('\n')}`;
 }
 function copiarDiag() { const t = textoDiag(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Diagnóstico copiado: pégalo en el chat'), () => { $('diag').textContent = t; toast('Mantén apretado el texto para copiarlo'); }); }
 function limpiarDiag() { diag.info = []; diag.crudo = []; diag.tramas = 0; diag.malas = 0; pintarDiag(); }
@@ -2399,19 +2407,35 @@ function recibirTexto(txt, bytes) {
 function procesarTrama(tr) {
   const r = parseTrama(tr);
   if (!r) { diag.malas++; pintarDiag(); return; }
-  diag.tramas++; ultimaTramaTs = Date.now();
+  const ahoraT = Date.now(); if (ultimaTramaTs > con.desdeTs) { ritmoTramas = ritmoTramas ? ritmoTramas * 0.9 + (ahoraT - ultimaTramaTs) * 0.1 : ahoraT - ultimaTramaTs; if (ritmoTramas < 2000) con.fluia = true; }
+  diag.tramas++; ultimaTramaTs = ahoraT;
+  if (con.cortadaTs) balanzaVolvio();
   lectura(r);
 }
 
-const con = { modo: '', nombre: '', device: null, notify: null, write: null, port: null, reader: null, manual: false, reintentos: 0 };
-let ultimaTramaTs = 0, tPedir = 0, wakeLock = null;
+const con = { modo: '', nombre: '', device: null, notify: null, write: null, port: null, reader: null, manual: false, reintentos: 0, desdeTs: 0, cortadaTs: 0, avisoCorte: 0, dijoCorte: false, fluia: false, lazo: null };
+let ultimaTramaTs = 0, tPedir = 0, wakeLock = null, ritmoTramas = 0;
+const espera = ms => new Promise(r => setTimeout(r, ms));
+// Se cortó la conexión (no la cortó el usuario): queda anotado, y si a los 4 s no volvió, se avisa por voz y vibración.
+function balanzaCortada(det) {
+  if (con.cortadaTs) return;
+  con.cortadaTs = Date.now(); con.dijoCorte = false; con.desdeTs = 0; balLog('Se cortó la balanza', det);
+  clearTimeout(con.avisoCorte);
+  con.avisoCorte = setTimeout(() => { if (con.cortadaTs && !con.manual) { con.dijoCorte = true; decir('Se cortó la balanza. Reconectando.', true); vibrar([200, 100, 200]); } }, 4000);
+}
+function balanzaVolvio() {
+  if (!con.cortadaTs) return; clearTimeout(con.avisoCorte);
+  balLog('Volvió la balanza', Math.round((Date.now() - con.cortadaTs) / 1000) + ' s cortada');
+  if (con.dijoCorte) decir('Balanza conectada.', true);
+  con.cortadaTs = 0; con.dijoCorte = false;
+}
 function estadoBal(txt, cls) { $('estadoBal').innerHTML = `<span class="punto ${cls || ''}"></span>${esc(txt)}`; }
 function botonesCon(conectado) { $('bDesc').disabled = !conectado; $('bConBle').disabled = conectado; $('bConSpp').disabled = conectado; setTimeout(pintarEstadoJornada, 0); }
 async function conectarBle() {
   if (!navigator.bluetooth) { toast('Este navegador no tiene Bluetooth web: usa Chrome en Android'); return; }
   try {
     const device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: SERVICIOS_BLE });
-    con.device = device; con.nombre = device.name || 'balanza'; con.modo = 'BLE'; con.manual = false; con.reintentos = 0;
+    con.device = device; con.nombre = device.name || 'balanza'; con.modo = 'BLE'; con.manual = false; con.reintentos = 0; con.cortadaTs = 0; con.fluia = false;
     device.addEventListener('gattserverdisconnected', alDesconectarBle);
     await abrirGatt();
   } catch (e) {
@@ -2449,8 +2473,8 @@ async function abrirGatt() {
 }
 function alDesconectarBle() {
   con.notify = null; con.write = null;
-  if (con.manual) return;
-  estadoBal('se cortó · reconectando…', 'esp'); logInfo('Desconectado: reintento');
+  if (con.manual || !con.device) return;
+  estadoBal('se cortó · reconectando…', 'esp'); balanzaCortada('Bluetooth (BLE) desconectado'); setTimeout(pintarEstadoJornada, 0);
   const intento = async () => {
     if (con.manual || !con.device) return;
     try { await abrirGatt(); con.reintentos = 0; }
@@ -2462,7 +2486,7 @@ async function conectarSpp() {
   if (!navigator.serial) { toast('Este Chrome no tiene Bluetooth clásico web'); return; }
   try {
     const port = await navigator.serial.requestPort({ filters: [{ bluetoothServiceClassId: SPP_UUID }], allowedBluetoothServiceClassIds: [SPP_UUID] });
-    con.port = port; con.modo = 'clásico (SPP)'; con.manual = false; con.reintentos = 0; con.nombre = 'balanza Bluetooth';
+    con.port = port; con.modo = 'clásico (SPP)'; con.manual = false; con.reintentos = 0; con.cortadaTs = 0; con.fluia = false; con.nombre = 'balanza Bluetooth';
     await abrirSpp();
   } catch (e) {
     if (e && e.name === 'NotFoundError') { estadoBal('sin conectar'); return; }
@@ -2471,25 +2495,41 @@ async function conectarSpp() {
 }
 async function abrirSpp() {
   estadoBal('conectando (clásico)…', 'esp');
-  await con.port.open({ baudRate: 9600 });
+  if (!con.port.readable) await con.port.open({ baudRate: 9600 });
   logInfo('Puerto serie abierto'); conectado();
   leerSpp();
 }
+// Lee la balanza por Bluetooth clásico. Si se corta, cierra y vuelve a abrir el puerto hasta que conecte
+// (antes, si el primer intento de reabrir fallaba, quedaba en "reconectando…" sin volver a intentar).
 async function leerSpp() {
-  const dec = new TextDecoder('latin1');
-  while (con.port && con.port.readable && !con.manual) {
-    con.reader = con.port.readable.getReader();
+  const dec = new TextDecoder('latin1'), port = con.port, mio = con.lazo = {};
+  while (con.port === port && con.lazo === mio && !con.manual) {
+    if (!port.readable) {
+      try { await port.open({ baudRate: 9600 }); }
+      catch (e) {
+        if (!(e && e.name === 'InvalidStateError' && port.readable)) {
+          con.reintentos++; logInfo('Reabrir SPP (intento ' + con.reintentos + '): ' + (e && e.message));
+          await espera(Math.min(10000, 1500 * con.reintentos)); continue;
+        }
+      }
+      if (con.port !== port || con.lazo !== mio || con.manual) break;
+      if (!port.readable) { await espera(1500); continue; }
+      con.reintentos = 0; conectado();
+    }
+    try { con.reader = port.readable.getReader(); } catch (e) { logInfo('Lectura SPP ocupada: ' + e.message); break; }
     try { for (;;) { const { value, done } = await con.reader.read(); if (done) break; if (value) recibirTexto(dec.decode(value), value); } }
     catch (e) { logInfo('Lectura SPP: ' + e.message); }
     finally { try { con.reader.releaseLock(); } catch (e) {} con.reader = null; }
-    if (con.manual) break;
-    estadoBal('se cortó · reconectando…', 'esp');
-    try { await con.port.close(); } catch (e) {}
-    await new Promise(r => setTimeout(r, 2000));
-    try { await con.port.open({ baudRate: 9600 }); estadoBal('conectada · ' + con.modo, 'ok'); } catch (e) { logInfo('Reabrir SPP: ' + e.message); await new Promise(r => setTimeout(r, 3000)); }
+    if (con.manual || con.port !== port || con.lazo !== mio) break;
+    estadoBal('se cortó · reconectando…', 'esp'); balanzaCortada('Bluetooth clásico desconectado'); setTimeout(pintarEstadoJornada, 0);
+    try { await port.close(); } catch (e) {}
+    await espera(1500);
   }
 }
 function conectado() {
+  con.desdeTs = Date.now(); ritmoTramas = 0;
+  if (con.cortadaTs && !con.fluia) balanzaVolvio();      // balanza que no manda datos sola: basta con reconectar
+  devSet('ultBal', con.modo === 'BLE' ? 'BLE' : 'SPP'); devSet('ultBalNombre', con.nombre);
   estadoBal('conectada · ' + con.nombre, 'ok'); botonesCon(true); vibrar(60);
   $('notaCon').textContent = con.modo === 'BLE' ? 'Conectada por Bluetooth (BLE). Si se corta, reconecta sola.' : 'Conectada por Bluetooth clásico.';
   const b = sesion ? balanzaDe(sesion.nombre) : null;
@@ -2498,8 +2538,9 @@ function conectado() {
   const t0 = Date.now();
   setTimeout(() => { if (ultimaTramaTs < t0 && (con.write || con.port) && !dev.pedir) { logInfo('No llegan datos solos: se pide el peso cada 0,4 s'); $('chkPedir').checked = true; devSet('pedir', true); programarPedido(); } }, 2500);
 }
-async function desconectar() {
-  con.manual = true; clearInterval(tPedir);
+async function desconectar(sinOlvidar) {
+  con.manual = true; clearInterval(tPedir); clearTimeout(con.avisoCorte); con.cortadaTs = 0;
+  if (sinOlvidar !== true) devSet('ultBal', '');
   try { if (con.device && con.device.gatt.connected) con.device.gatt.disconnect(); } catch (e) {}
   try { if (con.reader) await con.reader.cancel(); } catch (e) {}
   try { if (con.port) await con.port.close(); } catch (e) {}
@@ -2515,6 +2556,48 @@ async function comando(c) {
     else { toast('La balanza no está conectada o no acepta comandos'); return; }
     if (!dev.pedir || c !== 'R') logInfo('Comando enviado: ' + c);
   } catch (e) { logInfo('Comando ' + c + ': ' + e.message); }
+}
+// Vigilante: si la balanza mandaba datos seguido (al menos uno cada 2 s) y pasan 20 s sin nada, la conexión quedó "muerta"
+// aunque el celular diga conectada: se fuerza la reconexión. Si la balanza solo manda al cambiar el peso, no se toca.
+let vigilando = 0;
+setInterval(() => {
+  if (con.manual || !con.modo || !con.fluia || vigilando || !con.desdeTs) return;
+  if (con.cortadaTs && !con.desdeTs) return;                                // está reconectando
+  const base = Math.max(ultimaTramaTs, con.desdeTs);
+  if (Date.now() - base < 20000) return;
+  vigilando = 1; balanzaCortada('sin datos hace ' + Math.round((Date.now() - base) / 1000) + ' s');
+  con.desdeTs = 0; estadoBal('sin datos · reconectando…', 'esp');
+  (async () => {
+    try {
+      if (con.modo === 'BLE' && con.device) con.device.gatt.disconnect();    // dispara gattserverdisconnected → reintenta
+      else if (con.reader) await con.reader.cancel();                         // el ciclo de lectura cierra y vuelve a abrir
+    } catch (e) { logInfo('Vigilante: ' + e.message); }
+    vigilando = 0;
+  })();
+}, 5000);
+// Al abrir la app (o si Chrome la recargó), vuelve a conectar sola la balanza de la última vez, sin elegirla de la lista.
+async function reconectarSola() {
+  if (con.modo || con.device || con.port || !dev.ultBal) return;
+  try {
+    if (dev.ultBal === 'SPP' && navigator.serial && navigator.serial.getPorts) {
+      const ps = await navigator.serial.getPorts();
+      if (ps.length !== 1) { if (ps.length) logInfo('Hay ' + ps.length + ' balanzas guardadas: elegir con "Bluetooth clásico"'); return; }
+      con.port = ps[0]; con.modo = 'clásico (SPP)'; con.manual = false; con.reintentos = 0; con.cortadaTs = 0; con.fluia = false; con.nombre = 'balanza Bluetooth';
+      balLog('Reconectando sola al abrir la app', 'Bluetooth clásico'); estadoBal('conectando (clásico)…', 'esp');
+      leerSpp();
+    } else if (dev.ultBal === 'BLE' && navigator.bluetooth && typeof navigator.bluetooth.getDevices === 'function') {
+      const ds = await navigator.bluetooth.getDevices(), d = ds.find(x => x.name && x.name === dev.ultBalNombre) || (ds.length === 1 ? ds[0] : null);
+      if (!d) return;
+      con.device = d; con.nombre = d.name || 'balanza'; con.modo = 'BLE'; con.manual = false; con.reintentos = 0; con.cortadaTs = 0; con.fluia = false;
+      d.addEventListener('gattserverdisconnected', alDesconectarBle);
+      balLog('Reconectando sola al abrir la app', con.nombre);
+      for (let i = 1; i <= 3; i++) {
+        try { await abrirGatt(); return; }
+        catch (e) { logInfo('Reconexión automática ' + i + ': ' + (e && e.message)); if (con.manual || con.device !== d) return; await espera(3000); }
+      }
+      con.device = null; con.modo = ''; con.nombre = ''; estadoBal('sin conectar'); botonesCon(false);
+    }
+  } catch (e) { logInfo('Reconexión automática: ' + (e && e.message)); }
 }
 function programarPedido() { clearInterval(tPedir); if (dev.pedir && (con.write || con.port)) tPedir = setInterval(() => comando('R'), 400); }
 async function pedirWakeLock() { try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } } catch (e) {} }
@@ -3211,13 +3294,32 @@ function abrirConsulta() {
     <div class="fila" style="margin-top:12px"><button class="btn btn-l" onclick="cerrarHoja()">Cerrar</button></div>`);
   consultaCamara();
 }
-function consultaCamara() { if (camForm.stream) return; abrirCamara(camForm, $('videoForm'), cod => consultar(cod)); }
+// Si la cámara de Pesar está abierta (cámara siempre abierta), la consulta la "toma prestada" en vez de abrir una segunda:
+// dos cámaras a la vez cargan mucho el celular (y se sospecha que cortaba el Bluetooth de la balanza). Mientras está prestada,
+// lo que lee va a la consulta y no a Pesar (así la credencial de quien consulta no se toma como entrega).
+let camPrestada = null;
+function consultaCamara() {
+  const v = $('videoForm'); if (!v) return;
+  if (camPesar.stream && !camPrestada) {
+    camPrestada = { video: camPesar.video, alLeer: camPesar.alLeer };
+    camPesar.video = v; camPesar.alLeer = cod => consultar(cod);
+    v.srcObject = camPesar.stream; v.style.display = 'block'; v.play().catch(() => {});
+    return;
+  }
+  if (camPrestada || camForm.stream) return;
+  abrirCamara(camForm, v, cod => consultar(cod));
+}
+function devolverCamara() {
+  if (!camPrestada) return;
+  const v = camPesar.video; if (v) { v.style.display = 'none'; try { v.pause(); v.srcObject = null; } catch (e) {} }
+  camPesar.video = camPrestada.video; camPesar.alLeer = camPrestada.alLeer; camPrestada = null;
+}
 function consultaManual() { const v = $('consCod').value; $('consCod').value = ''; consultar(v); }
 let ultConsulta = { cod: '', ts: 0 };
 function consultar(cod) {
   cod = resolverCodigo(cod); if (!cod) return;
   if (cod === ultConsulta.cod && Date.now() - ultConsulta.ts < 8000) return;   // la cámara lee varias veces la misma credencial
-  ultConsulta = { cod, ts: Date.now() }; cerrarCamara(camForm);
+  ultConsulta = { cod, ts: Date.now() }; devolverCamara(); cerrarCamara(camForm);
   const el = $('consRes'); if (!el) return;
   const c = porCodigo(cod);
   if (!c) { el.innerHTML = `<div class="aviso rojo" style="margin:0"><b>${esc(txtTarjeta(cod))}</b>: credencial no registrada.</div>`; decir('Credencial no registrada'); vibrar([60, 60, 60]); return; }
@@ -3257,6 +3359,7 @@ async function abrirCamara(cam, video, alLeer) {
   } catch (e) { toast('No se pudo abrir la cámara: ' + e.message); cerrarCamara(cam); }
 }
 function cerrarCamara(cam) {
+  if (cam === camPesar && camPrestada) { const v = camPesar.video; if (v) v.style.display = 'none'; camPesar.video = camPrestada.video; camPesar.alLeer = camPrestada.alLeer; camPrestada = null; }
   clearTimeout(cam.loop); if (cam.stream) cam.stream.getTracks().forEach(t => t.stop()); cam.stream = null;
   if (cam.video) cam.video.style.display = 'none';
   if (cam === camPesar && $('bCam')) $('bCam').textContent = '📷 Escanear QR';
@@ -3697,7 +3800,7 @@ Object.assign(window, { ingresar, salir, verVista, devSet, pintarJornada, refres
   $('chkCont').checked = !!dev.camCont; $('chkPedir').checked = !!dev.pedir; $('velVoz').value = dev.vel;
   cargarVoces(); if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = cargarVoces;
   const conPase = await usarPase();
-  if (!conPase && sesion) { $('capa-login').classList.remove('on'); pintarSesion(); suscribir(); latido(); }
+  if (!conPase && sesion) { $('capa-login').classList.remove('on'); pintarSesion(); suscribir(); latido(); reconectarSola(); }
   if (sesion) programarSubida();
 })();
 </script>
