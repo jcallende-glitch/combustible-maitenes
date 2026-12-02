@@ -110,9 +110,10 @@ export async function guardarResumen(dia, pesadas) {
 // cliente (opcional): { sp: [...], esc: [...] } lo que ya tiene el celular que envía (sobrepesos y avisos de escalera del
 // día); se junta con lo que se lee de Firestore, así el informe no depende solo de esa lectura.
 export async function datosResumen(dia, cfg, cliente) {
-  const [sp, cos, hist] = await Promise.all([
+  const [sp, cos, cels, hist] = await Promise.all([
     fsQuery(igualDia('cerezas_sobrepesos', dia), 8000).catch(e => { console.warn('sobrepesos', e.message); return null; }),
     fsQuery({ from: [{ collectionId: 'cerezas_cosecheros' }], select: { fields: ['nombre', 'numero', 'cuadrilla', 'avisosEscalera'].map(fieldPath => ({ fieldPath })) } }, 8000).catch(e => { console.warn('cosecheros', e.message); return null; }),
+    fsQuery({ from: [{ collectionId: 'cerezas_celulares' }] }, 8000).catch(e => { console.warn('celulares', e.message); return null; }),
     fsQuery({ from: [{ collectionId: 'cerezas_resumen' }], where: { fieldFilter: { field: { fieldPath: 'dia' }, op: 'LESS_THAN', value: { stringValue: dia } } }, orderBy: [{ field: { fieldPath: 'dia' }, direction: 'DESCENDING' }], limit: 14 }, 8000).catch(e => { console.warn('resumen', e.message); return null; }),
   ]);
   const cl = cliente || {}, txt = v => v == null ? '' : String(v).slice(0, 120), num = v => (v == null || v === '' || !isFinite(Number(v))) ? null : Number(v);
@@ -123,7 +124,14 @@ export async function datosResumen(dia, cfg, cliente) {
   const esc = new Map(), clave = a => `${a.cosecheroId}|${a.ts}|${a.tipo}`;
   (cos || []).forEach(c => (Array.isArray(c.avisosEscalera) ? c.avisosEscalera : []).filter(a => a && (a.dia === dia || (a.ts && diaChile(a.ts) === dia))).forEach(a => { const x = { cosecheroId: c.id, nombre: c.nombre, numero: c.numero, cuadrilla: c.cuadrilla, tipo: a.tipo, ts: a.ts }; esc.set(clave(x), x); }));
   if (Array.isArray(cl.esc)) cl.esc.slice(0, 3000).filter(a => a && a.dia === dia).forEach(a => { const x = { cosecheroId: txt(a.cosecheroId), nombre: txt(a.nombre), numero: num(a.numero), cuadrilla: txt(a.cuadrilla), tipo: txt(a.tipo), ts: num(a.ts) }; if (!esc.has(clave(x))) esc.set(clave(x), x); });
-  return { sobrepesos, escaleras: cos == null && !Array.isArray(cl.esc) ? null : [...esc.values()], historial: hist, ajustes: (cfg && cfg.ajustes) || {} };
+  // Celulares: lo de Firestore, más lo que manda el celular que envía (su última subida es la más reciente)
+  let celulares = cels ? cels.slice() : null;
+  if (cl.dispositivo && num(cl.miSubida)) {
+    celulares = celulares || []; const yo = celulares.find(c => c.id === cl.dispositivo);
+    if (yo) { if (!(Number(yo.ultimaSubida) >= num(cl.miSubida))) { yo.ultimaSubida = num(cl.miSubida); yo.pendientes = num(cl.miPend) || 0; } }
+    else celulares.push({ id: txt(cl.dispositivo), alias: txt(cl.alias), pesador: txt(cl.por), ultimaSubida: num(cl.miSubida), pendientes: num(cl.miPend) || 0, dia });
+  }
+  return { sobrepesos, escaleras: cos == null && !Array.isArray(cl.esc) ? null : [...esc.values()], historial: hist, ajustes: (cfg && cfg.ajustes) || {}, celulares };
 }
 
 // ─────────────── Pesadas ───────────────
@@ -314,6 +322,13 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
     + (totF.desb ? ` · ${plural(totF.desb, 'tiempo desbloqueado', 'tiempos desbloqueados')} con causa (ver observaciones)` : '');
   const marca = f => [f.sp ? 'S' + f.sp : '', f.tiempo ? 'T' + f.tiempo : '', f.huerto ? 'H' + f.huerto : '', f.carro ? 'C' + f.carro : '', f.desb ? 'D' + f.desb : '', f.castigo ? '+' + castigoPct + '%' : ''].filter(Boolean).join(' ');
   const marcaDe = k => { const f = fal.get(k); return f ? marca(Object.assign({ castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)) : ''; };
+  // Última subida de cada celular y cuántos minutos antes de este informe (pedido de JC, 02-12-2026)
+  const dispHoy = new Set(todas.map(p => p.dispositivo).filter(Boolean));
+  const txtMin = m => m < 1 ? 'menos de 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+  const cels = dia !== diaChile(ahora) ? [] : (ex.celulares || []).filter(c => c && ((c.dia === dia && (Number(c.cargasHoy) > 0 || c.balanza || c.balanzaAsignada)) || dispHoy.has(c.id)))
+    .map(c => { const sub = c.ultimaSubida && diaChile(Number(c.ultimaSubida)) === dia ? Number(c.ultimaSubida) : 0; return { nombre: c.alias || c.modelo || 'Celular', pesador: c.pesador || '', sub, min: sub ? Math.max(0, Math.round((ahora - sub) / 60000)) : null, pend: Number(c.pendientes) || 0 }; })
+    .sort((a, b) => cmpEs(a.pesador || a.nombre, b.pesador || b.nombre));
+  const lineaCel = c => `${c.pesador || c.nombre}${c.pesador && c.nombre !== 'Celular' ? ' (' + c.nombre + ')' : ''}: ${c.sub ? `subió a las ${horaChile(c.sub)}, ${txtMin(c.min)} antes de este informe` : 'no ha subido hoy'} · ${c.pend ? c.pend + ' por subir' : 'nada pendiente'}`;
   const LEYENDA = `S = sobrepeso · T = entrega antes de tiempo · H = escalera botada en el huerto · C = escalera no subida al carro${totF.desb ? ' · D = tiempo desbloqueado con causa (no es falta)' : ''}${castigoPct ? ` · +${castigoPct}% = castigo de tiempo` : ''}`;
 
   // PDF
@@ -321,6 +336,12 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   pdf.y -= 10; pdf.texto(pdf.m, pdf.y, 'Cerezas · Los Maitenes', { size: 16, bold: true, color: [0.55, 0.07, 0.17] });
   pdf.y -= 18; pdf.texto(pdf.m, pdf.y, `Registro del día ${fecha}` + (cierre ? ' · cierre del día' : ''), { size: 12, bold: true });
   pdf.y -= 13; pdf.texto(pdf.m, pdf.y, `Acumulado hasta las ${hhmm}: todo lo subido a la app por los celulares. Generado por ${envia}${cierre ? '' : ` (${MOTIVOS[motivo] || motivo})`}.`, { size: 8, color: [0.35, 0.35, 0.35], max: 523 });
+  if (cels.length) {
+    pdf.y -= 15; pdf.texto(pdf.m, pdf.y, `Última subida de cada celular (informe de las ${hhmm}):`, { size: 9, bold: true });
+    cels.forEach(c => { pdf.y -= 11.5; pdf.texto(pdf.m + 8, pdf.y, lineaCel(c), { size: 8.5, bold: !c.sub || c.pend > 0, color: !c.sub || c.pend > 0 || c.min > 30 ? [0.7, 0.1, 0.1] : [0.15, 0.15, 0.15], max: 515 }); });
+    pdf.y -= 11; pdf.texto(pdf.m + 8, pdf.y, 'Lo que un celular pesó después de su última subida todavía no está en este informe.', { size: 7.5, color: [0.35, 0.35, 0.35], max: 515 });
+    pdf.y -= 4;
+  }
   pdf.y -= 36;
   [['Kilos netos', kg(totKg)], ['Entregas', String(ps.length)], ['Cosecheros', String(cos.length)], ['Celulares', String(celulares)]].forEach(([t, v], i) => {
     const x = pdf.m + i * 132; pdf.rect(x, pdf.y - 8, 124, 32, 0.94);
@@ -380,6 +401,7 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const html = `<div style="font-family:Arial,Helvetica,sans-serif;color:#222;max-width:680px">
 <h2 style="color:#8c1230;margin:0 0 4px">🍒 Cerezas · ${esc(fecha)}${cierre ? ' · cierre del día' : ''}</h2>
 <div style="color:#666;font-size:13px;margin-bottom:12px">Registro acumulado hasta las ${esc(hhmm)} (todo lo subido a la app por los celulares). Generado por ${esc(envia)}.</div>
+${cels.length ? `<div style="font-size:13px;margin-bottom:12px"><b>📱 Última subida de cada celular:</b><br>${cels.map(c => `<span style="color:${!c.sub || c.pend > 0 || c.min > 30 ? '#b01c1c' : '#222'}">${esc(lineaCel(c))}</span>`).join('<br>')}</div>` : ''}
 <div style="font-size:15px;margin-bottom:14px"><b>${esc(kg(totKg))} kg netos</b> · ${ps.length} entregas · ${cos.length} cosecheros · ${celulares} ${celulares === 1 ? 'celular' : 'celulares'}</div>
 ${ps.length ? `<div style="background:#f7f3ef;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:14px"><b>Promedio por persona: ${esc(kg(prom, 1))} kg</b> <span style="color:#666;font-size:12px">(${cos.length} personas)</span><br><span style="color:${difHist == null ? '#666' : difHist >= 0 ? '#1a7a33' : '#b01c1c'}">${esc(txtComp)}</span><br>
 <b>Por balanza:</b> ${bal.map(b => `${esc(b.balanza)} ${esc(kg(b.kg, 1))} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}<br>
@@ -389,11 +411,12 @@ ${conF.length ? `<b>Personas con faltas</b>${tablaH(['>N°', 'Nombre y apellido'
 ${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">${conObs.filter(p => p.anulada).length} anuladas, ${conObs.filter(p => p.obs && !p.anulada).length} corregidas y ${conObs.filter(p => p.aviso).length} antes de tiempo: el detalle está al final del PDF.</div>` : ''}
 <b>Kilos por cosechero</b>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos', 'Faltas'], cos.map(c => filaH([{ n: c.numero || '' }, c.nombre, c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }, marcaDe(llave(c.ps[0]))])).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }, nF ? String(nF) : ''], true)]))}${nF ? `<div style="color:#666;font-size:12px;margin:-10px 0 14px">Faltas: ${esc(LEYENDA)}</div>` : ''}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
 <div style="color:#666;font-size:12px;border-top:1px solid #ddd;padding-top:8px">Adjuntos: <b>PDF</b> con el detalle de cada entrega de cada cosechero y <b>CSV</b> de respaldo (se abre en Excel). Si alguna vez se perdieran registros, ese CSV se puede volver a subir en Cerezas → Configuración → Respaldos → "Subir respaldo de un celular", sin duplicar nada.<br>Cada correo trae todo el día hasta esa hora: el último del día es el completo.</div></div>`;
-  const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros\n` + (ps.length ? `Promedio por persona: ${kg(prom, 1)} kg · ${txtComp}\nPor balanza: ${bal.map(b => `${b.balanza} ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}\n${txtFaltas}\n` : '') + '\n' + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg${marcaDe(llave(c.ps[0])) ? ' · faltas ' + marcaDe(llave(c.ps[0])) : ''}`).join('\n');
+  const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros\n` + (cels.length ? 'Última subida de cada celular:\n' + cels.map(lineaCel).join('\n') + '\n' : '') + (ps.length ? `Promedio por persona: ${kg(prom, 1)} kg · ${txtComp}\nPor balanza: ${bal.map(b => `${b.balanza} ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}\n${txtFaltas}\n` : '') + '\n' + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg${marcaDe(llave(c.ps[0])) ? ' · faltas ' + marcaDe(llave(c.ps[0])) : ''}`).join('\n');
 
   // WhatsApp (texto corto)
   const [, mes, d] = dia.split('-');
   let wsp = `🍒 Cerezas ${d}-${mes}${cierre ? ' · cierre del día' : ' · ' + hhmm}\n${kg(totKg)} kg netos · ${ps.length} entregas · ${cos.length} cosecheros`;
+  if (cels.length) wsp += '\n📱 ' + cels.map(c => `${c.pesador || c.nombre}: ${c.sub ? `subió ${horaChile(c.sub)} (${txtMin(c.min)} antes)` : 'no ha subido hoy'}${c.pend ? `, ${c.pend} por subir` : ''}`).join(' · ');
   if (ps.length) {
     wsp += `\n👤 Promedio por persona: ${kg(prom, 1)} kg` + (difHist != null ? ` (${pctTxt(difHist)} vs ${hist.length === 1 ? 'el día anterior' : 'días anteriores'} a esta hora)` : '');
     wsp += '\n⚖️ ' + bal.map(b => `${b.balanza}: ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 0 }) : 0}%)`).join(' · ');

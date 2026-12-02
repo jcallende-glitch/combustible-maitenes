@@ -563,7 +563,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.26';
+const VERSION = '3.27';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -629,6 +629,7 @@ const esAdmin = () => !!(sesion && sesion.rol === 'admin');
 // ── Utilidades ──
 const $ = id => document.getElementById(id);
 const hoyIso = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const hoyIsoDe = t => { const d = new Date(t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 const fmtKg = (v, dec = 2) => v == null || !isFinite(v) ? '—' : Number(v).toLocaleString('es-CL', { minimumFractionDigits: dec, maximumFractionDigits: dec });
 const fmtKgV = v => v == null || !isFinite(v) ? '—' : Number(v).toLocaleString('es-CL', { minimumFractionDigits: 1, maximumFractionDigits: 3 });
 const fmtG = kg => kg == null || !isFinite(kg) ? '—' : (Math.round(kg * 10000) / 10).toLocaleString('es-CL', { maximumFractionDigits: 1 }) + ' g';
@@ -2059,6 +2060,31 @@ function resumenRep(ps) {
   const txtComp = !comp ? '' : comp.n ? `${pctTxt(comp.dif)} frente al promedio de ${comp.n} ${comp.n === 1 ? 'día anterior' : 'días anteriores'} hasta las ${hhmm(comp.min)} (${fmtKg(comp.ph, 1)} kg por persona)` : 'Todavía no hay días anteriores guardados para comparar a esta hora.';
   return { kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
 }
+// Celulares de pesaje: a qué hora subió cada uno por última vez y cuántos minutos antes de este reporte (pedido de JC,
+// 02-12-2026). Solo si el reporte incluye hoy. Se toman los celulares que pesaron hoy o tienen balanza.
+function celularesRep(ref) {
+  const h = hoyIso(); if (!(rep.d1 <= h && rep.d2 >= h)) return [];
+  const conPesadas = new Set(rep.todas.filter(p => p.dia === h).map(p => p.dispositivo).filter(Boolean));
+  return celulares.filter(c => (c.dia === h && (Number(c.cargasHoy) > 0 || c.balanza || c.balanzaAsignada)) || conPesadas.has(c.id))
+    .map(c => { const sub = c.ultimaSubida && hoyIsoDe(c.ultimaSubida) === h ? c.ultimaSubida : 0;
+      return { nombre: c.alias || c.modelo || 'Celular', pesador: c.pesador || '', sub, min: sub ? Math.max(0, Math.round((ref - sub) / 60000)) : null, pend: Number(c.pendientes) || 0, visto: c.visto || 0, cargas: c.dia === h ? Number(c.cargasHoy) || 0 : 0 }; })
+    .sort((a, b) => cmpEs(a.pesador || a.nombre, b.pesador || b.nombre));
+}
+const txtMinAntes = m => m == null ? '' : m < 1 ? 'menos de 1 min' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+function htmlCelRep() {
+  const ahora = Date.now(), L = celularesRep(ahora); if (!L.length) return '';
+  const hh = t => new Date(t).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return `<div class="aviso" style="background:#fff;border:1px solid var(--borde);margin:0 0 8px"><b>📱 Última subida de cada celular</b> <span class="nota">(reporte de las ${hh(ahora)})</span>
+    ${L.map(c => `<div style="margin-top:4px">${esc(c.pesador || c.nombre)}${c.pesador ? ` <span class="nota">· ${esc(c.nombre)}</span>` : ''}: ${c.sub ? `subió a las <b>${hh(c.sub)}</b>, <b style="color:${c.min > 30 ? 'var(--rojo)' : 'inherit'}">${txtMinAntes(c.min)}</b> antes de este reporte` : '<b style="color:var(--rojo)">no ha subido hoy</b>'}${c.pend ? ` · <b style="color:var(--rojo)">${c.pend} por subir</b>` : ' · nada pendiente'}</div>`).join('')}
+    <div class="nota" style="margin-top:4px">Lo que un celular pesó después de su última subida todavía no está en este reporte.</div></div>`;
+}
+function celularesPdf(d) {
+  const ahora = Date.now(), L = celularesRep(ahora); if (!L.length) return;
+  const hh = t => new Date(t).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  seccionPdf(d, `Última subida de cada celular (PDF generado a las ${hh(ahora)})`);
+  tablaPdf(d, ['Pesador', 'Celular', 'Última subida', 'Antes de este PDF', 'Por subir'], L.map(c => [c.pesador || '—', c.nombre, c.sub ? hh(c.sub) : 'no ha subido hoy', c.sub ? txtMinAntes(c.min) : '', c.pend ? { content: String(c.pend), styles: { textColor: [176, 28, 28], fontStyle: 'bold' } } : 'nada']), { columnStyles: der([4]) });
+  d.setFontSize(7.5); d.setTextColor(110); d.text('Lo que un celular pesó después de su última subida todavía no está en este PDF.', 36, d.__y - 8); d.setTextColor(20); d.__y += 12;
+}
 function htmlResumenRep(R) {
   const t = (cab, filas) => `<div style="overflow-x:auto;margin-top:6px"><table><thead><tr>${cab.map(c => `<th${c[0] === '>' ? ' class="n"' : ''}>${esc(c.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
   return `<div class="aviso" style="background:#fff;border:1px solid var(--borde);margin:0 0 10px">
@@ -2090,7 +2116,7 @@ function pintarReporte() {
   const tabla = (cab, filas) => `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>${cab.map(c => `<th${c[0] === '>' ? ' class="n"' : ''}>${esc(c.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
   const R = ps.length ? resumenRep(ps) : null;
   $('repRes').innerHTML = `<div class="aviso ${ps.length ? 'verde' : 'amarillo'}" style="margin-bottom:6px"><b>${fmtKg(kg)} kg netos</b> · ${ps.length} entregas · ${g.length} cosecheros<br><span style="font-size:12px">${esc(descFiltros())}${anul ? ` · ${anul} anuladas no suman` : ''}${rep.sinApp ? ' · <b>sin señal: solo lo de este celular</b>' : ''}</span></div>`
-    + (R ? htmlResumenRep(R) : '')
+    + htmlCelRep() + (R ? htmlResumenRep(R) : '')
     + (dias.length > 1 ? '<b>Por día</b>' + tabla(['Día', '>Entregas', '>Cosecheros', '>Kilos'], dias.map(x => `<tr><td>${esc(diaSem(x.k))}</td><td class="n">${x.n}</td><td class="n">${x.cos.size}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
     + (cua.length ? '<div style="margin-top:10px"><b>Por cuartel</b></div>' + tabla(['Cuartel · variedad', '>Entregas', '>Kilos'], cua.map(x => `<tr><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
     + (g.length ? '<div style="margin-top:10px"><b>Kilos por cosechero</b> <span class="nota">(toca uno para ver solo el suyo)</span></div>' + tabla(['>N°', 'Cosechero', 'Cuadrilla', '>Entregas', '>Kilos', '>Prom. entre', 'Faltas'],
@@ -2258,7 +2284,7 @@ function pdfResumen(J) {
   const ps = filtrarRep(), g = agrupar(ps), kg = ps.reduce((a, p) => a + p.neto, 0);
   if (!ps.length) { toast('No hay pesadas con estos filtros'); return null; }
   const d = nuevoPdf(J, 'Resumen de kilos', descFiltros() + ` · ${fmtKg(kg)} kg netos · ${ps.length} entregas · ${g.length} cosecheros`), R = resumenRep(ps);
-  resumenPdf(d, R);
+  celularesPdf(d); resumenPdf(d, R);
   const dias = sumar(ps, p => p.dia).sort((a, b) => a.k < b.k ? -1 : 1);
   if (dias.length > 1) { seccionPdf(d, 'Por día'); tablaPdf(d, ['Día', 'Entregas', 'Cosecheros', 'Kilos netos'], dias.map(x => [diaSem(x.k), x.n, x.cos.size, fmtKg(x.kg)]).concat([filaTotal(['Total', ps.length, g.length, fmtKg(kg)])]), { columnStyles: der([1, 2, 3]) }); }
   seccionPdf(d, 'Por cuartel');
@@ -2274,7 +2300,7 @@ function pdfDetalle(J) {
   const uno = g.length === 1, varios = rep.d1 !== rep.d2;
   const d = nuevoPdf(J, uno ? `Entregas de ${g[0].numero ? '#' + g[0].numero + ' ' : ''}${g[0].nombre}` : 'Detalle de entregas por cosechero', descFiltros() + (uno && g[0].rut ? ' · RUT ' + g[0].rut : ''));
   const R = resumenRep(ps.filter(p => !p.anulada));
-  if (!uno) { resumenPdf(d, R); seccionPdf(d, 'Detalle de cada entrega'); }
+  if (!uno) { celularesPdf(d); resumenPdf(d, R); seccionPdf(d, 'Detalle de cada entrega'); }
   const cab = [...(varios ? ['Fecha'] : []), 'Hora', 'Cuartel', 'Envase', 'Bruto kg', 'Tara', 'Neto kg', 'Pesador', 'Obs.'], nc = cab.length, o = varios ? 1 : 0, body = [];
   g.forEach(x => {
     if (!uno) body.push(filaGrupo(`${x.numero ? '#' + x.numero + ' · ' : ''}${x.nombre}${x.rut ? ' · ' + x.rut : ''}${x.cuadrilla ? ' · ' + txtCua(x.cuadrilla) : ''}${R.marcaDe(x.k) ? ' · faltas: ' + R.marcaDe(x.k) : ''}`, nc));
@@ -3608,7 +3634,7 @@ const faltasDelDia = dia => {
   return { sp: [...sp.values()].map(x => pick(x, ['id', 'tipo', 'dia', 'ts', 'cod', 'cosecheroId', 'nombre', 'numero', 'cuadrilla'])),
     esc: cosecheros.flatMap(c => (c.avisosEscalera || []).filter(a => a && a.dia === dia).map(a => ({ cosecheroId: c.id, nombre: c.nombre, numero: c.numero || null, cuadrilla: c.cuadrilla || '', tipo: a.tipo, ts: a.ts, dia: a.dia, escalera: a.escalera || null }))) };
 };
-const cuerpoInf = (dia, ps, extra) => JSON.stringify(Object.assign({ dia, por: sesion ? sesion.nombre : '', alias: miAlias(), dispositivo, cols: COLS_INF, filas: ps.map(p => COLS_INF.map(k => p[k] == null ? null : p[k])) }, faltasDelDia(dia), extra));
+const cuerpoInf = (dia, ps, extra) => JSON.stringify(Object.assign({ dia, por: sesion ? sesion.nombre : '', alias: miAlias(), dispositivo, miSubida: ultimaSubida || null, miPend: pendientes().length, cols: COLS_INF, filas: ps.map(p => COLS_INF.map(k => p[k] == null ? null : p[k])) }, faltasDelDia(dia), extra));
 function programarEnvio() { clearTimeout(tEnvio); tEnvio = setTimeout(() => revisarEnvio('auto'), 20000); }
 setInterval(() => revisarEnvio('auto'), 180000);
 async function revisarEnvio(motivo) {
