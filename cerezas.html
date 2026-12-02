@@ -453,7 +453,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
         <div><label class="l">Bandejas con tiempo manual</label><input type="number" step="1" min="0" id="tmPrim"></div>
         <div><label class="l">Margen bajo su promedio (%)</label><input type="number" step="5" min="0" max="90" id="tmMar"></div>
         <div><label class="l">No contar pausas de más de (min)</label><input type="number" step="5" min="5" id="tmMax"></div>
+        <div><label class="l">Marcar en reportes entregas a menos de (min)</label><input type="number" step="1" min="0" id="tmAlerta"></div>
       </div>
+      <div class="nota" style="margin-top:4px">La marca de reportes funciona aunque el tiempo mínimo esté desactivado: no frena a nadie, solo muestra en Reportes y en el informe cada entrega que llegó a menos de esos minutos de la anterior de la misma persona (en cualquier balanza). 0 = no marcar.</div>
       <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="guardarTiempoCfg()">Guardar</button><button class="btn" onclick="abrirTiempos()">Promedios y reinicio</button></div>
       <div class="nota" style="margin-top:6px">Las primeras bandejas de un cosechero nuevo (o reiniciado) usan el tiempo manual; después, su promedio de la temporada menos el margen (ej. promedio 16 min con 25 % → mínimo 12 min). Sin señal, cada celular solo conoce sus propias pesadas: una entrega antes de tiempo en otra balanza queda marcada ⏱️ al juntarse.</div>
     </div>
@@ -563,7 +565,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.27';
+const VERSION = '3.28';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -605,7 +607,7 @@ let spLocal = (LS.get('sp', []) || []).filter(x => x && x.dia), spRemotos = new 
 
 const CFG_VACIA = { especies: ['Cereza'], variedades: [], cuarteles: [], envases: [], balanzas: [], pesadores: [], bloqueadas: [], cuadrillas: [], materiales: ['Bins', 'Bandejas', 'Arneses'], materialesQuien: [], ajustes: { estabS: 1, umbral: 0.5, esperaQr: 90, avisoMin: false, subirMin: 5, consultasMax: 3, entrePesajesS: 10, escalerasMax: 100,
     sobrepeso: { t1: 'Primer sobrepeso, {kilos} kilos. Saque fruta', t2: 'Segundo sobrepeso, {kilos} kilos. Saque fruta', t3: 'Tercer sobrepeso, {nombre}. Hable con el supervisor', bloqueaEn: 0, castigoEn: 3, castigoPct: 50 },
-    tiempo: { activo: true, manualMin: 10, primeras: 3, margenPct: 25, maxMin: 60 } },
+    tiempo: { activo: true, manualMin: 10, primeras: 3, margenPct: 25, maxMin: 60, alertaMin: 10 } },
   informe: { correos: [], wsp: false, cadaMin: 60, cierre: true, horaCierre: 16 } };
 // WhatsApp de los avisos del combustible (CallMeBot): mismo número y clave que usa la app principal
 const WA_PHONE = '56983419231', WA_KEY = '8974364';
@@ -1543,7 +1545,7 @@ function pintarConfig() {
   $('iWsp').checked = !!inf.wsp; pintarEnvio();
   const sp = cfgC.ajustes.sobrepeso, tmc = cfgC.ajustes.tiempo, fija = (id, v) => { if (foco !== $(id)) $(id).value = v; };
   fija('sp1', sp.t1 || ''); fija('sp2', sp.t2 || ''); fija('sp3', sp.t3 || ''); fija('spBloq', String(Number(sp.bloqueaEn) || 0)); fija('spCas', String(sp.castigoEn == null ? 3 : Number(sp.castigoEn) || 0)); fija('spCasPct', String(sp.castigoPct == null ? 50 : sp.castigoPct));
-  $('tmAct').checked = !!tmc.activo; fija('tmMan', tmc.manualMin); fija('tmPrim', tmc.primeras); fija('tmMar', tmc.margenPct); fija('tmMax', tmc.maxMin);
+  $('tmAct').checked = !!tmc.activo; fija('tmMan', tmc.manualMin); fija('tmPrim', tmc.primeras); fija('tmMar', tmc.margenPct); fija('tmMax', tmc.maxMin); fija('tmAlerta', tmc.alertaMin == null ? 10 : tmc.alertaMin);
   const a = cfgC.ajustes; $('aEst').value = a.estabS; $('aUmb').value = a.umbral; $('aQr').value = a.esperaQr; $('aSub').value = a.subirMin; $('aMin').checked = !!a.avisoMin; $('aCons').value = a.consultasMax == null ? 3 : a.consultasMax; $('aEntre').value = a.entrePesajesS == null ? 10 : a.entrePesajesS;
 }
 function pintarPesadores() {
@@ -1749,8 +1751,8 @@ function guardarSobrepesoCfg() {
 }
 function probarSobrepeso() { const n = [$('sp1'), $('sp2'), $('sp3')][(probarSobrepeso.i = ((probarSobrepeso.i || 0) % 3) + 1) - 1].value; decir(n.replace(/\{kilos\}/g, '7,85').replace(/\{nombre\}/g, 'Juan Pérez')); }
 function guardarTiempoCfg() {
-  const t = { activo: $('tmAct').checked, manualMin: num($('tmMan').value), primeras: Math.round(num($('tmPrim').value)), margenPct: num($('tmMar').value), maxMin: num($('tmMax').value) };
-  if (!(t.manualMin >= 0 && t.manualMin <= 120) || !(t.primeras >= 0 && t.primeras <= 20) || !(t.margenPct >= 0 && t.margenPct <= 90) || !(t.maxMin >= 5 && t.maxMin <= 600)) { toast('Revisa los valores'); return; }
+  const t = { activo: $('tmAct').checked, manualMin: num($('tmMan').value), primeras: Math.round(num($('tmPrim').value)), margenPct: num($('tmMar').value), maxMin: num($('tmMax').value), alertaMin: num($('tmAlerta').value) };
+  if (!(t.manualMin >= 0 && t.manualMin <= 120) || !(t.primeras >= 0 && t.primeras <= 20) || !(t.margenPct >= 0 && t.margenPct <= 90) || !(t.maxMin >= 5 && t.maxMin <= 600) || !(t.alertaMin >= 0 && t.alertaMin <= 120)) { toast('Revisa los valores'); return; }
   guardarCfg({ ajustes: Object.assign({}, cfgC.ajustes, { tiempo: t }) }, 'Tiempo mínimo guardado');
 }
 async function abrirTiempos() {
@@ -1955,12 +1957,18 @@ async function cargarReporte() {
   // Minutos desde la entrega anterior del mismo cosechero ese día (todas las balanzas) y entregas antes de tiempo, contra el
   // mínimo que regía EN ESA ENTREGA (p.tmin, guardado desde v3.22). Las pesadas anteriores no lo tienen: se usa el tiempo
   // manual (no el mínimo de hoy, que crece con el promedio y marcaría de más). Los tiempos desbloqueados con causa no cuentan.
-  const ult = new Map(), tManual = aj().tiempo && aj().tiempo.activo ? Number(aj().tiempo.manualMin) || 0 : 0;
+  // Además (pedido de JC, 02-12-2026): cada entrega a menos de "alertaMin" minutos de la anterior de la misma persona queda
+  // marcada (_rapida) con la entrega anterior (_ant), aunque el tiempo mínimo esté desactivado.
+  const ult = new Map(), tManual = aj().tiempo && aj().tiempo.activo ? Number(aj().tiempo.manualMin) || 0 : 0, X = alertaMin();
   todas.forEach(p => {
-    p._gap = null; p._temprano = /antes de tiempo/.test(p.aviso || ''); if (p.anulada) return;
+    p._gap = null; p._ant = null; p._rapida = false; p._temprano = /antes de tiempo/.test(p.aviso || ''); if (p.anulada) return;
     const k = llaveCos(p) + '|' + p.dia, ant = ult.get(k);
-    if (ant) { p._gap = (p.ts - ant) / 60000; const tm = p.tmin != null ? Number(p.tmin) : tManual; if (!p.desbloqueo && tm && p._gap < tm) p._temprano = true; }
-    ult.set(k, p.ts);
+    if (ant) {
+      p._gap = (p.ts - ant.ts) / 60000; p._ant = { ts: ant.ts, pesador: ant.pesador || '', neto: ant.neto };
+      const tm = p.tmin != null ? Number(p.tmin) : tManual; if (!p.desbloqueo && tm && p._gap < tm) p._temprano = true;
+      if (X > 0 && p._gap < X) p._rapida = true;
+    }
+    ult.set(k, p);
   });
   // Sobrepesos del período (de la app y de este celular) y, para un solo día, los acumulados por hora de los días anteriores
   const spM = new Map(); let hist = [];
@@ -2017,6 +2025,7 @@ function aLaHoraRep(porHora, min) {
   if (!a && !b) return null; const A = a || { kg: 0, personas: 0 }, B = b || A;
   return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac };
 }
+const alertaMin = () => { const t = aj().tiempo || {}; return t.alertaMin == null ? 10 : Number(t.alertaMin) || 0; };
 function resumenRep(ps) {
   const sp = aj().sobrepeso || {}, castigoEn = sp.castigoEn == null ? 3 : Number(sp.castigoEn) || 0, castigoPct = sp.castigoPct == null ? 50 : Number(sp.castigoPct) || 0;
   const kg = ps.reduce((a, p) => a + p.neto, 0), dias = [...new Set(ps.map(p => p.dia))];
@@ -2042,23 +2051,24 @@ function resumenRep(ps) {
     if (fc !== '*') { const cu = c ? c.cuadrilla || '' : '', q = cuadrillaDe(cu) || {}; if (fc === '__sin__' ? cu.trim() : fc.startsWith('k:') ? !(q.tipo === 'contratista' && q.contratista === fc.slice(2)) : norm(cu) !== norm(fc.slice(2))) return false; }
     return true;
   };
-  const F = new Map(), de = (cid, cod, nombre) => { const c = cosecheros.find(x => x.id === cid) || (cod ? porCodigo(cod) : null), k = cid || (c && c.id) || cod; if (!F.has(k)) F.set(k, { k, numero: c ? c.numero : '', nombre: c ? c.nombre : nombre || cod || '', cuadrilla: c ? c.cuadrilla || '' : '', sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0, castigo: 0, spDia: {} }); return F.get(k); };
+  const F = new Map(), de = (cid, cod, nombre) => { const c = cosecheros.find(x => x.id === cid) || (cod ? porCodigo(cod) : null), k = cid || (c && c.id) || cod; if (!F.has(k)) F.set(k, { k, numero: c ? c.numero : '', nombre: c ? c.nombre : nombre || cod || '', cuadrilla: c ? c.cuadrilla || '' : '', sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0, castigo: 0, rap: 0, spDia: {} }); return F.get(k); };
   (rep.sp || []).filter(x => x.tipo !== 'perdon' && pasa(x.cosecheroId, x.cod)).forEach(x => { const f = de(x.cosecheroId, x.cod, x.nombre); f.spDia[x.dia] = f.spDia[x.dia] || { ev: 0, pes: 0 }; f.spDia[x.dia].ev++; });
-  ps.forEach(p => { if (!pasa(p.cosecheroId, p.cod)) return; const v = Number(p.sobrepeso) || 0; if (v) { const f = de(p.cosecheroId, p.cod, p.nombre); f.spDia[p.dia] = f.spDia[p.dia] || { ev: 0, pes: 0 }; f.spDia[p.dia].pes += v; } if (p._temprano) de(p.cosecheroId, p.cod, p.nombre).tiempo++; if (p.desbloqueo) de(p.cosecheroId, p.cod, p.nombre).desb++; });
+  ps.forEach(p => { if (!pasa(p.cosecheroId, p.cod)) return; const v = Number(p.sobrepeso) || 0; if (v) { const f = de(p.cosecheroId, p.cod, p.nombre); f.spDia[p.dia] = f.spDia[p.dia] || { ev: 0, pes: 0 }; f.spDia[p.dia].pes += v; } if (p._temprano) de(p.cosecheroId, p.cod, p.nombre).tiempo++; if (p.desbloqueo) de(p.cosecheroId, p.cod, p.nombre).desb++; if (p._rapida) de(p.cosecheroId, p.cod, p.nombre).rap++; });
+  const X = alertaMin(), rapidas = ps.filter(p => p._rapida && pasa(p.cosecheroId, p.cod)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre) || a.ts - b.ts);
   cosecheros.forEach(c => (c.avisosEscalera || []).filter(a => a && a.dia >= rep.d1 && a.dia <= rep.d2).forEach(a => { if (!pasa(c.id, c.codigo)) return; const f = de(c.id, c.codigo, c.nombre); if (a.tipo === 'carro') f.carro++; else f.huerto++; }));
   F.forEach(f => Object.values(f.spDia).forEach(x => { const n = Math.max(x.ev, x.pes); f.sp += n; if (castigoEn && castigoPct && n >= castigoEn) f.castigo++; }));
   const todas = [...F.values()].sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
-  const faltas = todas.filter(f => f.sp + f.tiempo + f.huerto + f.carro > 0);
-  const tot = todas.reduce((t, f) => ({ sp: t.sp + f.sp, tiempo: t.tiempo + f.tiempo, huerto: t.huerto + f.huerto, carro: t.carro + f.carro, desb: t.desb + f.desb, castigo: t.castigo + (f.castigo ? 1 : 0) }), { sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0, castigo: 0 });
-  const nF = tot.sp + tot.tiempo + tot.huerto + tot.carro, pl = (n, a, b) => `${n} ${n === 1 ? a : b}`;
-  const tipos = [tot.sp ? pl(tot.sp, 'sobrepeso', 'sobrepesos') : '', tot.tiempo ? pl(tot.tiempo, 'entrega antes de tiempo', 'entregas antes de tiempo') : '', tot.huerto ? pl(tot.huerto, 'escalera botada en el huerto', 'escaleras botadas en el huerto') : '', tot.carro ? pl(tot.carro, 'escalera no subida al carro', 'escaleras no subidas al carro') : ''].filter(Boolean);
+  const faltas = todas.filter(f => f.sp + f.tiempo + f.huerto + f.carro + f.rap > 0);
+  const tot = todas.reduce((t, f) => ({ sp: t.sp + f.sp, tiempo: t.tiempo + f.tiempo, huerto: t.huerto + f.huerto, carro: t.carro + f.carro, desb: t.desb + f.desb, rap: t.rap + f.rap, castigo: t.castigo + (f.castigo ? 1 : 0) }), { sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0, rap: 0, castigo: 0 });
+  const nF = tot.sp + tot.tiempo + tot.huerto + tot.carro + tot.rap, pl = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+  const tipos = [tot.sp ? pl(tot.sp, 'sobrepeso', 'sobrepesos') : '', tot.tiempo ? pl(tot.tiempo, 'entrega antes de tiempo', 'entregas antes de tiempo') : '', tot.huerto ? pl(tot.huerto, 'escalera botada en el huerto', 'escaleras botadas en el huerto') : '', tot.carro ? pl(tot.carro, 'escalera no subida al carro', 'escaleras no subidas al carro') : '', tot.rap ? pl(tot.rap, `entrega a menos de ${X} min de la anterior`, `entregas a menos de ${X} min de la anterior`) : ''].filter(Boolean);
   const txtF = (nF ? `${pl(nF, 'falta', 'faltas')} de ${pl(faltas.length, 'persona', 'personas')}: ${tipos.join(', ')}${tot.castigo ? ` · ${pl(tot.castigo, 'persona', 'personas')} con castigo de tiempo (+${castigoPct}%)` : ''}` : 'Sin faltas registradas.') + (tot.desb ? ` · ${pl(tot.desb, 'tiempo desbloqueado', 'tiempos desbloqueados')} con causa` : '');
-  const marca = f => !f ? '' : [f.sp ? 'S' + f.sp : '', f.tiempo ? 'T' + f.tiempo : '', f.huerto ? 'H' + f.huerto : '', f.carro ? 'C' + f.carro : '', f.desb ? 'D' + f.desb : '', f.castigo ? '+' + castigoPct + '%' : ''].filter(Boolean).join(' ');
-  const leyenda = `S = sobrepeso · T = entrega antes de tiempo · H = escalera botada en el huerto · C = escalera no subida al carro · D = tiempo desbloqueado con causa (no es falta)${castigoPct ? ` · +${castigoPct}% = castigo de tiempo` : ''}`;
+  const marca = f => !f ? '' : [f.sp ? 'S' + f.sp : '', f.tiempo ? 'T' + f.tiempo : '', f.huerto ? 'H' + f.huerto : '', f.carro ? 'C' + f.carro : '', f.rap ? 'R' + f.rap : '', f.desb ? 'D' + f.desb : '', f.castigo ? '+' + castigoPct + '%' : ''].filter(Boolean).join(' ');
+  const leyenda = `S = sobrepeso · T = entrega antes de tiempo · H = escalera botada en el huerto · C = escalera no subida al carro${X > 0 ? ` · R = entrega a menos de ${X} min de la anterior` : ''} · D = tiempo desbloqueado con causa (no es falta)${castigoPct ? ` · +${castigoPct}% = castigo de tiempo` : ''}`;
   const pctTxt = v => (v >= 0 ? '+' : '') + v.toLocaleString('es-CL', { maximumFractionDigits: 1 }) + '%';
   const hhmm = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
   const txtComp = !comp ? '' : comp.n ? `${pctTxt(comp.dif)} frente al promedio de ${comp.n} ${comp.n === 1 ? 'día anterior' : 'días anteriores'} hasta las ${hhmm(comp.min)} (${fmtKg(comp.ph, 1)} kg por persona)` : 'Todavía no hay días anteriores guardados para comparar a esta hora.';
-  return { kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
+  return { kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, X, rapidas, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
 }
 // Celulares de pesaje: a qué hora subió cada uno por última vez y cuántos minutos antes de este reporte (pedido de JC,
 // 02-12-2026). Solo si el reporte incluye hoy. Se toman los celulares que pesaron hoy o tienen balanza.
@@ -2092,7 +2102,8 @@ function htmlResumenRep(R) {
     ${R.txtComp ? `<div style="font-size:13px;color:${!R.comp || !R.comp.n ? 'var(--acero)' : R.comp.dif >= 0 ? 'var(--verde)' : 'var(--rojo)'}">${esc(R.txtComp)}</div>` : ''}
     ${R.bal.length ? '<div style="margin-top:8px"><b>Por balanza</b></div>' + t(['Balanza', 'Pesador', '>Entregas', '>Kilos', '>%'], R.bal.map(b => `<tr><td>${esc(b.k)}</td><td>${esc(b.pes)}</td><td class="n">${b.n}</td><td class="n"><b>${fmtKg(b.kg)}</b></td><td class="n">${b.pct.toLocaleString('es-CL', { maximumFractionDigits: 1 })}%</td></tr>`)) : ''}
     <div style="margin-top:8px;color:${R.nF ? 'var(--rojo)' : 'var(--verde)'}"><b>Faltas:</b> ${esc(R.txtF)}</div>
-    ${R.faltas.length ? t(['>N°', 'Cosechero', '>Sobrepeso', '>Antes de tiempo', '>Esc. huerto', '>Esc. carro', 'Castigo'], R.faltas.map(f => `<tr><td class="n nota">${f.numero ? '#' + f.numero : ''}</td><td>${esc(f.nombre)}</td><td class="n">${f.sp || ''}</td><td class="n">${f.tiempo || ''}</td><td class="n">${f.huerto || ''}</td><td class="n">${f.carro || ''}</td><td>${f.castigo ? '+' + R.castigoPct + '%' : ''}</td></tr>`)) : ''}
+    ${R.faltas.length ? t(['>N°', 'Cosechero', '>Sobrepeso', '>Antes de tiempo', `>Menos de ${R.X} min`, '>Esc. huerto', '>Esc. carro', 'Castigo'], R.faltas.map(f => `<tr><td class="n nota">${f.numero ? '#' + f.numero : ''}</td><td>${esc(f.nombre)}</td><td class="n">${f.sp || ''}</td><td class="n">${f.tiempo || ''}</td><td class="n">${f.rap || ''}</td><td class="n">${f.huerto || ''}</td><td class="n">${f.carro || ''}</td><td>${f.castigo ? '+' + R.castigoPct + '%' : ''}</td></tr>`)) : ''}
+    ${R.rapidas.length ? `<details style="margin-top:8px"${R.rapidas.length <= 40 ? ' open' : ''}><summary><b>⏱️ Entregas a menos de ${R.X} min de la anterior: ${R.rapidas.length}</b></summary>${t(['>N°', 'Cosechero', 'Anterior', 'Esta entrega', '>Minutos', '>Kilos'], R.rapidas.map(p => `<tr><td class="n nota">${p.numero ? '#' + p.numero : ''}</td><td>${esc(p.nombre)}</td><td>${R.varios ? diaCorto(p.dia).slice(0, 5) + ' ' : ''}${hora(p._ant.ts).slice(0, 5)}${p._ant.pesador ? ' · ' + esc(p._ant.pesador) : ''}</td><td>${hora(p.ts).slice(0, 5)}${p.pesador ? ' · ' + esc(p.pesador) : ''}</td><td class="n"><b>${fmtMin(p._gap)}</b></td><td class="n">${fmtKg(p.neto)}</td></tr>`))}</details>` : ''}
     ${R.nF || R.tot.desb ? `<div class="nota" style="margin-top:4px">${esc(R.leyenda)}</div>` : ''}</div>`;
 }
 function resumenPdf(d, R) {
@@ -2105,7 +2116,8 @@ function resumenPdf(d, R) {
   seccionPdf(d, 'Faltas');
   d.setFont('helvetica', R.nF ? 'bold' : 'normal'); d.setFontSize(9); d.setTextColor(...(R.nF ? [176, 28, 28] : [26, 115, 51]));
   const lf = d.splitTextToSize(R.txtF, d.internal.pageSize.getWidth() - 72); d.text(lf, 36, d.__y + 6); d.__y += lf.length * 11 + 10; d.setTextColor(20); d.setFont('helvetica', 'normal');
-  if (R.faltas.length) tablaPdf(d, ['N°', 'Nombre y apellido', 'Cuadrilla', 'Sobrepeso', 'Antes de tiempo', 'Esc. huerto', 'Esc. carro', 'Castigo'], R.faltas.map(f => [f.numero || '', f.nombre, f.cuadrilla || '', f.sp || '', f.tiempo || '', f.huerto || '', f.carro || '', f.castigo ? '+' + R.castigoPct + '%' : '']), { columnStyles: der([0, 3, 4, 5, 6]) });
+  if (R.faltas.length) tablaPdf(d, ['N°', 'Nombre y apellido', 'Cuadrilla', 'Sobrepeso', 'Antes de tiempo', `Menos de ${R.X} min`, 'Esc. huerto', 'Esc. carro', 'Castigo'], R.faltas.map(f => [f.numero || '', f.nombre, f.cuadrilla || '', f.sp || '', f.tiempo || '', f.rap || '', f.huerto || '', f.carro || '', f.castigo ? '+' + R.castigoPct + '%' : '']), { columnStyles: der([0, 3, 4, 5, 6, 7]) });
+  if (R.rapidas.length) { seccionPdf(d, `Entregas a menos de ${R.X} min de la anterior (${R.rapidas.length})`); tablaPdf(d, ['N°', 'Nombre y apellido', 'Anterior', 'Esta entrega', 'Minutos', 'Kilos'], R.rapidas.map(p => [p.numero || '', p.nombre, (R.varios ? diaCorto(p.dia).slice(0, 5) + ' ' : '') + hora(p._ant.ts).slice(0, 5) + (p._ant.pesador ? ' · ' + p._ant.pesador : ''), hora(p.ts).slice(0, 5) + (p.pesador ? ' · ' + p.pesador : ''), { content: fmtMin(p._gap), styles: { fontStyle: 'bold', textColor: [176, 28, 28] } }, fmtKg(p.neto)]), { columnStyles: der([0, 4, 5]) }); }
   if (R.nF || R.tot.desb) { d.setFontSize(7); d.setTextColor(110); const l = d.splitTextToSize('Marcas: ' + R.leyenda, d.internal.pageSize.getWidth() - 72); d.text(l, 36, d.__y - 10); d.__y += l.length * 9; d.setTextColor(20); }
 }
 const sumar = (ps, clave) => { const m = new Map(); ps.forEach(p => { const k = clave(p); const x = m.get(k) || { k, n: 0, kg: 0, cos: new Set() }; x.n++; x.kg += p.neto; x.cos.add(llaveCos(p)); m.set(k, x); }); return [...m.values()]; };
@@ -2305,7 +2317,7 @@ function pdfDetalle(J) {
   g.forEach(x => {
     if (!uno) body.push(filaGrupo(`${x.numero ? '#' + x.numero + ' · ' : ''}${x.nombre}${x.rut ? ' · ' + x.rut : ''}${x.cuadrilla ? ' · ' + txtCua(x.cuadrilla) : ''}${R.marcaDe(x.k) ? ' · faltas: ' + R.marcaDe(x.k) : ''}`, nc));
     x.ps.slice().sort((a, b) => a.ts - b.ts).forEach(p => body.push([...(varios ? [diaCorto(p.dia).slice(0, 5)] : []), hora(p.ts).slice(0, 5), p.cuartel || '', p.envase || '', fmtKg(p.bruto), fmtG(p.tara), p.anulada ? '(' + fmtKg(p.neto) + ')' : fmtKg(p.neto), p.pesador || '',
-      [p.anulada ? 'ANULADA' : '', p._temprano ? 'antes de tiempo' + (p._gap != null ? ` (${Math.round(p._gap)} de ${fmtMin(p.tmin != null ? p.tmin : Number(aj().tiempo.manualMin) || 0)} min)` : '') : '', p.desbloqueo ? 'tiempo desbloqueado' + (p._gap != null ? ` (${Math.round(p._gap)} min)` : '') : '', p.obs || ''].filter(Boolean).join(' · ')]));
+      [p.anulada ? 'ANULADA' : '', p._rapida ? `a ${fmtMin(p._gap)} min de la anterior` : '', p._temprano ? 'antes de tiempo' + (p._gap != null ? ` (${Math.round(p._gap)} de ${fmtMin(p.tmin != null ? p.tmin : Number(aj().tiempo.manualMin) || 0)} min)` : '') : '', p.desbloqueo ? 'tiempo desbloqueado' + (p._gap != null ? ` (${Math.round(p._gap)} min)` : '') : '', p.obs || ''].filter(Boolean).join(' · ')]));
     body.push(filaTotal([...(varios ? [''] : []), '', '', `${x.n} entregas`, '', '', fmtKg(x.kg), x.prom ? `prom. ${fmtMin(x.prom)} min` : '', '']));
   });
   tablaPdf(d, cab, body, { columnStyles: Object.assign(der([3 + o, 4 + o, 5 + o]), { [nc - 1]: { cellWidth: 150, fontSize: 7 } }) });
