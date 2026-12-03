@@ -336,6 +336,7 @@ const HERRAMIENTA_MATERIALES = {
           required: ['descripcion', 'cantidad'],
         },
       },
+      kilos_fruta: { type: 'number', description: 'Kilos netos de fruta (cerezas) que lleva la guía, si los indica: en una línea, en "peso" o en "kilos netos". Sin puntos de miles. Omitir si la guía no lleva fruta.' },
       observaciones: { type: 'string', description: 'Algo importante que no cabe arriba (ej. "bins con fruta", envases de la exportadora X)' },
     },
     required: ['legible', 'items'],
@@ -383,6 +384,7 @@ const PROMPT_FRUTA = `Lee este documento chileno de la fruta de un huerto de cer
 const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de despacho) de un huerto de cerezas y registra los MATERIALES o ENVASES que se trasladan: bins, bandejas, arneses de cosecha, capachos, cajas, pallets, escaleras, etc.
 - Registra emisor y destinatario con su RUT tal como figuran, el N° (folio) y la fecha.
 - Cada línea de materiales va en items con su cantidad de unidades. Si una línea es fruta (ej. "cerezas 1.250 kg") pero dice cuántos bins o bandejas lleva, registra esos envases como material (ej. 35 Bins) y marca la fruta en kilos como es_material false.
+- Si la guía lleva fruta (cerezas), anota en kilos_fruta los kilos netos de fruta que indica (sin puntos de miles: 1.250 kg = 1250). Si solo trae kilos brutos, usa esos y dilo en observaciones. Los bins y bandejas que van con la fruta se registran igual como materiales.
 - Agrupa el nombre del material en un nombre corto en plural; si se parece a uno de la lista conocida, usa ese mismo nombre.
 - No inventes datos: si algo no se lee, déjalo vacío.
 Responde llamando a la herramienta registrar_guia_materiales.`;
