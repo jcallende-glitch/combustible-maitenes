@@ -605,7 +605,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.39';
+const VERSION = '3.40';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -888,6 +888,7 @@ function suscribirPesadasHoy() {
   subHoy = onSnapshot(query(collection(db, 'cerezas_pesadas'), where('dia', '==', diaSub)), { includeMetadataChanges: true }, s => {
     remotasServidor = !(s.metadata && s.metadata.fromCache);
     remotas = new Map(s.docs.filter(d => !borradas.has(d.id)).map(d => { const x = d.data(); return [d.id, Object.assign({}, x, { id: d.id, neto: Number(x.neto) || 0, dispositivo: x.dispositivo || '' })]; }));
+    try { sincronizarTraslados(); } catch (e) { console.warn('traslados', e); }
     pintarPesadas(); pintarFlujo();
   }, e => console.warn('cerezas_pesadas', e));
 }
@@ -2036,7 +2037,7 @@ async function cargarReporte() {
     try { const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('dia', '>=', d1), where('dia', '<=', d2))), 60000); s.docs.forEach(d => m.set(d.id, Object.assign({ id: d.id }, d.data()))); }
     catch (e) { sinApp = true; toast('No se pudo leer la app: ' + e.message); }
   }
-  pesadas.filter(p => p.dia >= d1 && p.dia <= d2).forEach(p => m.set(p.id, Object.assign({}, m.get(p.id) || {}, p)));
+  pesadas.filter(p => p.dia >= d1 && p.dia <= d2).forEach(p => { const r = m.get(p.id); m.set(p.id, r && (Number(r.editTs) || 0) > (Number(p.editTs) || 0) ? Object.assign({}, p, r) : Object.assign({}, r || {}, p)); });
   const todas = [...m.values()].map(p => Object.assign(p, { neto: Number(p.neto) || 0 })).sort((a, b) => (a.ts || 0) - (b.ts || 0));
   // Minutos desde la entrega anterior del mismo cosechero ese día (todas las balanzas) y entregas antes de tiempo, contra el
   // mínimo que regía EN ESA ENTREGA (p.tmin, guardado desde v3.22). Las pesadas anteriores no lo tienen: se usa el tiempo
@@ -2249,6 +2250,12 @@ function pintarReporte() {
     + (cua.length ? '<div style="margin-top:10px"><b>Por cuartel</b></div>' + tabla(['Cuartel · variedad', '>Entregas', '>Kilos'], cua.map(x => `<tr><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
     + (g.length ? `<div style="margin-top:10px"><b>Kilos por cosechero</b> <span class="nota">(ordenado por ${esc(ORDENES[orden])}; toca uno para ver solo el suyo)</span></div>` + tabla(['>N°', 'Cosechero', 'Cuadrilla', '>Entregas', '>Kilos', '>Prom. entre', 'Faltas'],
       g.map((x, i) => (orden === 'contratista' && (i === 0 || contratistaDe(g[i - 1].cuadrilla) !== contratistaDe(x.cuadrilla)) ? (() => { const ct = contratistaDe(x.cuadrilla), gr = g.filter(y => contratistaDe(y.cuadrilla) === ct); return `<tr><td colspan="7" style="background:#f6f2ee"><b>${esc(ct ? 'Contratista ' + ct : 'Sin contratista')}</b> · ${gr.length} ${gr.length === 1 ? 'persona' : 'personas'} · <b>${fmtKg(gr.reduce((a, y) => a + y.kg, 0))} kg</b></td></tr>`; })() : '') + `<tr style="cursor:pointer" data-k="${esc(x.c ? x.c.id : '')}" onclick="if(this.dataset.k){document.getElementById('repCos').value='c:'+this.dataset.k;pintarReporte()}"><td class="n nota">${x.numero ? '#' + x.numero : ''}</td><td>${esc(x.nombre)}${datoOrden(x, orden) ? ` <span class="nota">· ${esc(datoOrden(x, orden))}</span>` : ''}</td><td>${esc(x.cuadrilla)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td><td class="n">${x.prom ? fmtMin(x.prom) + ' min' : '—'}</td><td style="color:var(--rojo);white-space:nowrap">${esc(R ? R.marcaDe(x.k) : '')}</td></tr>`)) : '<div class="vacio">No hay pesadas con estos filtros.</div>');
+  const fo = $('repCos').value;
+  if (fo.startsWith('c:') && filtrarRep(true).length) $('repRes').insertAdjacentHTML('beforeend', htmlEntregasCos(fo.slice(2)));
+}
+function htmlEntregasCos(cid) {
+  const c = cosecheros.find(x => x.id === cid), ps = filtrarRep(true).slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)), varios = rep.d1 !== rep.d2;
+  return `<div style="margin-top:12px"><b>Entregas de ${esc(c ? c.nombre : '')}</b> <span class="nota">(↔️ pasa esa carga a otra persona)</span></div><div style="overflow-x:auto;margin-top:6px"><table><thead><tr>${varios ? '<th>Día</th>' : ''}<th>Hora</th><th class="n">Kilos</th><th>Cuartel</th><th>Pesó</th><th></th></tr></thead><tbody>${ps.map(p => `<tr${p.anulada ? ' style="text-decoration:line-through;color:var(--acero)"' : ''}>${varios ? `<td>${esc(diaCorto(p.dia))}</td>` : ''}<td>${hora(p.ts).slice(0, 5)}</td><td class="n"><b>${fmtKg(p.neto)}</b></td><td>${esc(p.cuartel || '—')}</td><td>${esc(p.pesador || '')}${p.traslado ? `<div class="nota" style="margin:0">↔️ de ${esc(p.traslado.de || '')}</div>` : ''}</td><td>${p.anulada ? '' : `<button class="btn chico" onclick="trasladarPesada('${esc(p.id)}')">↔️</button>`}</td></tr>`).join('')}</tbody></table></div>`;
 }
 // ── Pago por kilo (solo administradores; los valores están en cerezas_tarifas, no en las pesadas) ──
 // Cada documento es un cambio: { quienTipo: todos|contratista|cuadrilla, quienValor, alcanceTipo: todas|especie|variedad,
@@ -2959,7 +2966,7 @@ function corregirPesada(id) {
       <div><label class="l">Envase</label><select id="cEnv">${envases.map(e => `<option value="${esc(e.id)}"${e.nombre === p.envase ? ' selected' : ''}>${esc(e.nombre)} (${fmtG(e.tara)})</option>`).join('')}</select></div></div>`}
     <label class="l">Motivo (opcional)</label><input id="cMot" autocomplete="off" placeholder="ej. me equivoqué de cuartel">
     ${(p.correcciones || []).length ? `<div class="nota" style="margin-top:8px"><b>Correcciones:</b><br>${p.correcciones.map(x => esc(`${hora(x.ts).slice(0, 5)} ${x.por}: ${x.cambios.map(k => `${k.campo} ${k.antes || '—'} → ${k.despues || '—'}`).join(', ')}${x.motivo ? ' (' + x.motivo + ')' : ''}`)).join('<br>')}</div>` : ''}
-    ${esAdmin() ? `<div class="fila" style="margin-top:10px"><button class="btn chico rojo" onclick="borrarUna('${esc(p.id)}')">🗑️ Borrar (pasa a Kilos borrados)</button></div>` : ''}
+    ${esAdmin() ? `<div class="fila" style="margin-top:10px;gap:6px;flex-wrap:wrap">${p.anulada ? '' : `<button class="btn chico" onclick="trasladarPesada('${esc(p.id)}')">↔️ Pasar a otra persona</button>`}<button class="btn chico rojo" onclick="borrarUna('${esc(p.id)}')">🗑️ Borrar (pasa a Kilos borrados)</button></div>` : ''}
     <div class="fila" style="margin-top:10px">${p.anulada ? `<button class="btn" onclick="anularPesada('${esc(p.id)}', false)">↩️ Deshacer anulación</button>` : `<button class="btn chico rojo" onclick="anularPesada('${esc(p.id)}', true)">Anular (pesada repetida)</button>`}</div>
     <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button>${p.anulada ? '' : `<button class="btn pri" onclick="guardarCorreccion('${esc(p.id)}')">Guardar corrección</button>`}</div>`);
 }
@@ -2991,6 +2998,69 @@ function anularPesada(id, anular) {
   cerrarHoja(); p.anulada = !!anular;
   aplicarCorreccion(p, [{ campo: 'estado', antes: anular ? 'válida' : 'anulada', despues: anular ? 'anulada' : 'válida' }], motivo || (anular ? 'pesada repetida' : ''));
   toast(anular ? 'Pesada anulada' : 'Anulación deshecha');
+}
+
+// ── Pasar una carga (bandeja) a otra persona: solo JC y Camila (pedido de JC, 03-12-2026: "trasladar una carga o bandeja
+//    de una persona a otra"; "lo debería poder hacer solo yo o la Camila"). Queda en correcciones[], obs y traslado{}. ──
+const CAMPOS_TRASLADO = ['cosecheroId', 'cod', 'numero', 'nombre', 'cuadrilla', 'correcciones', 'obs', 'traslado', 'editTs'];
+const pesadaPorId = id => (rep.todas || []).find(x => x.id === id) || pesadas.find(x => x.id === id) || remotas.get(id) || null;
+const etiquetaTr = c => etiquetaCos(c) + (numTarjeta(c.codigo) ? ' · tarjeta ' + numTarjeta(c.codigo) : '') + (c.cuadrilla ? ' · ' + c.cuadrilla : '');
+function cosDeTexto(t) {
+  t = String(t || '').trim(); if (!t) return null;
+  const ex = cosecheros.find(c => etiquetaTr(c) === t); if (ex) return ex;
+  const uno = l => l.length === 1 ? l[0] : null;
+  const tarjeta = x => uno(cosecheros.filter(c => c.codigo && (c.codigo === x || numTarjeta(c.codigo) === x.toUpperCase() || (/^\d+$/.test(x) && numTarjeta(c.codigo) === x.padStart(5, '0')) || (/^m-?\d+$/i.test(x) && /^M-\d+$/.test(numTarjeta(c.codigo)) && Number(numTarjeta(c.codigo).slice(2)) === Number(x.replace(/\D/g, ''))))));
+  if (/^\d{5}$/.test(t) || /^m-?\d+$/i.test(t)) { const c = tarjeta(t); if (c) return c; }
+  const n = /^#?\s*(\d+)$/.exec(t); if (n) return uno(cosecheros.filter(c => Number(c.numero) === Number(n[1]))) || tarjeta(n[1]);
+  return uno(cosecheros.filter(c => norm(c.nombre).includes(norm(t))));
+}
+function trasladarPesada(id) {
+  if (!esAdmin()) { toast('Solo JC o Camila pueden pasar una carga a otra persona'); return; }
+  const p = pesadaPorId(id); if (!p) { toast('No se encontró la pesada'); return; }
+  if (p.anulada) { toast('La pesada está anulada'); return; }
+  abrirHoja(`<h3>↔️ Pasar carga a otra persona</h3>
+    <div class="aviso amarillo" style="margin:6px 0 4px">${esc(diaSem(p.dia))} ${hora(p.ts).slice(0, 5)} · <b>${esc(p.nombre)}</b>${p.numero ? ' #' + esc(String(p.numero)) : ''} · <b>${fmtKg(p.neto)} kg</b>${p.cuartel ? ' · ' + esc(p.cuartel) : ''}${p.pesador ? ' · pesó ' + esc(p.pesador) : ''}</div>
+    <label class="l">Pasar a</label><input id="trDest" list="dlTrCos" placeholder="N°, nombre o N° de tarjeta" autocomplete="off" oninput="trElegido()">
+    <datalist id="dlTrCos">${cosecheros.filter(c => c.id !== p.cosecheroId && c.activo !== false).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9)).map(c => `<option value="${esc(etiquetaTr(c))}">`).join('')}</datalist>
+    <div id="trSel" class="nota" style="margin-top:4px"></div>
+    <label class="l">Motivo (obligatorio)</label><input id="trMot" autocomplete="off" placeholder="ej. se escaneó la tarjeta equivocada">
+    <div class="nota" style="margin-top:6px">La carga queda a nombre de la otra persona en reportes, informes y consulta de kilos, con quién la pasó, cuándo y por qué.</div>
+    <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="guardarTraslado('${esc(p.id)}')">↔️ Pasar carga</button></div>`);
+}
+function trElegido() {
+  const v = ($('trDest') || {}).value || '', c = cosDeTexto(v); if (!$('trSel')) return;
+  $('trSel').innerHTML = c ? `✓ <b>${esc(c.nombre)}</b>${c.numero ? ' #' + esc(String(c.numero)) : ''}${c.rut ? ' · ' + esc(formatoRut(c.rut)) : ''}${c.cuadrilla ? ' · ' + esc(c.cuadrilla) : ''}${c.activo === false ? ' · <b>inactivo</b>' : ''}` : v.trim() ? 'Elige una persona de la lista' : '';
+}
+async function guardarTraslado(id) {
+  if (!esAdmin()) return;
+  const p = pesadaPorId(id), c = cosDeTexto(($('trDest') || {}).value), mot = (($('trMot') || {}).value || '').trim(); if (!p) return;
+  if (!c) { toast('Elige de la lista a quién pasa la carga'); return; }
+  if (c.id === p.cosecheroId) { toast('Es la misma persona'); return; }
+  if (!mot) { toast('Escribe el motivo'); if ($('trMot')) $('trMot').focus(); return; }
+  const loc = pesadas.find(x => x.id === id), soloLocal = !!(loc && !loc.subida);
+  if (!soloLocal && !navigator.onLine) { toast('Se necesita internet para pasar una carga'); return; }
+  const ts = Date.now(), antes = p.nombre + (p.numero ? ' #' + p.numero : ''), despues = c.nombre + (c.numero ? ' #' + c.numero : '');
+  if (!confirm(`¿Pasar ${fmtKg(p.neto)} kg (${diaCorto(p.dia)} ${hora(p.ts).slice(0, 5)}) de ${antes} a ${despues}?`)) return;
+  const corr = (p.correcciones || []).concat([{ ts, por: sesion.nombre, cambios: [{ campo: 'cosechero', antes, despues }], motivo: mot }]);
+  const cambios = { cosecheroId: c.id, cod: c.codigo || '', numero: c.numero || null, nombre: c.nombre, cuadrilla: c.cuadrilla || '', correcciones: corr,
+    obs: corr.map(x => `${x.cambios.map(k => `${k.campo}: ${k.antes || '—'} → ${k.despues || '—'}`).join('; ')} (${x.por} ${hora(x.ts).slice(0, 5)}${x.motivo ? ', ' + x.motivo : ''})`).join(' · '),
+    traslado: { deId: p.cosecheroId || '', de: antes, a: despues, ts, por: sesion.nombre, motivo: mot }, editTs: ts };
+  cerrarHoja();
+  [p, loc, remotas.get(id)].forEach(x => { if (x) Object.assign(x, cambios); });
+  if (loc) guardarLocal();
+  const msg = `✓ ${fmtKg(p.neto)} kg pasados a ${c.nombre}`;
+  if (soloLocal) { enviarPesada(loc); toast(msg); } else await escribir(updateDoc(doc(db, 'cerezas_pesadas', id), cambios), msg);
+  pintarPesadas(); if (rep.listo) cargarReporte();
+}
+// En el celular que pesó: si JC o Camila pasaron una de sus cargas a otra persona, se actualiza su copia
+function sincronizarTraslados() {
+  let cambio = false;
+  remotas.forEach((r, id) => {
+    const t = Number(r.editTs) || 0; if (!t) return;
+    const p = pesadas.find(x => x.id === id); if (!p || t <= (Number(p.editTs) || 0)) return;
+    CAMPOS_TRASLADO.forEach(k => { if (r[k] !== undefined) p[k] = r[k]; }); cambio = true;
+  });
+  if (cambio) guardarLocal();
 }
 
 // ── Cosechero por QR ──
@@ -4281,7 +4351,7 @@ let envio = {}, enviandoInf = false, ultimoIntentoEnvio = 0, tEnvio = 0, correoL
 function pesadasDelDia(dia) {
   const m = new Map();
   remotas.forEach((r, id) => { if (r.dia === dia) m.set(id, r); });
-  pesadas.forEach(p => { if (p.dia === dia) { const r = m.get(p.id) || {}; m.set(p.id, Object.assign({}, r, p, { dispositivo: r.dispositivo || dispositivo })); } });
+  pesadas.forEach(p => { if (p.dia === dia) { const r = m.get(p.id) || {}, rNueva = (Number(r.editTs) || 0) > (Number(p.editTs) || 0); m.set(p.id, Object.assign({}, rNueva ? p : r, rNueva ? r : p, { dispositivo: r.dispositivo || dispositivo })); } });
   return [...m.values()].sort((a, b) => (a.ts || 0) - (b.ts || 0));
 }
 const envioActivo = () => { const i = cfgC.informe; return !!(i && ((i.correos || []).length || i.wsp)); };
@@ -4564,7 +4634,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
