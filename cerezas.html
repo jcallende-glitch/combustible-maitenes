@@ -605,7 +605,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.40';
+const VERSION = '3.41';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -3312,9 +3312,9 @@ function suscribirMateriales() {
     pintarMateriales(); pintarLiquidacion();
   }, e => { console.warn('materiales', e); subMat = null; });
 }
-function saldosMat() {
+function saldosMat(lista) {
   const tot = {}, emp = {};
-  movMat.filter(m => !m.anulado).forEach(m => (m.items || []).forEach(it => {
+  (lista || movMat).filter(m => !m.anulado).forEach(m => (m.items || []).forEach(it => {
     const k = it.material || 'Otros', q = Number(it.cantidad) || 0, sal = m.tipo === 'salida';
     const t = tot[k] = tot[k] || { ent: 0, sal: 0 }; if (sal) t.sal += q; else t.ent += q;
     const e = emp[m.contraparte || '(sin dato)'] = emp[m.contraparte || '(sin dato)'] || {}; e[k] = (e[k] || 0) + (sal ? -q : q);
@@ -3329,12 +3329,12 @@ function pintarMateriales() {
   $('matSaldos').innerHTML = mats.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Material</th><th class="n">⬇️ Entradas</th><th class="n">⬆️ Salidas</th><th class="n">Saldo en campo</th></tr></thead><tbody>${mats.map(k => { const t = tot[k], sd = t.ent - t.sal; return `<tr><td><b>${esc(k)}</b></td><td class="n">${fmtN(t.ent)}</td><td class="n">${fmtN(t.sal)}</td><td class="n" style="${sd < 0 ? 'color:var(--rojo)' : ''}"><b>${fmtN(sd)}</b></td></tr>`; }).join('')}</tbody></table></div>
     ${Object.keys(emp).length ? `<details style="margin-top:8px"><summary class="nota" style="cursor:pointer">🏢 Saldo por empresa (lo recibido de cada una menos lo despachado a ella)</summary><div style="overflow-x:auto"><table><thead><tr><th>Empresa</th>${mats.map(k => `<th class="n">${esc(k)}</th>`).join('')}</tr></thead><tbody>${Object.keys(emp).sort(cmpEs).map(e => `<tr><td>${esc(e)}</td>${mats.map(k => `<td class="n"${(emp[e][k] || 0) < 0 ? ' style="color:var(--rojo)"' : ''}>${emp[e][k] ? fmtN(emp[e][k]) : '—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>` : ''}`
     : '<div class="vacio">Todavía no hay guías registradas.</div>';
-  const l = movMat.slice().sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '') || (b.ts || 0) - (a.ts || 0));
+  const l = movMat.slice().sort((a, b) => (diaRealMat(b) || '').localeCompare(diaRealMat(a) || '') || (b.ts || 0) - (a.ts || 0));
   $('matMovs').innerHTML = l.length ? l.slice(0, 80).map(m => `<div class="item" style="cursor:default;align-items:flex-start;${m.anulado ? 'opacity:.5' : ''}"><div style="font-size:22px">${m.tipo === 'salida' ? '⬆️' : '⬇️'}</div><div style="min-width:0;flex:1">
       <div class="t">${m.tipo === 'salida' ? 'Salida a' : 'Entrada de'} ${esc(m.contraparte || '(sin dato)')}${m.anulado ? '<span class="chip">anulada</span>' : ''}${m.diferencia ? '<span class="chip rojo">diferencia</span>' : ''}</div>
       <div class="s">${(m.items || []).map(it => `<b>${fmtN(it.cantidad)}</b> ${esc(it.material)}${it.cantidadGuia != null && it.cantidadGuia !== it.cantidad ? ` <span style="color:var(--rojo)">⚠️ guía ${fmtN(it.cantidadGuia)}</span>` : ''}`).join(' · ')}</div>
-      <div class="s">${m.fecha ? diaCorto(m.fecha) : ''}${m.guia ? ' · Guía N° ' + esc(m.guia) : ' · sin guía'} · ${esc(m.por || '')}${m.origen === 'ia' ? ' · leída con IA' : ''}${m._local ? ' · ⏳ sin subir' : ''}${m.transporte ? ' · 🚚 ' + esc(m.transporte) : ''}${m.obs ? '<br>📝 ' + esc(m.obs) : ''}${(() => { const lq = m.liqId && liqDocs.find(x => x.id === m.liqId); return lq ? `<br>💰 En Liquidación: ${fmtN(lq.kilos)} kg de fruta${lq.anulado ? ' (anulado)' : ''}` : m.tipo === 'salida' && !m.anulado ? (m.sinFruta ? '<br>💰 Sin fruta: no va a Liquidación' : `<br>💰 Cuenta en Liquidación${m.kilosFruta > 0 ? ': ' + fmtN(m.kilosFruta) + ' kg de fruta' : ' · <b style="color:var(--rojo)">faltan los kilos de fruta</b>'}`) : ''; })()}</div></div>
-      <div class="fila" style="flex:none;flex-direction:column;gap:4px">${m.foto ? `<button class="btn chico" onclick="verFotoMat('${esc(m.id)}')">${m.pdf ? '📄' : '📷'}</button>` : ''}${esAdmin() || m.por === (sesion && sesion.nombre) ? `<button class="btn chico" onclick="editarMat('${esc(m.id)}')">✏️</button>` : ''}${esAdmin() ? `<button class="btn chico" onclick="anularMat('${esc(m.id)}')">${m.anulado ? '↩️' : '🚫'}</button>` : ''}</div></div>`).join('')
+      <div class="s">${diaRealMat(m) ? '📅 ' + diaCorto(diaRealMat(m)) : ''}${m.fecha && diaRealMat(m) !== m.fecha ? ' (guía del ' + diaCorto(m.fecha) + ')' : ''}${m.guia ? ' · Guía N° ' + esc(m.guia) : ' · sin guía'} · ${esc(m.por || '')}${m.origen === 'ia' ? ' · leída con IA' : ''}${m._local ? ' · ⏳ sin subir' : ''}${m.transporte ? ' · 🚚 ' + esc(m.transporte) : ''}${m.obs ? '<br>📝 ' + esc(m.obs) : ''}${(() => { const lq = m.liqId && liqDocs.find(x => x.id === m.liqId); return lq ? `<br>💰 En Liquidación: ${fmtN(lq.kilos)} kg de fruta${lq.anulado ? ' (anulado)' : ''}` : m.tipo === 'salida' && !m.anulado ? (m.sinFruta ? '<br>💰 Sin fruta: no va a Liquidación' : `<br>💰 Cuenta en Liquidación${m.kilosFruta > 0 ? ': ' + fmtN(m.kilosFruta) + ' kg de fruta' : ' · <b style="color:var(--rojo)">faltan los kilos de fruta</b>'}`) : ''; })()}</div></div>
+      <div class="fila" style="flex:none;flex-direction:column;gap:4px">${m.foto ? `<button class="btn chico" onclick="verFotoMat('${esc(m.id)}')">${m.pdf ? '📄' : '📷'}</button>` : ''}${(esAdmin() || m.por === (sesion && sesion.nombre)) && !m.anulado ? `<button class="btn chico" title="Mover al día real" onclick="moverDia('mat','${esc(m.id)}')">📅</button>` : ''}${esAdmin() || m.por === (sesion && sesion.nombre) ? `<button class="btn chico" onclick="editarMat('${esc(m.id)}')">✏️</button>` : ''}${esAdmin() ? `<button class="btn chico" onclick="anularMat('${esc(m.id)}')">${m.anulado ? '↩️' : '🚫'}</button>` : ''}</div></div>`).join('')
     + (l.length > 80 ? `<div class="nota">… y ${l.length - 80} más (en el Excel están todas)</div>` : '') : '<div class="vacio">Sin movimientos.</div>';
   $('cardMatAdmin').style.display = esAdmin() ? '' : 'none';
   if (esAdmin()) {
@@ -3454,7 +3454,7 @@ function pintarMatForm() {
     <button class="btn chico" style="margin-top:6px" onclick="lineaMat()">➕ Otra línea</button>
     ${(d.noMat || []).length ? `<div class="nota" style="margin-top:6px">No se cuentan como material: ${d.noMat.map(esc).join(' · ')}</div>` : ''}
     ${d.tipo === 'salida' ? (() => { const ya = !b.liqId && d.guia && liqDocs.find(x => !x.anulado && x.tipo === 'despacho' && nGuia(x.numero) === nGuia(d.guia)); if (b.aLiq == null) b.aLiq = !ya; return `<div class="aviso" style="background:#fff;border:1px solid var(--borde);margin:10px 0 0"><b>💰 Liquidación</b>
-      <div class="grid2" style="margin-top:4px"><div><label class="l" style="margin-top:0">Kilos de fruta (según la guía)</label><input id="mfKilos" type="number" inputmode="decimal" min="0" step="any" value="${esc(String(d.kilosFruta ?? ''))}" placeholder="kg de cereza" oninput="notaCuadreMat()"></div><div><label class="l" style="margin-top:0">Fruta cosechada el</label><input id="mfDiaCos" type="date" value="${esc(d.diaCosecha || d.fecha || hoyIso())}" onchange="repintarMatForm()"></div></div>
+      <div class="grid2" style="margin-top:4px"><div><label class="l" style="margin-top:0">Kilos de fruta (según la guía)</label><input id="mfKilos" type="number" inputmode="decimal" min="0" step="any" value="${esc(String(d.kilosFruta ?? ''))}" placeholder="kg de cereza" oninput="notaCuadreMat()"></div><div><label class="l" style="margin-top:0">Día real (fruta cosechada el)</label><input id="mfDiaCos" type="date" value="${esc(d.diaCosecha || d.fecha || hoyIso())}" onchange="repintarMatForm()"></div></div>
       ${b.liqId ? '<div class="nota">Esta salida ya está en Liquidación: al guardar se actualizan la fecha, el N°, el destino, los kilos y los bins.</div>' : `<label class="nota" style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="checkbox" id="mfLiq"${b.aLiq ? ' checked' : ''} onchange="notaCuadreMat()"> Lleva fruta: pasa como despacho a Liquidación${ya ? ' · <b>ojo: la guía N° ' + esc(d.guia) + ' ya está en Liquidación</b>' : ''}</label>`}
       <div id="mfCuadre">${cuadreMatForm()}</div></div>`; })() : ''}
     <label class="l">Observaciones (diferencias con la guía, estado de los materiales, etc.)</label><textarea id="mfObs" rows="2" placeholder="Ej.: la guía dice 120 bins y llegaron 115; 3 bandejas quebradas" style="width:100%;font:inherit;padding:8px;border:1px solid var(--borde);border-radius:8px">${esc(d.obs || '')}</textarea>
@@ -3554,29 +3554,59 @@ async function anularMat(id) {
   await escribir(updateDoc(doc(db, 'cerezas_materiales', id), d), m.anulado ? 'Guía anulada' : 'Guía restaurada');
 }
 // PDF de materiales: saldos en campo, saldo por empresa y cada movimiento (según guía, real y diferencia, con observaciones)
-async function pdfMateriales() {
+// Informe de movimientos (JC, 03-12-2026: "me debería generar un informe con los movimientos"; "para el informe puedo elegir
+// o no que se mencionen las diferencias"): por día real, con filtros, y las diferencias solo si se eligen (y solo en las guías
+// marcadas "hubo diferencias" al registrarlas).
+function pdfMateriales() {
   if (!movMat.length) { toast('No hay movimientos'); return; }
-  $('pdfMat').innerHTML = '<div class="nota" style="margin-top:8px">Armando el PDF…</div>';
+  const dias = movMat.map(diaRealMat).filter(Boolean).sort(), emps = [...new Set(movMat.map(m => m.contraparte || '(sin dato)'))].sort(cmpEs), o = Object.assign({ dif: true, obs: true, anul: false }, dev.matPdf || {});
+  const chk = (id, on, t) => `<label class="nota" style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="${id}"${on ? ' checked' : ''}> ${t}</label>`;
+  abrirHoja(`<h3>📄 Informe de movimientos</h3>
+    <div class="grid2"><div><label class="l">Desde (día real)</label><input id="mpDesde" type="date" value="${esc(dias[0] || hoyIso())}"></div><div><label class="l">Hasta</label><input id="mpHasta" type="date" value="${esc(hoyIso())}"></div></div>
+    <div class="fila" style="gap:6px;margin-top:6px;flex-wrap:wrap"><button class="btn chico" onclick="mpRango('hoy')">Hoy</button><button class="btn chico" onclick="mpRango('ayer')">Ayer</button><button class="btn chico" onclick="mpRango('semana')">Últimos 7 días</button><button class="btn chico" onclick="mpRango('todo')">Toda la temporada</button></div>
+    <div class="grid2"><div><label class="l">Movimientos</label><select id="mpTipo"><option value="*">Entradas y salidas</option><option value="entrada">Solo entradas</option><option value="salida">Solo salidas</option></select></div>
+      <div><label class="l">Empresa</label><select id="mpEmp"><option value="*">Todas</option>${emps.map(e => `<option value="${esc(e)}">${esc(e)}</option>`).join('')}</select></div></div>
+    ${chk('mpDif', o.dif, 'Mostrar las diferencias con la guía (según guía, real y diferencia; solo en las guías marcadas "hubo diferencias")')}
+    ${chk('mpObs', o.obs, 'Incluir observaciones')}
+    ${chk('mpAnul', o.anul, 'Incluir las anuladas (en gris, no suman)')}
+    <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="armarPdfMateriales()">📄 Armar PDF</button></div>`);
+}
+function mpRango(t) {
+  const h = hoyIso(), menos = n => { const d = new Date(h + 'T12:00:00'); d.setDate(d.getDate() - n); return fechaIso(d); }, dias = movMat.map(diaRealMat).filter(Boolean).sort();
+  const r = { hoy: [h, h], ayer: [menos(1), menos(1)], semana: [menos(6), h], todo: [dias[0] || h, h] }[t]; $('mpDesde').value = r[0]; $('mpHasta').value = r[1];
+}
+async function armarPdfMateriales() {
+  const d1 = $('mpDesde').value, d2 = $('mpHasta').value || d1, tipo = $('mpTipo').value, emp = $('mpEmp').value, conDif = $('mpDif').checked, conObs = $('mpObs').checked, conAnul = $('mpAnul').checked;
+  if (!d1 || d2 < d1) { toast('Revisa las fechas'); return; }
+  devSet('matPdf', { dif: conDif, obs: conObs, anul: conAnul });
+  const deEmp = m => emp === '*' || (m.contraparte || '(sin dato)') === emp;
+  const per = movMat.filter(m => deEmp(m) && (tipo === '*' || (tipo === 'salida') === (m.tipo === 'salida')) && diaRealMat(m) >= d1 && diaRealMat(m) <= d2);
+  const act = per.filter(m => !m.anulado), lista = (conAnul ? per : act).slice().sort((a, b) => diaRealMat(a).localeCompare(diaRealMat(b)) || (a.ts || 0) - (b.ts || 0));
+  if (!lista.length) { toast('No hay movimientos con esos filtros'); return; }
+  cerrarHoja(); $('pdfMat').innerHTML = '<div class="nota" style="margin-top:8px">Armando el PDF…</div>';
   try {
-    const J = await libPdf(), { tot, emp } = saldosMat(), mats = Object.keys(tot), act = movMat.filter(m => !m.anulado), anul = movMat.length - act.length;
-    const ahora = new Date().toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-    const difs = act.filter(m => m.diferencia).length;
-    const d = nuevoPdf(J, 'Materiales de cosecha', `Al ${ahora} · ${act.length} ${act.length === 1 ? 'guía' : 'guías'} (${act.filter(m => m.tipo !== 'salida').length} entradas, ${act.filter(m => m.tipo === 'salida').length} salidas)${difs ? ` · ${difs} con diferencias` : ''}${anul ? ` · ${anul} anuladas (no suman)` : ''}`, true);
-    seccionPdf(d, 'Saldos en campo');
-    tablaPdf(d, ['Material', 'Entradas', 'Salidas', 'Saldo en campo'], mats.map(k => [k, fmtN(tot[k].ent), fmtN(tot[k].sal), { content: fmtN(tot[k].ent - tot[k].sal), styles: { fontStyle: 'bold', textColor: tot[k].ent - tot[k].sal < 0 ? [176, 28, 28] : 25 } }]), { columnStyles: der([1, 2, 3]), tableWidth: 420 });
-    const emps = Object.keys(emp).sort(cmpEs);
-    if (emps.length) { seccionPdf(d, 'Saldo por empresa (lo recibido de cada una menos lo despachado a ella)'); tablaPdf(d, ['Empresa', ...mats], emps.map(e => [e, ...mats.map(k => emp[e][k] ? fmtN(emp[e][k]) : '—')]), { columnStyles: der(mats.map((_, i) => i + 1)) }); }
+    const J = await libPdf(), alFin = saldosMat(movMat.filter(m => deEmp(m) && diaRealMat(m) <= d2)), enPer = saldosMat(act).tot, mats = Object.keys(alFin.tot);
+    const difs = act.filter(m => m.diferencia).length, rango = d1 === d2 ? diaSem(d1) : `${diaCorto(d1)} al ${diaCorto(d2)}`;
+    const d = nuevoPdf(J, 'Materiales de cosecha · movimientos', `${rango}${tipo !== '*' ? ' · solo ' + (tipo === 'salida' ? 'salidas' : 'entradas') : ''}${emp !== '*' ? ' · ' + emp : ''} · ${act.length} ${act.length === 1 ? 'guía' : 'guías'} (${act.filter(m => m.tipo !== 'salida').length} entradas, ${act.filter(m => m.tipo === 'salida').length} salidas)${conDif && difs ? ` · ${difs} con diferencias` : ''}${conAnul && per.length > act.length ? ` · ${per.length - act.length} anuladas (no suman)` : ''}`, true);
+    const mp = Object.keys(enPer);
+    if (mp.length) { seccionPdf(d, 'En el período, por material'); tablaPdf(d, ['Material', 'Entradas', 'Salidas', 'Entradas menos salidas'], mp.map(k => [k, fmtN(enPer[k].ent), fmtN(enPer[k].sal), fmtN(enPer[k].ent - enPer[k].sal)]), { columnStyles: der([1, 2, 3]), tableWidth: 460 }); }
+    seccionPdf(d, `Saldo en campo al ${diaCorto(d2)}${emp !== '*' ? ' con ' + emp : ''} (desde el inicio)`);
+    tablaPdf(d, ['Material', 'Entradas', 'Salidas', 'Saldo en campo'], mats.map(k => [k, fmtN(alFin.tot[k].ent), fmtN(alFin.tot[k].sal), { content: fmtN(alFin.tot[k].ent - alFin.tot[k].sal), styles: { fontStyle: 'bold', textColor: alFin.tot[k].ent - alFin.tot[k].sal < 0 ? [176, 28, 28] : 25 } }]), { columnStyles: der([1, 2, 3]), tableWidth: 460 });
+    const emps = Object.keys(alFin.emp).sort(cmpEs);
+    if (emp === '*' && emps.length) { seccionPdf(d, `Saldo por empresa al ${diaCorto(d2)} (lo recibido de cada una menos lo despachado a ella)`); tablaPdf(d, ['Empresa', ...mats], emps.map(e => [e, ...mats.map(k => alFin.emp[e][k] ? fmtN(alFin.emp[e][k]) : '—')]), { columnStyles: der(mats.map((_, i) => i + 1)) }); }
     seccionPdf(d, 'Movimientos');
-    const filas = [];
-    movMat.slice().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || (a.ts || 0) - (b.ts || 0)).forEach(m => (m.items || []).forEach((it, i) => {
-      const g = it.cantidadGuia != null && (m.diferencia || it.cantidadGuia !== it.cantidad) ? it.cantidadGuia : null, dif = g != null ? it.cantidad - g : null, gris = m.anulado ? { textColor: 150 } : {};
-      const c = v => ({ content: v == null ? '' : String(v), styles: gris });
-      filas.push([c(i ? '' : (m.fecha ? diaCorto(m.fecha) : '')), c(i ? '' : (m.tipo === 'salida' ? 'Salida' : 'Entrada') + (m.anulado ? ' (anulada)' : '')), c(i ? '' : m.guia || '—'), c(i ? '' : m.contraparte || ''),
-        c(it.material), c(g != null ? fmtN(g) : ''), { content: fmtN(it.cantidad), styles: Object.assign({ fontStyle: 'bold' }, gris) }, { content: dif ? (dif > 0 ? '+' : '') + fmtN(dif) : '', styles: Object.assign(dif ? { textColor: [176, 28, 28], fontStyle: 'bold' } : {}, gris) },
-        c(i ? '' : [m.obs, m.transporte].filter(Boolean).join(' · ')), c(i ? '' : m.por || '')]);
+    const verDif = conDif && lista.some(m => m.diferencia || (m.items || []).some(it => it.cantidadGuia != null && it.cantidadGuia !== it.cantidad));
+    const cab = ['Día', 'Tipo', 'Guía', 'Empresa', 'Material', ...(verDif ? ['Según guía', 'Real', 'Dif.'] : ['Cantidad']), ...(conObs ? ['Observaciones'] : []), 'Registró'], filas = [];
+    lista.forEach(m => (m.items || []).forEach((it, i) => {
+      const g = verDif && it.cantidadGuia != null && (m.diferencia || it.cantidadGuia !== it.cantidad) ? it.cantidadGuia : null, dif = g != null ? it.cantidad - g : null, gris = m.anulado ? { textColor: 150 } : {};
+      const c = v => ({ content: v == null ? '' : String(v), styles: gris }), dr = diaRealMat(m);
+      filas.push([c(i ? '' : diaCorto(dr)), c(i ? '' : (m.tipo === 'salida' ? 'Salida' : 'Entrada') + (m.anulado ? ' (anulada)' : '')), c(i ? '' : (m.guia || '—') + (m.fecha && m.fecha !== dr ? ` (guía del ${diaCorto(m.fecha)})` : '')), c(i ? '' : m.contraparte || ''), c(it.material),
+        ...(verDif ? [c(g != null ? fmtN(g) : ''), { content: fmtN(it.cantidad), styles: Object.assign({ fontStyle: 'bold' }, gris) }, { content: dif ? (dif > 0 ? '+' : '') + fmtN(dif) : '', styles: Object.assign(dif ? { textColor: [176, 28, 28], fontStyle: 'bold' } : {}, gris) }] : [{ content: fmtN(it.cantidad), styles: Object.assign({ fontStyle: 'bold' }, gris) }]),
+        ...(conObs ? [c(i ? '' : [m.tipo === 'salida' && Number(m.kilosFruta) > 0 ? `fruta ${fmtN(m.kilosFruta)} kg` : '', m.obs, m.transporte].filter(Boolean).join(' · '))] : []), c(i ? '' : m.por || '')]);
     }));
-    tablaPdf(d, ['Fecha', 'Tipo', 'Guía', 'Empresa', 'Material', 'Según guía', 'Real', 'Dif.', 'Observaciones', 'Registró'], filas, { columnStyles: Object.assign(der([5, 6, 7]), { 3: { cellWidth: 120 }, 8: { cellWidth: 190, fontSize: 7 } }) });
-    mostrarPdf('pdfMat', archivoPdf(d, `materiales-cosecha_${hoyIso()}.pdf`));
+    const nNum = verDif ? [5, 6, 7] : [5], iObs = verDif ? 8 : 6;
+    tablaPdf(d, cab, filas, { columnStyles: Object.assign(der(nNum), { 3: { cellWidth: 120 } }, conObs ? { [iObs]: { cellWidth: 190, fontSize: 7 } } : {}) });
+    mostrarPdf('pdfMat', archivoPdf(d, `materiales_${d1}${d2 !== d1 ? '_' + d2 : ''}.pdf`));
   } catch (e) { $('pdfMat').innerHTML = ''; toast('No se pudo armar el PDF: ' + (e && e.message || 'sin internet para cargar el generador')); }
 }
 async function excelMateriales() {
@@ -3587,7 +3617,7 @@ async function excelMateriales() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(mats.map(k => ({ Material: k, Entradas: tot[k].ent, Salidas: tot[k].sal, 'Saldo en campo': tot[k].ent - tot[k].sal }))), 'Saldos');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Object.keys(emp).sort(cmpEs).map(e => Object.assign({ Empresa: e }, ...mats.map(k => ({ [k]: emp[e][k] || 0 }))))), 'Por empresa');
-    const filas = movMat.slice().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || (a.ts || 0) - (b.ts || 0)).flatMap(m => (m.items || []).map(it => ({ Fecha: m.fecha, Tipo: m.tipo, 'N° guía': m.guia || '', Emisor: m.emisor || '', 'RUT emisor': m.rutEmisor || '', Destinatario: m.destinatario || '', 'RUT destinatario': m.rutDestinatario || '', Empresa: m.contraparte || '', Material: it.material, 'Según guía': it.cantidadGuia != null ? it.cantidadGuia : '', 'Real': it.cantidad, Diferencia: it.cantidadGuia != null ? it.cantidad - it.cantidadGuia : '', 'Movimiento (+/-)': m.tipo === 'salida' ? -it.cantidad : it.cantidad, Descripción: it.descripcion || '', Observación: m.obs || '', Transporte: m.transporte || '', Registró: m.por || '', Anulada: m.anulado ? 'sí' : '' })));
+    const filas = movMat.slice().sort((a, b) => diaRealMat(a).localeCompare(diaRealMat(b)) || (a.ts || 0) - (b.ts || 0)).flatMap(m => (m.items || []).map(it => ({ 'Día real': diaRealMat(m), 'Fecha guía': m.fecha, Tipo: m.tipo, 'N° guía': m.guia || '', Emisor: m.emisor || '', 'RUT emisor': m.rutEmisor || '', Destinatario: m.destinatario || '', 'RUT destinatario': m.rutDestinatario || '', Empresa: m.contraparte || '', Material: it.material, 'Según guía': it.cantidadGuia != null ? it.cantidadGuia : '', 'Real': it.cantidad, Diferencia: it.cantidadGuia != null ? it.cantidad - it.cantidadGuia : '', 'Movimiento (+/-)': m.tipo === 'salida' ? -it.cantidad : it.cantidad, Descripción: it.descripcion || '', Observación: m.obs || '', Transporte: m.transporte || '', Registró: m.por || '', Anulada: m.anulado ? 'sí' : '' })));
     const ws = XLSX.utils.json_to_sheet(filas); if (ws['!ref']) ws['!autofilter'] = { ref: ws['!ref'] };
     XLSX.utils.book_append_sheet(wb, ws, 'Movimientos');
     const f = new File([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], `materiales-cosecha_${hoyIso()}.xlsx`, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
@@ -3730,6 +3760,53 @@ function refrescarCuadres() {
   else if (!matB && matUltima && $('matForm')) $('matForm').innerHTML = htmlUltimaMat();
   if (liqB && $('lqCuadre')) { leerLiqForm(); $('lqCuadre').innerHTML = cuadreLiqForm(); }
 }
+// ── Día real de cada guía (JC, 03-12-2026: "las guías de recepción y despacho las debería poder mover manualmente al día que
+//    realmente hicieron el movimiento"; "no siempre son del día que las subo"). Por defecto, la fecha de la guía.
+//    Salida de Materiales y despacho: diaCosecha (el día en que cuenta en Liquidación; se mueven juntos si están vinculados).
+//    Entrada de Materiales: diaMov. Recepción y proceso: diaLiq (si no, el día de la guía que mencionan o su propia fecha). ──
+const diaRealMat = m => (m.tipo === 'salida' ? m.diaCosecha : m.diaMov) || m.fecha || m.dia || '';
+const campoDia = (kind, x) => kind === 'mat' ? (x.tipo === 'salida' ? 'diaCosecha' : 'diaMov') : (x.tipo === 'despacho' ? 'diaCosecha' : 'diaLiq');
+let mvActual = null;
+function parDeMov(kind, x) {
+  if (kind === 'mat') return x.tipo === 'salida' ? liqDocs.find(y => !y.anulado && (y.id === x.liqId || y.matId === x.id)) || null : null;
+  return x.tipo === 'despacho' && x.matId ? movMat.find(m => m.id === x.matId) || null : null;
+}
+function moverDia(kind, id) {
+  if (kind === 'liq' && String(id).startsWith('mat:')) { kind = 'mat'; id = id.slice(4); }
+  const x = kind === 'mat' ? movMat.find(m => m.id === id) : liqDocs.find(y => y.id === id); if (!x) return;
+  if (kind === 'mat' && !esAdmin() && x.por !== (sesion && sesion.nombre)) { toast('Solo JC, Camila o quien la registró'); return; }
+  const campo = campoDia(kind, x), fechaDoc = x.fecha || x.dia || hoyIso();
+  const actual = kind === 'mat' ? diaRealMat(x) : campo === 'diaLiq' ? ((diasLiq().find(r => r.docs.some(d => d.id === x.id)) || {}).dia || fechaDoc) : diaDespacho(x);
+  const T2 = kind === 'mat' ? (x.tipo === 'salida' ? '⬆️ Salida de materiales' : '⬇️ Entrada de materiales') : (LIQ_TIPOS[x.tipo] || LIQ_TIPOS.despacho).ic + ' ' + (LIQ_TIPOS[x.tipo] || LIQ_TIPOS.despacho).t;
+  const que = campo === 'diaMov' ? 'Queda anotado el día en que llegó; la fecha de la guía no cambia.' : campo === 'diaLiq' ? 'En Liquidación lo recibido o procesado se suma a ese día (si no, va al día de la guía que menciona).' : x.sinFruta ? 'Queda anotado el día en que salió.' : 'En Liquidación los kilos y las bandejas de esta guía cuentan en ese día.';
+  const movida = x[campo] && x[campo] !== fechaDoc;
+  abrirHoja(`<h3>📅 Día real del movimiento</h3>
+    <div class="aviso amarillo" style="margin:6px 0 4px">${esc(T2)}${x.guia || x.numero ? ' N° ' + esc(x.guia || x.numero) : ''} · guía del <b>${esc(diaSem(fechaDoc))}</b>${Number(x.kilos || x.kilosFruta) > 0 ? ' · ' + fmtKg(Number(x.kilos || x.kilosFruta), 0) + ' kg' : ''}<br>Ahora cuenta en el <b>${esc(diaSem(actual))}</b>${movida ? ' (movida a mano)' : ''}</div>
+    <label class="l">¿Qué día se hizo realmente?</label><input id="mvDia" type="date" value="${esc(actual)}" max="${hoyIso()}" oninput="previaMoverDia()">
+    <div class="nota" style="margin-top:4px">${esc(que)}</div>
+    <div id="mvPrevia"></div>
+    <div class="fila" style="margin-top:12px;flex-wrap:wrap;gap:6px"><button class="btn" onclick="cerrarHoja()">Cancelar</button>${movida || (campo === 'diaLiq' && x.diaLiq) ? `<button class="btn" onclick="guardarMoverDia('${kind}','${esc(x.id)}',true)">${campo === 'diaLiq' ? 'Volver a automático' : 'Volver a la fecha de la guía'}</button>` : ''}<button class="btn pri" onclick="guardarMoverDia('${kind}','${esc(x.id)}')">💾 Guardar</button></div>`);
+  mvActual = { kind, id: x.id }; previaMoverDia();
+}
+function previaMoverDia() {
+  const el = $('mvPrevia'), d = ($('mvDia') || {}).value; if (!el || !mvActual) return;
+  const x = mvActual.kind === 'mat' ? movMat.find(m => m.id === mvActual.id) : liqDocs.find(y => y.id === mvActual.id);
+  const v = !x ? null : mvActual.kind === 'mat' ? (todosLiq().find(y => y.id === 'mat:' + x.id) || parDeMov('mat', x)) : x;
+  if (!v || v.anulado || v.tipo !== 'despacho' || !/^\d{4}-\d{2}-\d{2}$/.test(d || '')) { el.innerHTML = ''; return; }
+  el.innerHTML = htmlCuadreDia(d, Object.assign({}, v, { id: '__mov', diaCosecha: d }), [v.id]);
+}
+async function guardarMoverDia(kind, id, volver) {
+  const x = kind === 'mat' ? movMat.find(m => m.id === id) : liqDocs.find(y => y.id === id); if (!x) return;
+  const campo = campoDia(kind, x), d = volver ? null : (($('mvDia') || {}).value || '');
+  if (!volver && !/^\d{4}-\d{2}-\d{2}$/.test(d)) { toast('Elige el día'); return; }
+  if (d && d > hoyIso()) { toast('No puede ser un día que todavía no llega'); return; }
+  const marca = { editado: Date.now(), editadoPor: sesion.nombre }, par = campo === 'diaCosecha' ? parDeMov(kind, x) : null;
+  cerrarHoja(); mvActual = null;
+  x[campo] = d; if (par) par.diaCosecha = d;
+  pintarMateriales(); pintarLiquidacion();
+  if (par) updateDoc(doc(db, kind === 'mat' ? 'cerezas_liquidacion' : 'cerezas_materiales', par.id), Object.assign({ diaCosecha: d }, marca)).catch(e => toast('No se pudo mover la guía vinculada: ' + e.message));
+  await escribir(updateDoc(doc(db, kind === 'mat' ? 'cerezas_materiales' : 'cerezas_liquidacion', x.id), Object.assign({ [campo]: d }, marca)), d ? `✓ Ahora cuenta el ${diaCorto(d)}` : '✓ Vuelve a la fecha de la guía');
+}
 function estadoCuadra(r) {
   const hoy = r.dia === hoyIso();
   if (r.cos && !r.nDesp) return hoy ? { t: '⏳ sin guía todavía' } : { t: '⚠️ sin guía de despacho', mal: true };
@@ -3756,7 +3833,7 @@ function diasLiq(extra, excl) {
   let todos = todosLiq(); if (excl && excl.length) todos = todos.filter(x => !excl.includes(x.id)); if (extra) todos = todos.concat([extra]);
   const act = todos.filter(x => !x.anulado), desp = act.filter(x => x.tipo === 'despacho'), fechaGuia = new Map();
   desp.forEach(x => { const g = nGuia(x.numero); if (g) fechaGuia.set(g, diaDespacho(x)); });
-  const diaDe = x => { if (x.tipo === 'despacho') return diaDespacho(x); for (const g of (x.guias || [])) { const f = fechaGuia.get(nGuia(g)); if (f) return f; } return x.fecha; };
+  const diaDe = x => { if (x.tipo === 'despacho') return diaDespacho(x); if (x.diaLiq) return x.diaLiq; for (const g of (x.guias || [])) { const f = fechaGuia.get(nGuia(g)); if (f) return f; } return x.fecha; };
   const D = new Map(), de = d => { if (!D.has(d)) D.set(d, { dia: d, desp: 0, nDesp: 0, faltan: 0, bins: 0, band: 0, rec: 0, nRec: 0, proc: 0, exp: 0, nProc: 0, docs: [] }); return D.get(d); };
   Object.keys(liqRes).forEach(d => { if (liqRes[d] && liqRes[d].kg) de(d); });
   if (pesadasDelDia(hoyIso()).some(p => !p.anulada)) de(hoyIso());
@@ -3806,7 +3883,7 @@ function pintarLiquidacion() {
   $('liqPend').innerHTML = pend.length ? `<div class="card" style="border-color:var(--rojo)"><h2><span>⚠️ Guías de despacho sin kilos de fruta (${pend.length})</span></h2>
     <div class="nota" style="margin-top:0">Salieron en Materiales y cuentan en Liquidación, pero falta poner los kilos de la guía para cuadrar con lo cosechado.</div>
     ${pend.map(x => `<div style="border-top:1px solid var(--borde);padding:8px 0"><div class="t"><b>Guía N° ${esc(x.numero || '—')}</b> · ${diaCorto(x.fecha)} · ${esc(x.destino || '')}${x.bins ? ' · ' + fmtKg(x.bins, 0) + ' bins' : ''}${x.fotoMat ? ` <button class="btn chico" onclick="verFotoMat('${esc(x.matRef)}')">📷</button>` : ''}</div>
-      <div class="grid2" style="margin-top:4px"><div><label class="l" style="margin-top:0">Kilos de fruta</label><input id="ck_${esc(x.matRef)}" type="number" inputmode="decimal" min="0" step="any" placeholder="kg según la guía"></div><div><label class="l" style="margin-top:0">Fruta cosechada el</label><input id="cd_${esc(x.matRef)}" type="date" value="${esc(x.diaCosecha || x.fecha)}"></div></div>
+      <div class="grid2" style="margin-top:4px"><div><label class="l" style="margin-top:0">Kilos de fruta</label><input id="ck_${esc(x.matRef)}" type="number" inputmode="decimal" min="0" step="any" placeholder="kg según la guía"></div><div><label class="l" style="margin-top:0">Día real (fruta cosechada el)</label><input id="cd_${esc(x.matRef)}" type="date" value="${esc(x.diaCosecha || x.fecha)}"></div></div>
       <div class="nota" style="margin:2px 0 4px">${esc(hintCosecha(x.diaCosecha || x.fecha, x.id))}</div>
       <div class="fila" style="gap:6px"><button class="btn chico pri" onclick="completarGuiaLiq('${esc(x.matRef)}')">💾 Guardar kilos</button><button class="btn chico" onclick="sinFrutaGuia('${esc(x.matRef)}')">No lleva fruta</button></div></div>`).join('')}</div>` : '';
   if (!dias.length) { el.innerHTML = '<div class="vacio">Todavía no hay días con kilos ni documentos.</div>'; $('liqDocsLista').innerHTML = ''; return; }
@@ -3832,9 +3909,9 @@ function pintarLiquidacion() {
       : x.tipo === 'proceso' ? [x.exportable ? `exportable ${fmtKg(x.exportable, 0)} kg` : '', x.pctExp ? fmtPct(Number(x.pctExp)) : '', x.cajas ? fmtKg(x.cajas, 0) + ' cajas' : ''].filter(Boolean).join(' · ') : '';
     return `<div class="item"${x.anulado ? ' style="opacity:.5"' : ''}><div style="font-size:20px;flex:none">${T2.ic}</div><div style="flex:1;min-width:0">
       <div class="t">${esc(T2.t)}${x.numero ? ' N° ' + esc(x.numero) : ''} · ${x.kilos > 0 ? `<b>${fmtKg(x.kilos, 0)} kg</b>` : '<b style="color:var(--rojo)">faltan los kilos</b>'}${x.anulado ? ' <span class="chip">anulado</span>' : ''}</div>
-      <div class="s">${x.fecha ? diaCorto(x.fecha) : ''}${x.tipo === 'despacho' && x.diaCosecha && x.diaCosecha !== x.fecha ? ' · fruta del ' + diaCorto(x.diaCosecha) : ''}${x.virtual ? ' · 📦 desde Materiales' : ''}${x.destino ? ' · ' + esc(x.destino) : ''}${x.bins ? ' · ' + fmtKg(x.bins, 0) + ' bins' : ''}${x.tipo !== 'despacho' && (x.guias || []).length ? ' · guías ' + esc(x.guias.join(', ')) : ''}${x.variedad ? ' · ' + esc(x.variedad) : ''}${extra ? ' · ' + esc(extra) : ''}${x.obs ? '<br>📝 ' + esc(x.obs) : ''}</div>
+      <div class="s">${x.fecha ? diaCorto(x.fecha) : ''}${x.tipo === 'despacho' && x.diaCosecha && x.diaCosecha !== x.fecha ? ' · 📅 cuenta el ' + diaCorto(x.diaCosecha) : ''}${x.tipo !== 'despacho' && x.diaLiq ? ' · 📅 cuenta el ' + diaCorto(x.diaLiq) + ' (a mano)' : ''}${x.virtual ? ' · 📦 desde Materiales' : ''}${x.destino ? ' · ' + esc(x.destino) : ''}${x.bins ? ' · ' + fmtKg(x.bins, 0) + ' bins' : ''}${x.tipo !== 'despacho' && (x.guias || []).length ? ' · guías ' + esc(x.guias.join(', ')) : ''}${x.variedad ? ' · ' + esc(x.variedad) : ''}${extra ? ' · ' + esc(extra) : ''}${x.obs ? '<br>📝 ' + esc(x.obs) : ''}</div>
       ${x.tipo === 'despacho' && !x.anulado && g ? `<div class="fila" style="gap:6px;margin-top:4px">${!rec.length ? `<button class="btn chico" onclick="nuevoDocGuia('recepcion','${esc(x.numero)}')">➕ Recepción</button>` : ''}${!pro.length ? `<button class="btn chico" onclick="nuevoDocGuia('proceso','${esc(x.numero)}')">➕ Proceso</button>` : ''}</div>` : ''}</div>
-      <div class="fila" style="flex:none;flex-direction:column;gap:4px">${x.foto ? `<button class="btn chico" onclick="verFotoLiq('${esc(x.id)}')">${x.pdf ? '📄' : '📷'}</button>` : x.fotoMat ? `<button class="btn chico" onclick="verFotoMat('${esc(x.fotoMat)}')">📷</button>` : ''}${x.virtual ? `<button class="btn chico" onclick="editarMatDesdeLiq('${esc(x.matRef)}')">✏️</button>` : `<button class="btn chico" onclick="editarLiq('${esc(x.id)}')">✏️</button><button class="btn chico" onclick="anularLiq('${esc(x.id)}')">${x.anulado ? '↩️' : '🚫'}</button>`}</div></div>`;
+      <div class="fila" style="flex:none;flex-direction:column;gap:4px">${x.foto ? `<button class="btn chico" onclick="verFotoLiq('${esc(x.id)}')">${x.pdf ? '📄' : '📷'}</button>` : x.fotoMat ? `<button class="btn chico" onclick="verFotoMat('${esc(x.fotoMat)}')">📷</button>` : ''}${x.anulado ? '' : `<button class="btn chico" title="Mover al día real" onclick="moverDia('liq','${esc(x.id)}')">📅</button>`}${x.virtual ? `<button class="btn chico" onclick="editarMatDesdeLiq('${esc(x.matRef)}')">✏️</button>` : `<button class="btn chico" onclick="editarLiq('${esc(x.id)}')">✏️</button><button class="btn chico" onclick="anularLiq('${esc(x.id)}')">${x.anulado ? '↩️' : '🚫'}</button>`}</div></div>`;
   }).join('') : '<div class="vacio">Sin documentos todavía.</div>';
 }
 async function completarGuiaLiq(mid) {
@@ -3887,7 +3964,8 @@ function verDiaLiq(dia) {
     ${desp.length ? desp.map(x => { const g = nGuia(x.numero), rs = g ? otros(g) : [], rec = rs.filter(y => y.tipo === 'recepcion'), pro = rs.filter(y => y.tipo === 'proceso'), kr = rec.reduce((a, y) => a + (Number(y.kilos) || 0), 0), kp = pro.reduce((a, y) => a + (Number(y.kilos) || 0), 0), ke = pro.reduce((a, y) => a + (Number(y.exportable) || 0), 0);
       return `<div style="border-top:1px solid var(--borde);padding:6px 0"><b>N° ${esc(x.numero || '—')}</b> · ${x.kilos > 0 ? fmtKg(x.kilos, 1) + ' kg' : '<b style="color:var(--rojo)">faltan los kilos</b>'}${x.bandejas ? ' · ' + fmtKg(x.bandejas, 0) + ' bandejas' : ''}${x.bins ? ' · ' + fmtKg(x.bins, 0) + ' bins' : ''} · ${esc(x.destino || '')}${x.fecha !== dia ? ' · guía del ' + diaCorto(x.fecha) : ''}${x.virtual ? ' · desde Materiales' : ''}
         <div class="nota" style="margin:2px 0 0">🏭 Recepción: ${rec.length ? `${fmtKg(kr, 1)} kg${x.kilos > 0 ? ' (' + fmtPct((kr - x.kilos) / x.kilos * 100) + ')' : ''}` : '<b>falta</b>'} · 📦 Proceso: ${pro.length ? `exportable ${fmtKg(ke, 0)} kg${kp ? ' (' + fmtPct(ke / kp * 100) + ')' : ''}` : '<b>falta</b>'}</div>
-        ${g ? `<div class="fila" style="gap:6px;margin-top:4px">${!rec.length ? `<button class="btn chico" onclick="nuevoDocGuia('recepcion','${esc(x.numero)}')">➕ Recepción</button>` : ''}${!pro.length ? `<button class="btn chico" onclick="nuevoDocGuia('proceso','${esc(x.numero)}')">➕ Proceso</button>` : ''}</div>` : ''}</div>`; }).join('') : '<div class="nota">Sin guías de despacho para este día de cosecha.</div>'}
+        <div class="fila" style="gap:6px;margin-top:4px;flex-wrap:wrap"><button class="btn chico" onclick="moverDia('liq','${esc(x.id)}')">📅 Mover de día</button>${g && !rec.length ? `<button class="btn chico" onclick="nuevoDocGuia('recepcion','${esc(x.numero)}')">➕ Recepción</button>` : ''}${g && !pro.length ? `<button class="btn chico" onclick="nuevoDocGuia('proceso','${esc(x.numero)}')">➕ Proceso</button>` : ''}</div></div>`; }).join('') : '<div class="nota">Sin guías de despacho para este día de cosecha.</div>'}
+    ${(() => { const lig = new Set(desp.flatMap(x => { const g = nGuia(x.numero); return g ? otros(g).map(y => y.id) : []; })), sue = docs.filter(x => x.tipo !== 'despacho' && !lig.has(x.id)); return sue.length ? `<h4 style="margin:12px 0 4px">Recepciones y procesos sin guía de este día (${sue.length})</h4>` + sue.map(x => `<div style="border-top:1px solid var(--borde);padding:6px 0">${(LIQ_TIPOS[x.tipo] || {}).ic || ''} <b>${esc((LIQ_TIPOS[x.tipo] || {}).t || '')}${x.numero ? ' N° ' + esc(x.numero) : ''}</b> · ${fmtKg(x.kilos, 1)} kg · del ${diaCorto(x.fecha)}${(x.guias || []).length ? ' · guías ' + esc(x.guias.join(', ')) : ''}${x.diaLiq ? ' · movido a mano' : ''} <button class="btn chico" onclick="moverDia('liq','${esc(x.id)}')">📅 Mover de día</button></div>`).join('') : ''; })()}
     <div class="fila" style="margin-top:12px"><button class="btn btn-l" onclick="cerrarHoja()">Cerrar</button></div>`);
 }
 // ── Registrar documento (foto, PDF o a mano) ──
@@ -3955,7 +4033,7 @@ function pintarLiqForm() {
       ${inp('rut', 'RUT', '')}
       ${d.tipo !== 'despacho' ? inp('guias', 'Guía(s) de despacho', 'ej. 881, 882') : ''}
       ${inp('variedad', 'Variedad', 'ej. Lapins', ' list="dlVarLiq"')}
-      ${d.tipo === 'despacho' ? `<div><label class="l">Fruta cosechada el</label><input id="lq_diaCosecha" type="date" value="${esc(d.diaCosecha || d.fecha || hoyIso())}" onchange="repintarLiqForm()"></div>` : ''}
+      ${d.tipo === 'despacho' ? `<div><label class="l">Día real (fruta cosechada el)</label><input id="lq_diaCosecha" type="date" value="${esc(d.diaCosecha || d.fecha || hoyIso())}" onchange="repintarLiqForm()"></div>` : ''}
       ${inp('kilos', d.tipo === 'despacho' ? 'Kilos despachados' : d.tipo === 'recepcion' ? 'Kilos netos recibidos' : 'Kilos procesados', '', numI + (d.tipo === 'despacho' ? ' oninput="notaCuadreLiq()"' : ''))}
       ${d.tipo !== 'proceso' ? inp('bandejas', 'Bandejas con fruta', `${bpb()} por bin`, numI + ' oninput="notaBinsLiq()"') + inp('bins', 'Bins', '', numI + ' oninput="notaBinsLiq()"') : ''}
       ${d.tipo === 'proceso' ? inp('exportable', 'Kilos exportables', '', numI) + inp('pctExp', '% exportable', 'si no hay kilos', numI) + inp('comercial', 'Kilos comercial', '', numI) + inp('desecho', 'Kilos desecho', '', numI) + inp('cajas', 'Cajas', '', numI) + inp('calibres', 'Calibres', 'ej. J 20%, XL 35%') : ''}
@@ -4634,7 +4712,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
