@@ -605,7 +605,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.42';
+const VERSION = '3.43';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2172,8 +2172,8 @@ function resumenRep(ps) {
   const txtComp = !comp ? '' : comp.n ? `${pctTxt(comp.dif)} frente al promedio de ${comp.n} ${comp.n === 1 ? 'día anterior' : 'días anteriores'} hasta las ${hhmm(comp.min)} (${fmtKg(comp.ph, 1)} kg por persona)` : 'Todavía no hay días anteriores guardados para comparar a esta hora.';
   // Indicadores: llenado de bandeja = minutos entre entregas de cada persona (las pausas más largas que "maxMin" no cuentan)
   const pausa = Number((aj().tiempo || {}).maxMin) || 60, gaps = ps.filter(p => p._gap != null && p._gap >= 0 && p._gap <= pausa).map(p => p._gap);
-  const llenado = gaps.length ? gaps.reduce((a, g) => a + g, 0) / gaps.length : null, kgBandeja = ps.length ? kg / ps.length : 0;
-  return { kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, X, rapidas, llenado, kgBandeja, pausa, n: ps.length, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
+  const llenado = gaps.length ? gaps.reduce((a, g) => a + g, 0) / gaps.length : null, kgBandeja = ps.length ? kg / ps.length : 0, horas = horasRep(ps);
+  return { kgHora: horas.total.kgh, horas, kg, prom, persDia, varios: dias.length > 1, comp, txtComp, bal, faltas, todas, tot, nF, txtF, marca, X, rapidas, llenado, kgBandeja, pausa, n: ps.length, marcaDe: k => marca(F.get(k)), leyenda, castigoPct, sinSp: rep.sinApp };
 }
 // Celulares de pesaje: a qué hora subió cada uno por última vez y cuántos minutos antes de este reporte (pedido de JC,
 // 02-12-2026). Solo si el reporte incluye hoy. Se toman los celulares que pesaron hoy o tienen balanza.
@@ -2200,17 +2200,33 @@ function celularesPdf(d) {
   tablaPdf(d, ['Pesador', 'Celular', 'Última subida', 'Antes de este PDF', 'Por subir'], L.map(c => [c.pesador || '—', c.nombre, c.sub ? hh(c.sub) : 'no ha subido hoy', c.sub ? txtMinAntes(c.min) : '', c.pend ? { content: String(c.pend), styles: { textColor: [176, 28, 28], fontStyle: 'bold' } } : 'nada']), { columnStyles: der([4]) });
   d.setFontSize(7.5); d.setTextColor(110); d.text('Lo que un celular pesó después de su última subida todavía no está en este PDF.', 36, d.__y - 8); d.setTextColor(20); d.__y += 12;
 }
+// Kg por hora cosechada (JC, 03-12-2026, por voz: "no toda la gente trabaja el día completo en las mismas horas, entonces se
+// altera un poco; podríamos tener también un dato que sea kilos por hora cosechado"). Horas de cada persona cada día = sus
+// entregas × su tiempo promedio entre entregas de ese día (sin pausas de más de "maxMin"): la 1ª bandeja y la que sigue a una
+// pausa cuentan como una bandeja más. Con una sola entrega en el día se usa su promedio del período o el de todos.
+function horasRep(ps) {
+  const pausa = Number((aj().tiempo || {}).maxMin) || 60, pd = new Map(), prom = l => l.length ? l.reduce((a, b) => a + b, 0) / l.length : null;
+  ps.forEach(p => { if (p.anulada) return; const k = llaveCos(p) + '|' + p.dia, x = pd.get(k) || { cos: llaveCos(p), dia: p.dia, n: 0, kg: 0, g: [] }; x.n++; x.kg += p.neto; if (p._gap != null && p._gap >= 0 && p._gap <= pausa) x.g.push(p._gap); pd.set(k, x); });
+  const todos = [...pd.values()], promG = prom(todos.flatMap(x => x.g)), porCos = new Map();
+  todos.forEach(x => { if (!porCos.has(x.cos)) porCos.set(x.cos, []); porCos.get(x.cos).push(x); });
+  porCos.forEach(l => { const pc = prom(l.flatMap(x => x.g)) ?? promG; l.forEach(x => { const m = prom(x.g) ?? pc; x.h = m != null && m > 0 ? x.n * m / 60 : null; }); });
+  const suma = l => { const c = l.filter(x => x.h); const h = c.reduce((a, x) => a + x.h, 0), kg = c.reduce((a, x) => a + x.kg, 0); return { h, kg, kgh: h ? kg / h : null }; };
+  return { total: suma(todos), cos: k => suma(porCos.get(k) || []), dia: d => suma(todos.filter(x => x.dia === d)), cosDia: (k, d) => suma((porCos.get(k) || []).filter(x => x.dia === d)) };
+}
+const fmtKgh = v => v != null ? fmtKg(v, 1) : '—';
+const fmtHoras = h => { if (!h) return '—'; const m = Math.round(h * 60); return Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0') + ' h'; };
 function kpisRep(R) {
-  return [[R.varios ? 'Kilos cosechados (período)' : 'Kilos cosechados', fmtKg(R.kg) + ' kg'], [R.varios ? 'Promedio por persona/día' : 'Promedio por persona', fmtKg(R.prom, 1) + ' kg'], ['Llenado de bandeja', R.llenado != null ? fmtMin(R.llenado) + ' min' : '—'], ['Kg por bandeja', fmtKg(R.kgBandeja) + ' kg']];
+  return [[R.varios ? 'Kilos cosechados (período)' : 'Kilos cosechados', fmtKg(R.kg) + ' kg'], [R.varios ? 'Promedio por persona/día' : 'Promedio por persona', fmtKg(R.prom, 1) + ' kg'], ['Llenado de bandeja', R.llenado != null ? fmtMin(R.llenado) + ' min' : '—'], ['Kg por bandeja', fmtKg(R.kgBandeja) + ' kg'], ['Kg por hora cosechada', R.kgHora != null ? fmtKg(R.kgHora, 1) + ' kg' : '—']];
 }
 function htmlKpis(R) {
-  return `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 8px">${kpisRep(R).map(([t, v]) => `<div style="background:#fff;border:1px solid var(--borde);border-radius:10px;padding:8px 10px"><div class="nota" style="margin:0">${esc(t)}</div><div style="font-size:20px;font-weight:800">${esc(v)}</div></div>`).join('')}</div>`;
+  return `<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 0 8px">${kpisRep(R).map(([t, v], i, a) => `<div style="background:#fff;border:1px solid var(--borde);border-radius:10px;padding:8px 10px${a.length % 2 && i === a.length - 1 ? ';grid-column:1/-1' : ''}"><div class="nota" style="margin:0">${esc(t)}</div><div style="font-size:20px;font-weight:800">${esc(v)}</div></div>`).join('')}</div>`;
 }
 function kpisPdf(d, R) {
-  const W = d.internal.pageSize.getWidth() - 72, w = (W - 3 * 8) / 4, y = d.__y;
+  const nK = kpisRep(R).length, W = d.internal.pageSize.getWidth() - 72, w = (W - (nK - 1) * 8) / nK, y = d.__y;
   kpisRep(R).forEach(([t, v], i) => { const x = 36 + i * (w + 8); d.setFillColor(242, 239, 235); d.roundedRect(x, y, w, 34, 3, 3, 'F'); d.setFont('helvetica', 'normal'); d.setFontSize(7.5); d.setTextColor(90); d.text(t, x + 7, y + 12); d.setFont('helvetica', 'bold'); d.setFontSize(13); d.setTextColor(20); d.text(v, x + 7, y + 27); });
   d.setFont('helvetica', 'normal'); d.setFontSize(7.5); d.setTextColor(110);
-  d.text(`${R.n} entregas · llenado de bandeja = minutos entre entregas de cada persona (no cuenta pausas de más de ${R.pausa} min)`, 36, y + 46); d.setTextColor(20); d.__y = y + 62;
+  d.text(`${R.n} entregas · llenado de bandeja = minutos entre entregas de cada persona (no cuenta pausas de más de ${R.pausa} min)`, 36, y + 46);
+  d.text('Kg por hora cosechada = kilos ÷ horas de cosecha de cada persona (sus entregas × su llenado de bandeja), para comparar aunque no todos trabajen las mismas horas.', 36, y + 56); d.setTextColor(20); d.__y = y + 72;
 }
 function htmlResumenRep(R) {
   const t = (cab, filas) => `<div style="overflow-x:auto;margin-top:6px"><table><thead><tr>${cab.map(c => `<th${c[0] === '>' ? ' class="n"' : ''}>${esc(c.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
@@ -2246,10 +2262,10 @@ function pintarReporte() {
   const R = ps.length ? resumenRep(ps) : null;
   $('repRes').innerHTML = `<div class="aviso ${ps.length ? 'verde' : 'amarillo'}" style="margin-bottom:6px"><b>${fmtKg(kg)} kg netos</b> · ${ps.length} entregas · ${g.length} cosecheros<br><span style="font-size:12px">${esc(descFiltros())}${anul ? ` · ${anul} anuladas no suman` : ''}${rep.sinApp ? ' · <b>sin señal: solo lo de este celular</b>' : ''}</span></div>`
     + (R ? htmlKpis(R) : '') + htmlCelRep() + (R ? htmlResumenRep(R) : '')
-    + (dias.length > 1 ? '<b>Por día</b>' + tabla(['Día', '>Entregas', '>Cosecheros', '>Kilos'], dias.map(x => `<tr><td>${esc(diaSem(x.k))}</td><td class="n">${x.n}</td><td class="n">${x.cos.size}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
+    + (dias.length > 1 ? '<b>Por día</b>' + tabla(['Día', '>Entregas', '>Cosecheros', '>Kilos', '>Kg/hora'], dias.map(x => `<tr><td>${esc(diaSem(x.k))}</td><td class="n">${x.n}</td><td class="n">${x.cos.size}</td><td class="n"><b>${fmtKg(x.kg)}</b></td><td class="n">${R ? fmtKgh(R.horas.dia(x.k).kgh) : '—'}</td></tr>`)) : '')
     + (cua.length ? '<div style="margin-top:10px"><b>Por cuartel</b></div>' + tabla(['Cuartel · variedad', '>Entregas', '>Kilos'], cua.map(x => `<tr><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
-    + (g.length ? `<div style="margin-top:10px"><b>Kilos por cosechero</b> <span class="nota">(ordenado por ${esc(ORDENES[orden])}; toca uno para ver solo el suyo)</span></div>` + tabla(['>N°', 'Cosechero', 'Cuadrilla', '>Entregas', '>Kilos', '>Prom. entre', 'Faltas'],
-      g.map((x, i) => (orden === 'contratista' && (i === 0 || contratistaDe(g[i - 1].cuadrilla) !== contratistaDe(x.cuadrilla)) ? (() => { const ct = contratistaDe(x.cuadrilla), gr = g.filter(y => contratistaDe(y.cuadrilla) === ct); return `<tr><td colspan="7" style="background:#f6f2ee"><b>${esc(ct ? 'Contratista ' + ct : 'Sin contratista')}</b> · ${gr.length} ${gr.length === 1 ? 'persona' : 'personas'} · <b>${fmtKg(gr.reduce((a, y) => a + y.kg, 0))} kg</b></td></tr>`; })() : '') + `<tr style="cursor:pointer" data-k="${esc(x.c ? x.c.id : '')}" onclick="if(this.dataset.k){document.getElementById('repCos').value='c:'+this.dataset.k;pintarReporte()}"><td class="n nota">${x.numero ? '#' + x.numero : ''}</td><td>${esc(x.nombre)}${datoOrden(x, orden) ? ` <span class="nota">· ${esc(datoOrden(x, orden))}</span>` : ''}</td><td>${esc(x.cuadrilla)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td><td class="n">${x.prom ? fmtMin(x.prom) + ' min' : '—'}</td><td style="color:var(--rojo);white-space:nowrap">${esc(R ? R.marcaDe(x.k) : '')}</td></tr>`)) : '<div class="vacio">No hay pesadas con estos filtros.</div>');
+    + (g.length ? `<div style="margin-top:10px"><b>Kilos por cosechero</b> <span class="nota">(ordenado por ${esc(ORDENES[orden])}; toca uno para ver solo el suyo)</span></div>` + tabla(['>N°', 'Cosechero', 'Cuadrilla', '>Entregas', '>Kilos', '>Kg/hora', '>Prom. entre', 'Faltas'],
+      g.map((x, i) => (orden === 'contratista' && (i === 0 || contratistaDe(g[i - 1].cuadrilla) !== contratistaDe(x.cuadrilla)) ? (() => { const ct = contratistaDe(x.cuadrilla), gr = g.filter(y => contratistaDe(y.cuadrilla) === ct); return `<tr><td colspan="8" style="background:#f6f2ee"><b>${esc(ct ? 'Contratista ' + ct : 'Sin contratista')}</b> · ${gr.length} ${gr.length === 1 ? 'persona' : 'personas'} · <b>${fmtKg(gr.reduce((a, y) => a + y.kg, 0))} kg</b></td></tr>`; })() : '') + `<tr style="cursor:pointer" data-k="${esc(x.c ? x.c.id : '')}" onclick="if(this.dataset.k){document.getElementById('repCos').value='c:'+this.dataset.k;pintarReporte()}"><td class="n nota">${x.numero ? '#' + x.numero : ''}</td><td>${esc(x.nombre)}${datoOrden(x, orden) ? ` <span class="nota">· ${esc(datoOrden(x, orden))}</span>` : ''}</td><td>${esc(x.cuadrilla)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td><td class="n">${R ? fmtKgh(R.horas.cos(x.k).kgh) : '—'}</td><td class="n">${x.prom ? fmtMin(x.prom) + ' min' : '—'}</td><td style="color:var(--rojo);white-space:nowrap">${esc(R ? R.marcaDe(x.k) : '')}</td></tr>`)) : '<div class="vacio">No hay pesadas con estos filtros.</div>');
   const fo = $('repCos').value;
   if (fo.startsWith('c:') && filtrarRep(true).length) $('repRes').insertAdjacentHTML('beforeend', htmlEntregasCos(fo.slice(2)));
 }
@@ -2429,16 +2445,16 @@ function pdfResumen(J) {
   const d = nuevoPdf(J, 'Resumen de kilos', descFiltros() + ` · ${fmtKg(kg)} kg netos · ${ps.length} entregas · ${g.length} cosecheros · ordenado por ${ORDENES[orden]}`), R = resumenRep(ps);
   kpisPdf(d, R); celularesPdf(d); resumenPdf(d, R);
   const dias = sumar(ps, p => p.dia).sort((a, b) => a.k < b.k ? -1 : 1);
-  if (dias.length > 1) { seccionPdf(d, 'Por día'); tablaPdf(d, ['Día', 'Entregas', 'Cosecheros', 'Kilos netos'], dias.map(x => [diaSem(x.k), x.n, x.cos.size, fmtKg(x.kg)]).concat([filaTotal(['Total', ps.length, g.length, fmtKg(kg)])]), { columnStyles: der([1, 2, 3]) }); }
+  if (dias.length > 1) { seccionPdf(d, 'Por día'); tablaPdf(d, ['Día', 'Entregas', 'Cosecheros', 'Kilos netos', 'Kg por hora'], dias.map(x => [diaSem(x.k), x.n, x.cos.size, fmtKg(x.kg), fmtKgh(R.horas.dia(x.k).kgh)]).concat([filaTotal(['Total', ps.length, g.length, fmtKg(kg), fmtKgh(R.kgHora)])]), { columnStyles: der([1, 2, 3, 4]) }); }
   seccionPdf(d, 'Por cuartel');
   tablaPdf(d, ['Cuartel', 'Variedad', 'Entregas', 'Kilos netos'], sumar(ps, p => (p.cuartel || 'Sin cuartel') + '|' + (p.variedad || '')).sort((a, b) => cmpEs(a.k, b.k)).map(x => [x.k.split('|')[0], x.k.split('|')[1], x.n, fmtKg(x.kg)]), { columnStyles: der([2, 3]) });
   seccionPdf(d, `Kilos por cosechero (ordenado por ${ORDENES[orden]})`);
   const filasC = [];
   g.forEach((x, i) => {
-    if (orden === 'contratista' && (i === 0 || contratistaDe(g[i - 1].cuadrilla) !== contratistaDe(x.cuadrilla))) { const ct = contratistaDe(x.cuadrilla), gr = g.filter(y => contratistaDe(y.cuadrilla) === ct); filasC.push(filaGrupo(`${ct ? 'Contratista ' + ct : 'Sin contratista'} · ${gr.length} ${gr.length === 1 ? 'persona' : 'personas'} · ${fmtKg(gr.reduce((a, y) => a + y.kg, 0))} kg`, 8)); }
-    filasC.push([x.numero || '', x.nombre + (datoOrden(x, orden) ? ' · ' + datoOrden(x, orden) : ''), x.rut, x.cuadrilla, x.n, fmtKg(x.kg), x.prom ? fmtMin(x.prom) + ' min' : '', R.marcaDe(x.k)]);
+    if (orden === 'contratista' && (i === 0 || contratistaDe(g[i - 1].cuadrilla) !== contratistaDe(x.cuadrilla))) { const ct = contratistaDe(x.cuadrilla), gr = g.filter(y => contratistaDe(y.cuadrilla) === ct); filasC.push(filaGrupo(`${ct ? 'Contratista ' + ct : 'Sin contratista'} · ${gr.length} ${gr.length === 1 ? 'persona' : 'personas'} · ${fmtKg(gr.reduce((a, y) => a + y.kg, 0))} kg`, 9)); }
+    filasC.push([x.numero || '', x.nombre + (datoOrden(x, orden) ? ' · ' + datoOrden(x, orden) : ''), x.rut, x.cuadrilla, x.n, fmtKg(x.kg), fmtKgh(R.horas.cos(x.k).kgh), x.prom ? fmtMin(x.prom) + ' min' : '', R.marcaDe(x.k)]);
   });
-  tablaPdf(d, ['N°', 'Nombre y apellido', 'RUT', 'Cuadrilla', 'Entregas', 'Kilos netos', 'Prom. entre entregas', 'Faltas'], filasC.concat([filaTotal(['', 'Total', '', '', ps.length, fmtKg(kg), '', R.nF || ''])]), { columnStyles: der([0, 4, 5, 6]) });
+  tablaPdf(d, ['N°', 'Nombre y apellido', 'RUT', 'Cuadrilla', 'Entregas', 'Kilos netos', 'Kg por hora', 'Prom. entre entregas', 'Faltas'], filasC.concat([filaTotal(['', 'Total', '', '', ps.length, fmtKg(kg), fmtKgh(R.kgHora), '', R.nF || ''])]), { columnStyles: der([0, 4, 5, 6, 7]) });
   return archivoPdf(d, `cerezas-resumen_${sufijo()}.pdf`);
 }
 function pdfDetalle(J) {
@@ -2452,8 +2468,8 @@ function pdfDetalle(J) {
   if (uno && varios) {
     const dl = [...new Set(ps.map(p => p.dia))].sort();
     seccionPdf(d, 'Kilos por día');
-    tablaPdf(d, ['Día', 'Entregas', 'Kilos netos', 'Kg por entrega', 'Primera', 'Última'], dl.map(dd => { const l = ps.filter(p => p.dia === dd && !p.anulada).sort((a, b) => a.ts - b.ts), kg = l.reduce((a, p) => a + p.neto, 0); return [diaSem(dd), l.length, fmtKg(kg), l.length ? fmtKg(kg / l.length) : '—', l.length ? hora(l[0].ts).slice(0, 5) : '', l.length ? hora(l[l.length - 1].ts).slice(0, 5) : '']; })
-      .concat([filaTotal([`Total (${dl.length} días)`, g[0].n, fmtKg(g[0].kg), g[0].n ? fmtKg(g[0].kg / g[0].n) : '—', '', ''])]), { columnStyles: der([1, 2, 3]), tableWidth: 460 });
+    tablaPdf(d, ['Día', 'Entregas', 'Kilos netos', 'Kg por entrega', 'Primera', 'Última', 'Horas cosechando', 'Kg por hora'], dl.map(dd => { const l = ps.filter(p => p.dia === dd && !p.anulada).sort((a, b) => a.ts - b.ts), kg = l.reduce((a, p) => a + p.neto, 0), hd = R.horas.cosDia(g[0].k, dd); return [diaSem(dd), l.length, fmtKg(kg), l.length ? fmtKg(kg / l.length) : '—', l.length ? hora(l[0].ts).slice(0, 5) : '', l.length ? hora(l[l.length - 1].ts).slice(0, 5) : '', fmtHoras(hd.h), fmtKgh(hd.kgh)]; })
+      .concat([filaTotal([`Total (${dl.length} días)`, g[0].n, fmtKg(g[0].kg), g[0].n ? fmtKg(g[0].kg / g[0].n) : '—', '', '', fmtHoras(R.horas.cos(g[0].k).h), fmtKgh(R.horas.cos(g[0].k).kgh)])]), { columnStyles: der([1, 2, 3, 6, 7]) });
     seccionPdf(d, 'Detalle día por día');
   }
   if (R.X > 0 && R.rapidas.length) { d.setFontSize(7.5); d.setTextColor(176, 28, 28); d.text(`En rojo: entrega a menos de ${R.X} min de la anterior de la misma persona (cualquier balanza).`, 36, d.__y + 2); d.setTextColor(20); d.__y += 10; }
@@ -2471,7 +2487,7 @@ function pdfDetalle(J) {
       body.push(p._rapida ? roja(fila) : fila); });
     if (dd) { const ok = del.filter(p => !p.anulada); body.push(filaSubDia(['', 'Suma del día', `${ok.length} ${ok.length === 1 ? 'entrega' : 'entregas'}`, '', '', fmtKg(ok.reduce((a, p) => a + p.neto, 0)), '', ''])); }
     });
-    body.push(filaTotal(['', varios ? `Total ${dias.length} ${dias.length === 1 ? 'día' : 'días'}` : '', `${x.n} ${x.n === 1 ? 'entrega' : 'entregas'}`, '', '', fmtKg(x.kg), x.prom ? `prom. ${fmtMin(x.prom)} min` : '', '']));
+    body.push(filaTotal(['', varios ? `Total ${dias.length} ${dias.length === 1 ? 'día' : 'días'}` : '', `${x.n} ${x.n === 1 ? 'entrega' : 'entregas'}`, '', '', fmtKg(x.kg), x.prom ? `prom. ${fmtMin(x.prom)} min` : '', R.horas.cos(x.k).kgh != null ? `${fmtKgh(R.horas.cos(x.k).kgh)} kg por hora (${fmtHoras(R.horas.cos(x.k).h)} cosechando)` : '']));
   });
   tablaPdf(d, cab, body, { columnStyles: Object.assign(der([3 + o, 4 + o, 5 + o]), { [nc - 1]: { cellWidth: 150, fontSize: 7 } }) });
   return archivoPdf(d, uno ? `cerezas-entregas_${g[0].nombre}_${sufijo()}.pdf` : `cerezas-detalle_${sufijo()}.pdf`);
