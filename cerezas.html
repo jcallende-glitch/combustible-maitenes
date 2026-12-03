@@ -605,7 +605,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.36';
+const VERSION = '3.37';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -664,6 +664,7 @@ function normalizarCfg(d) {
   c.ajustes.tiempo = Object.assign({}, CFG_VACIA.ajustes.tiempo, (d.ajustes || {}).tiempo || {});
   c.informe = Object.assign({}, CFG_VACIA.informe, d.informe || {}); if (!Array.isArray(c.informe.correos)) c.informe.correos = [];
   if (!c.especies.length) c.especies = ['Cereza'];
+  c.pesadoresRenombrados = d.pesadoresRenombrados && typeof d.pesadoresRenombrados === 'object' ? d.pesadoresRenombrados : {};
   return c;
 }
 const esAdmin = () => !!(sesion && sesion.rol === 'admin');
@@ -814,11 +815,26 @@ async function revisarAcceso() {
   await guardarAccesos(a.pc, a.po, a.datos);
   if (!sesion || esAdmin()) return;
   if (sesion.origen === 'cerezas') {
-    if (a.pc && !(sesion.nombre in a.pc)) quitarSesion('Tu acceso a Cerezas fue quitado. Habla con el administrador.');
+    if (a.pc && !(sesion.nombre in a.pc)) {
+      // ¿le cambiaron el nombre? (se revisa en el servidor antes de sacarla)
+      let ren = cfgC.pesadoresRenombrados || {};
+      try { const sc = await conTimeout(getDoc(doc(db, 'config', 'cerezas')), 10000); if (sc.exists()) ren = Object.assign({}, ren, sc.data().pesadoresRenombrados || {}); } catch (e) {}
+      if (aplicarRenombre(ren) && sesion.nombre in a.pc) return;
+      quitarSesion('Tu acceso a Cerezas fue quitado. Habla con el administrador.');
+    }
   } else {
     const per = ((a.datos && a.datos.permisosPruebas) || {})[sesion.nombre];
     if (!(Array.isArray(per) && per.includes('cerezas'))) quitarSesion('Ya no tienes permiso para Cerezas. Habla con el administrador.');
   }
+}
+// Nombre de pesador corregido por un administrador: la sesión, las pesadas sin subir y el resto siguen con el nombre nuevo
+function aplicarRenombre(mapa) {
+  const R = mapa || cfgC.pesadoresRenombrados || {}; if (!sesion || sesion.origen !== 'cerezas') return false;
+  let nuevo = R[sesion.nombre], vueltas = 0; while (nuevo && R[nuevo] && vueltas++ < 5) nuevo = R[nuevo];
+  if (!nuevo || nuevo === sesion.nombre) return false;
+  const viejo = sesion.nombre; sesion.nombre = nuevo; LS.set('sesion', sesion);
+  let n = 0; pesadas.forEach(p => { if (p.pesador === viejo && !p.subida) { p.pesador = nuevo; n++; } }); if (n) guardarLocal();
+  pintarSesion(); toast('Tu nombre quedó como ' + nuevo); latido(); return true;
 }
 function quitarSesion(m) { sesion = null; LS.set('sesion', null); desuscribir(); $('capa-login').classList.add('on'); $('loginMsg').textContent = m; }
 
@@ -832,7 +848,7 @@ function suscribir() {
   subs.push(onSnapshot(doc(db, 'config', 'cerezas'), s => {
     const cache = !!(s.metadata && s.metadata.fromCache);
     if (!s.exists() && cache) return;
-    cfgC = normalizarCfg(s.exists() ? s.data() : null); LS.set('cfg', cfgC); if (!cache) LS.set('cfgTs', Date.now()); pintarTodo();
+    cfgC = normalizarCfg(s.exists() ? s.data() : null); LS.set('cfg', cfgC); if (!cache) LS.set('cfgTs', Date.now()); aplicarRenombre(); pintarTodo();
   }, e => console.warn('config/cerezas', e)));
   subs.push(onSnapshot(collection(db, 'cerezas_cosecheros'), s => {
     const cache = !!(s.metadata && s.metadata.fromCache), lista = s.docs.map(d => Object.assign({ id: d.id }, d.data()));
@@ -1752,7 +1768,8 @@ function editarPesador(nombre) {
   const p = nombre ? cfgC.pesadores.find(x => x.nombre === nombre) : null;
   pesEdit = p ? p.nombre : null;
   abrirHoja(`<h3>${p ? 'Editar pesador' : 'Nuevo pesador'}</h3>
-    <label class="l">Nombre</label><input id="fNombre" value="${esc(p ? p.nombre : '')}"${p ? ' readonly style="background:var(--fondo)"' : ''} autocomplete="off">
+    <label class="l">Nombre</label><input id="fNombre" value="${esc(p ? p.nombre : '')}" autocomplete="off">
+    ${p ? '<div class="nota">Si corriges el nombre, el PIN sigue igual y su celular se actualiza solo (no tiene que volver a entrar).</div>' : ''}
     <label class="l">PIN (4 a 6 números)</label><input id="fPin" type="tel" inputmode="numeric" maxlength="6" value="${esc(p ? (pinesC[p.nombre] || '') : '')}" autocomplete="off">
     <label class="l">Balanza asignada</label><select id="fBal">${opciones(cfgC.balanzas.map(b => ({ v: b.id, t: b.nombre })), p ? p.balanza : '', '— Sin asignar —')}</select>
     ${pie(p ? 'borrarPesador()' : '', 'guardarPesador()')}`);
@@ -1762,13 +1779,35 @@ async function guardarPesador() {
   if (!nombre) { toast('Falta el nombre'); return; }
   if (!/^\d{4,6}$/.test(pin)) { toast('El PIN debe tener 4 a 6 números'); return; }
   if (pin === ADMIN_PIN || pin === PIN_INICIAL) { toast('Ese PIN está reservado'); return; }
-  if (!existe && cfgC.pesadores.some(x => norm(x.nombre) === norm(nombre))) { toast('Ya hay un pesador con ese nombre'); return; }
-  if (Object.entries(pinesC).some(([n, p]) => n !== nombre && String(p) === pin)) { toast('Ese PIN ya lo usa otro pesador'); return; }
+  const viejo = existe ? pesEdit : null, renombra = existe && nombre !== viejo;
+  if ((!existe || renombra) && cfgC.pesadores.some(x => x.nombre !== viejo && norm(x.nombre) === norm(nombre))) { toast('Ya hay un pesador con ese nombre'); return; }
+  if (Object.entries(pinesC).some(([n, p]) => n !== nombre && n !== viejo && String(p) === pin)) { toast('Ese PIN ya lo usa otro pesador'); return; }
   try { const sp = await conTimeout(getDoc(doc(db, 'config', 'pines')), 10000); if (sp.exists() && Object.values(sp.data()).some(p => String(p) === pin)) { toast('Ese PIN ya lo usa un operador de la app: elige otro'); return; } } catch (e) {}
   const p = { nombre, balanza };
   cerrarHoja();
+  if (renombra) {
+    const pines = Object.assign({}, pinesC); delete pines[viejo]; pines[nombre] = pin;
+    await escribir(setDoc(doc(db, 'config', 'pines_cerezas'), pines));
+    const ren = Object.assign({}, cfgC.pesadoresRenombrados || {}, { [viejo]: nombre }); delete ren[nombre];
+    guardarCfg({ pesadores: cfgC.pesadores.map(x => x.nombre === viejo ? p : x), pesadoresRenombrados: ren }, `Nombre corregido: ${viejo} → ${nombre}`);
+    renombrarEnPesadas(viejo, nombre);
+    return;
+  }
   await escribir(setDoc(doc(db, 'config', 'pines_cerezas'), { [nombre]: pin }, { merge: true }));
   guardarCfg({ pesadores: existe ? cfgC.pesadores.map(x => x.nombre === nombre ? p : x) : [...cfgC.pesadores, p] }, 'Pesador guardado');
+}
+// Corrige el nombre del pesador también en las pesadas ya subidas (para que los reportes queden con el nombre bueno)
+async function renombrarEnPesadas(viejo, nuevo) {
+  if (!navigator.onLine) { toast('Sin señal: las pesadas ya registradas quedan con el nombre anterior'); return; }
+  try {
+    const s = await conTimeout(getDocs(query(collection(db, 'cerezas_pesadas'), where('pesador', '==', viejo))), 30000);
+    if (!s.size) return;
+    if (!confirm(`¿Cambiar también "${viejo}" por "${nuevo}" en las ${s.size} pesadas que ya registró? (Recomendado, para que los reportes salgan con el nombre correcto.)`)) return;
+    const ids = s.docs.map(d => d.id);
+    for (let i = 0; i < ids.length; i += 400) { const lote = writeBatch(db); ids.slice(i, i + 400).forEach(id => lote.update(doc(db, 'cerezas_pesadas', id), { pesador: nuevo })); await lote.commit(); }
+    [pesadas, remotas].forEach(L => (L || []).forEach(p => { if (p.pesador === viejo) p.pesador = nuevo; })); guardarLocal();
+    toast(`✓ ${ids.length} pesadas quedaron con el nombre ${nuevo}`);
+  } catch (e) { toast('No se pudo cambiar en las pesadas: ' + e.message); }
 }
 async function borrarPesador() {
   const nombre = pesEdit; if (!nombre) return;
