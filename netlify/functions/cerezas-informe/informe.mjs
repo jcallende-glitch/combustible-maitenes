@@ -112,7 +112,7 @@ export async function guardarResumen(dia, pesadas) {
 export async function datosResumen(dia, cfg, cliente) {
   const [sp, cos, cels, hist] = await Promise.all([
     fsQuery(igualDia('cerezas_sobrepesos', dia), 8000).catch(e => { console.warn('sobrepesos', e.message); return null; }),
-    fsQuery({ from: [{ collectionId: 'cerezas_cosecheros' }], select: { fields: ['nombre', 'numero', 'cuadrilla', 'avisosEscalera'].map(fieldPath => ({ fieldPath })) } }, 8000).catch(e => { console.warn('cosecheros', e.message); return null; }),
+    fsQuery({ from: [{ collectionId: 'cerezas_cosecheros' }], select: { fields: ['nombre', 'numero', 'cuadrilla', 'avisosEscalera', 'escalera', 'codigo'].map(fieldPath => ({ fieldPath })) } }, 8000).catch(e => { console.warn('cosecheros', e.message); return null; }),
     fsQuery({ from: [{ collectionId: 'cerezas_celulares' }] }, 8000).catch(e => { console.warn('celulares', e.message); return null; }),
     fsQuery({ from: [{ collectionId: 'cerezas_resumen' }], where: { fieldFilter: { field: { fieldPath: 'dia' }, op: 'LESS_THAN', value: { stringValue: dia } } }, orderBy: [{ field: { fieldPath: 'dia' }, direction: 'DESCENDING' }], limit: 14 }, 8000).catch(e => { console.warn('resumen', e.message); return null; }),
   ]);
@@ -131,7 +131,10 @@ export async function datosResumen(dia, cfg, cliente) {
     if (yo) { if (!(Number(yo.ultimaSubida) >= num(cl.miSubida))) { yo.ultimaSubida = num(cl.miSubida); yo.pendientes = num(cl.miPend) || 0; } }
     else celulares.push({ id: txt(cl.dispositivo), alias: txt(cl.alias), pesador: txt(cl.por), ultimaSubida: num(cl.miSubida), pendientes: num(cl.miPend) || 0, dia });
   }
-  return { sobrepesos, escaleras: cos == null && !Array.isArray(cl.esc) ? null : [...esc.values()], historial: hist, ajustes: (cfg && cfg.ajustes) || {}, celulares };
+  // Para ordenar la lista: escalera y tarjeta de cada cosechero, cuadrillas (contratista) y el orden elegido
+  const infoCos = {}; (cos || []).forEach(c => { if (c && c.id) infoCos[c.id] = { escalera: num(c.escalera), codigo: txt(c.codigo) }; });
+  return { sobrepesos, escaleras: cos == null && !Array.isArray(cl.esc) ? null : [...esc.values()], historial: hist, ajustes: (cfg && cfg.ajustes) || {}, celulares,
+    infoCos, cuadrillas: (cfg && Array.isArray(cfg.cuadrillas)) ? cfg.cuadrillas : [], orden: (cfg && cfg.informe && cfg.informe.orden) || 'num' };
 }
 
 // ─────────────── Pesadas ───────────────
@@ -274,7 +277,7 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   const porCos = new Map(), porCua = new Map(), porPes = new Map();
   ps.forEach(p => {
     const k = llave(p);
-    if (!porCos.has(k)) porCos.set(k, { numero: p.numero, nombre: p.nombre, cuadrilla: p.cuadrilla, n: 0, kg: 0, ps: [] });
+    if (!porCos.has(k)) porCos.set(k, { id: p.cosecheroId || '', cod: p.cod || '', numero: p.numero, nombre: p.nombre, cuadrilla: p.cuadrilla, n: 0, kg: 0, ps: [] });
     const c = porCos.get(k); c.n++; c.kg += Number(p.neto) || 0; c.ps.push(p); if (p.numero) c.numero = p.numero; if (p.cuadrilla) c.cuadrilla = p.cuadrilla;
     const kc = (p.cuartel || 'Sin cuartel') + '|' + (p.variedad || '');
     if (!porCua.has(kc)) porCua.set(kc, { cuartel: p.cuartel || 'Sin cuartel', variedad: p.variedad || '', n: 0, kg: 0 });
@@ -283,7 +286,21 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
     if (!porPes.has(kp)) porPes.set(kp, { pesador: kp, n: 0, kg: 0 });
     const w = porPes.get(kp); w.n++; w.kg += Number(p.neto) || 0;
   });
-  const cos = [...porCos.values()].sort((a, b) => (a.numero || 1e9) - (b.numero || 1e9) || cmpEs(a.nombre, b.nombre));
+  // Orden de la lista (Configuración → Envío automático → "Ordenar cosecheros por"; pedido de JC, 03-12-2026)
+  const ORDENES = { num: 'N° de cosechero', kgDesc: 'kilos, de más a menos', kgAsc: 'kilos, de menos a más', alfa: 'orden alfabético', contratista: 'contratista', tarjeta: 'N° de tarjeta', escalera: 'N° de escalera' };
+  const ex0 = extra || {}, orden = ORDENES[ex0.orden] ? ex0.orden : 'num', infoC = ex0.infoCos || {}, nrm = v => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const contratistaDe = cu => { const q = (ex0.cuadrillas || []).find(x => x && nrm(x.nombre) === nrm(cu)); return q ? (q.contratista || (q.tipo === 'contratista' ? q.nombre : '')) || '' : ''; };
+  const numTarj = cod => { const s = String(cod || '').trim(), m = /^LM-(\d+)$/i.exec(s); if (m) return 'M-' + m[1]; const n = /(\d{5})\s*$/.exec(s); return n ? n[1] : ''; };
+  const tarjDe = c => numTarj((infoC[c.id] && infoC[c.id].codigo) || c.cod), escDe = c => Number(infoC[c.id] && infoC[c.id].escalera) || 0;
+  const clTarj = c => { const t = tarjDe(c); if (!t) return 9e9; const m = /^M-(\d+)$/.exec(t); return m ? 1e6 + Number(m[1]) : Number(t); };
+  const porNum = (a, b) => (a.numero || 1e9) - (b.numero || 1e9) || cmpEs(a.nombre, b.nombre);
+  const cmpOrden = { kgDesc: (a, b) => b.kg - a.kg || porNum(a, b), kgAsc: (a, b) => a.kg - b.kg || porNum(a, b), alfa: (a, b) => cmpEs(a.nombre, b.nombre) || (a.numero || 1e9) - (b.numero || 1e9),
+    contratista: (a, b) => { const ca = contratistaDe(a.cuadrilla), cb = contratistaDe(b.cuadrilla); return (!ca) - (!cb) || cmpEs(ca, cb) || cmpEs(a.cuadrilla || '', b.cuadrilla || '') || porNum(a, b); },
+    tarjeta: (a, b) => clTarj(a) - clTarj(b) || porNum(a, b), escalera: (a, b) => (escDe(a) || 1e9) - (escDe(b) || 1e9) || porNum(a, b) }[orden] || porNum;
+  const cos = [...porCos.values()].sort(cmpOrden);
+  const datoOrden = c => orden === 'tarjeta' ? (tarjDe(c) || 'sin tarjeta') : orden === 'escalera' ? (escDe(c) ? 'esc. ' + escDe(c) : 'sin escalera') : '';
+  // Filas de grupo por contratista (con personas y kilos) antes de su gente
+  const conGrupos = (lista, fila, grupo) => { const out = []; lista.forEach((c, i) => { if (orden === 'contratista' && (i === 0 || contratistaDe(lista[i - 1].cuadrilla) !== contratistaDe(c.cuadrilla))) { const ct = contratistaDe(c.cuadrilla), gr = lista.filter(y => contratistaDe(y.cuadrilla) === ct); out.push(grupo(`${ct ? 'Contratista ' + ct : 'Sin contratista'} · ${gr.length} ${gr.length === 1 ? 'persona' : 'personas'} · ${kg(gr.reduce((a, y) => a + y.kg, 0))} kg`)); } out.push(fila(c)); }); return out; };
   const cua = [...porCua.values()].sort((a, b) => cmpEs(a.cuartel, b.cuartel));
   const pes = [...porPes.values()].sort((a, b) => cmpEs(a.pesador, b.pesador));
   const celulares = new Set(ps.map(p => p.dispositivo).filter(Boolean)).size;
@@ -386,10 +403,10 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
     pdf.titulo('Por cuartel');
     pdf.tabla([{ t: 'Cuartel', w: 200 }, { t: 'Variedad', w: 160 }, { t: 'Entregas', w: 70, der: true }, { t: 'Kilos netos', w: 93, der: true }],
       cua.map(u => ({ c: [u.cuartel, u.variedad, String(u.n), kg(u.kg)] })).concat([{ c: ['Total', '', String(ps.length), kg(totKg)], estilo: 'total' }]));
-    pdf.titulo('Kilos por cosechero');
+    pdf.titulo(`Kilos por cosechero (ordenado por ${ORDENES[orden]})`);
     if (nF || totF.desb) { pdf.y -= 2; pdf.parrafo('Faltas: ' + LEYENDA, { size: 7, color: [0.35, 0.35, 0.35] }); pdf.y -= 8; }
     pdf.tabla([{ t: 'N°', w: 34, der: true }, { t: 'Nombre y apellido', w: 205 }, { t: 'Cuadrilla', w: 80 }, { t: 'Entregas', w: 52, der: true }, { t: 'Kilos netos', w: 72, der: true }, { t: 'Faltas', w: 80 }],
-      cos.map(c => ({ c: [c.numero ? String(c.numero) : '', c.nombre, c.cuadrilla || '', String(c.n), kg(c.kg), marcaDe(llave(c.ps[0]))] })).concat([{ c: ['', 'Total', '', String(ps.length), kg(totKg), nF ? String(nF) : ''], estilo: 'total' }]));
+      conGrupos(cos, c => ({ c: [c.numero ? String(c.numero) : '', c.nombre + (datoOrden(c) ? ' · ' + datoOrden(c) : ''), c.cuadrilla || '', String(c.n), kg(c.kg), marcaDe(llave(c.ps[0]))] }), t => ({ c: [], estilo: 'grupo', texto: t })).concat([{ c: ['', 'Total', '', String(ps.length), kg(totKg), nF ? String(nF) : ''], estilo: 'total' }]));
     pdf.nueva();
     pdf.titulo('Detalle de cada entrega, por cosechero');
     pdf.y -= 2; pdf.texto(pdf.m, pdf.y, `"Desde ant." = minutos desde su entrega anterior (cualquier balanza).${X > 0 ? ` En rojo: a menos de ${X} min de la anterior.` : ''}`, { size: 7.5, color: X > 0 && rapidas.length ? [0.69, 0.11, 0.11] : [0.35, 0.35, 0.35], max: 523 }); pdf.y -= 8;
@@ -430,7 +447,7 @@ ${conF.length ? `<b>Personas con faltas</b>${tablaH(['>N°', 'Nombre y apellido'
 ${rapidas.length ? `<b>Entregas a menos de ${esc(X)} min de la anterior (${rapidas.length})</b>${tablaH(['>N°', 'Nombre y apellido', 'Anterior', 'Esta entrega', '>Minutos', '>Kilos'], rapidas.map(x => filaH([{ n: x.c.numero || '' }, x.c.nombre || '', horaChile(x.ant.ts) + (x.ant.pesador ? ' · ' + x.ant.pesador : ''), horaChile(x.p.ts) + (x.p.pesador ? ' · ' + x.p.pesador : ''), { n: fmtMinI(x.gap) }, { n: kg(x.p.neto) }])))}` : ''}
 <b>Por cuartel</b>${tablaH(['Cuartel', 'Variedad', '>Entregas', '>Kilos netos'], cua.map(u => filaH([u.cuartel, u.variedad, { n: u.n }, { n: kg(u.kg) }])))}
 ${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">${conObs.filter(p => p.anulada).length} anuladas, ${conObs.filter(p => p.obs && !p.anulada).length} corregidas y ${conObs.filter(p => p.aviso).length} antes de tiempo: el detalle está al final del PDF.</div>` : ''}
-<b>Kilos por cosechero</b>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos', 'Faltas'], cos.map(c => filaH([{ n: c.numero || '' }, c.nombre, c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }, marcaDe(llave(c.ps[0]))])).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }, nF ? String(nF) : ''], true)]))}${nF ? `<div style="color:#666;font-size:12px;margin:-10px 0 14px">Faltas: ${esc(LEYENDA)}</div>` : ''}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
+<b>Kilos por cosechero</b> <span style="color:#666;font-size:12px">(ordenado por ${esc(ORDENES[orden])})</span>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos', 'Faltas'], conGrupos(cos, c => filaH([{ n: c.numero || '' }, c.nombre + (datoOrden(c) ? ' · ' + datoOrden(c) : ''), c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }, marcaDe(llave(c.ps[0]))]), t => `<tr><td colspan="6" style="background:#f6f2ee;padding:4px 6px;font-weight:bold">${esc(t)}</td></tr>`).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }, nF ? String(nF) : ''], true)]))}${nF ? `<div style="color:#666;font-size:12px;margin:-10px 0 14px">Faltas: ${esc(LEYENDA)}</div>` : ''}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
 <div style="color:#666;font-size:12px;border-top:1px solid #ddd;padding-top:8px">Adjuntos: <b>PDF</b> con el detalle de cada entrega de cada cosechero y <b>CSV</b> de respaldo (se abre en Excel). Si alguna vez se perdieran registros, ese CSV se puede volver a subir en Cerezas → Configuración → Respaldos → "Subir respaldo de un celular", sin duplicar nada.<br>Cada correo trae todo el día hasta esa hora: el último del día es el completo.</div></div>`;
   const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${txtKpis}\n${ps.length} entregas · ${cos.length} cosecheros\n` + (cels.length ? 'Última subida de cada celular:\n' + cels.map(lineaCel).join('\n') + '\n' : '') + (ps.length ? `Promedio por persona: ${kg(prom, 1)} kg · ${txtComp}\nPor balanza: ${bal.map(b => `${b.balanza} ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}\n${txtFaltas}\n` : '') + '\n' + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg${marcaDe(llave(c.ps[0])) ? ' · faltas ' + marcaDe(llave(c.ps[0])) : ''}`).join('\n');
 
