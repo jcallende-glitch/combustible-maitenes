@@ -371,6 +371,23 @@ const HERRAMIENTA_FRUTA = {
       porcentaje_exportable: { type: 'number', description: 'Proceso: % exportable tal como figura (0 a 100)' },
       cajas: { type: 'number', description: 'Proceso: cajas embaladas' },
       calibres: { type: 'string', description: 'Proceso: resumen de calibres tal como figura (ej. "J 20%, XL 35%, L 30%")' },
+      calibres_detalle: { type: 'array', description: 'Distribución de calibres (recepción o proceso) en el orden del documento, con TODOS los calibres aunque estén en 0 %: PRE (precalibre), XL, J, 2J, 3J, 4J, 5J, 6J… En un proceso, también kilos y cajas de cada calibre si vienen.',
+        items: { type: 'object', properties: { calibre: { type: 'string' }, pct: { type: 'number', description: '% del calibre (35,3 % = 35.3)' }, kilos: { type: 'number' }, cajas: { type: 'number' } }, required: ['calibre'] } },
+      calidad: { type: 'object', description: 'Datos del informe de calidad, si el documento los trae (ej. "Informe calidad recepción"). Lee los valores de los gráficos: los números sobre las barras y dentro de los anillos.',
+        properties: {
+          nota: { type: 'number', description: 'Nota de calidad del lote' },
+          estado: { type: 'string', description: 'Estado o resolución del lote tal como figura (ej. OBJETADO, APROBADO, RECHAZADO)' },
+          porcentaje_exportable_estimado: { type: 'number' },
+          lote: { type: 'string' }, csg: { type: 'string' },
+          temperatura_pulpa: { type: 'number' }, temperatura_camion: { type: 'number' },
+          hidro_en_campo: { type: 'boolean', description: 'Hidroenfriado en campo: SI = true, NO = false' },
+          color: { type: 'array', description: 'Distribución de color (ej. LIGHT, RED DARK, DARK) en %', items: { type: 'object', properties: { color: { type: 'string' }, pct: { type: 'number' } } } },
+          firmeza: { type: 'array', description: 'Distribución de firmeza (ej. MUY FIRME, FIRME, SENSITIVO, BLANDO) en %', items: { type: 'object', properties: { clase: { type: 'string' }, pct: { type: 'number' } } } },
+          solidos_solubles: { type: 'array', description: 'Sólidos solubles (°Brix) por color: promedio, mínimo y máximo', items: { type: 'object', properties: { color: { type: 'string' }, promedio: { type: 'number' }, minimo: { type: 'number' }, maximo: { type: 'number' } } } },
+          defectos_calidad: { type: 'array', items: { type: 'object', properties: { defecto: { type: 'string' }, pct: { type: 'number' } } } },
+          defectos_condicion: { type: 'array', items: { type: 'object', properties: { defecto: { type: 'string' }, pct: { type: 'number' } } } },
+          frutos_buenos_pct: { type: 'number' }, defectos_condicion_pct: { type: 'number' }, defectos_calidad_pct: { type: 'number' },
+        } },
       observaciones: { type: 'string' },
     },
     required: ['legible', 'tipo_documento'],
@@ -380,7 +397,9 @@ const PROMPT_FRUTA = `Lee este documento chileno de la fruta de un huerto de cer
 - Puede ser una guía de despacho (la fruta sale del huerto), una recepción de fruta en la planta o exportadora (romana), o el resultado del proceso o packing (exportable, comercial, desecho, cajas, calibres).
 - "kilos" son los kilos netos de fruta del documento. En una guía, los kilos de cerezas; en una recepción, los netos recibidos; en un proceso, los procesados.
 - Anota en "guias" los números de guía de despacho que aparecen. En una guía, su propio folio.
-- Escribe los números sin puntos de miles (1.250 kg = 1250). No inventes datos: si algo no se lee, déjalo vacío.`;
+- Si es un informe de calidad de recepción (ej. "Informe calidad recepción" de la exportadora), en numero_documento va el N° de lote y la guía va en guias. Llena calidad y calibres_detalle con TODOS los valores, también los que están en 0 %: nota, estado (ej. OBJETADO), % exportable estimado, temperaturas, hidroenfriado, calibres, color, firmeza, °Brix por color, cada defecto de calidad y de condición con su %, y el estado general (frutos buenos, defectos de condición y de calidad).
+- En un resultado de proceso, si trae calibres con kilos, cajas o %, llénalos en calibres_detalle.
+- Los porcentajes van como número (70,1 % = 70.1). Escribe los números sin puntos de miles (1.250 kg = 1250). No inventes datos: si algo no se lee, déjalo vacío.`;
 const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de despacho) de un huerto de cerezas y registra los MATERIALES o ENVASES que se trasladan: bins, bandejas, arneses de cosecha, capachos, cajas, pallets, escaleras, etc.
 - Registra emisor y destinatario con su RUT tal como figuran, el N° (folio) y la fecha.
 - Cada línea de materiales va en items con su cantidad de unidades. Si una línea es fruta (ej. "cerezas 1.250 kg") pero dice cuántos bins o bandejas lleva, registra esos envases como material (ej. 35 Bins) y marca la fruta en kilos como es_material false.
