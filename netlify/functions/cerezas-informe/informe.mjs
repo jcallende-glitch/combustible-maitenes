@@ -97,13 +97,22 @@ function aLaHora(porHora, min) {
   return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac };
 }
 function ultimoAntes(porHora, h) { for (let k = h; k >= 0; k--) if (porHora[String(k)]) return porHora[String(k)]; return null; }
-export async function guardarResumen(dia, pesadas) {
+// Llenado de bandeja y kg por hora cosechada del día (mismo cálculo que el informe y Reportes), para el tablero de la temporada
+function metricasTiempo(ps, pausa = 60) {
+  const porC = new Map(), gaps = [], por = [];
+  ps.slice().sort((a, b) => (a.ts || 0) - (b.ts || 0)).forEach(p => { const k = p.cosecheroId || p.cod || p.nombre; if (!porC.has(k)) porC.set(k, []); porC.get(k).push(p); });
+  porC.forEach(l => { const g = []; l.forEach((p, i) => { if (i) { const v = ((p.ts || 0) - (l[i - 1].ts || 0)) / 60000; if (v >= 0 && v <= pausa) g.push(v); } }); gaps.push(...g); por.push({ n: l.length, kg: l.reduce((a, p) => a + (Number(p.neto) || 0), 0), g }); });
+  const prom = l => l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, llenado = prom(gaps);
+  let h = 0, kgH = 0; por.forEach(x => { const m = prom(x.g) ?? llenado; if (m) { h += x.n * m / 60; kgH += x.kg; } });
+  return { llenado, kgHora: h ? kgH / h : null };
+}
+export async function guardarResumen(dia, pesadas, pausa) {
   const ps = pesadas.filter(p => !p.anulada);
   if (!ps.length) return;
   try {
     const prev = await fsGet('cerezas_resumen/' + dia);
     if (prev && (prev.n || 0) > ps.length) return;   // un celular con menos datos no pisa lo que ya estaba
-    await fsPatch('cerezas_resumen/' + dia, { dia, n: ps.length, kg: r2(ps.reduce((a, p) => a + (Number(p.neto) || 0), 0)), personas: new Set(ps.map(p => p.cosecheroId || p.cod || p.nombre)).size, porHora: acumuladoPorHora(ps), ts: Date.now() });
+    await fsPatch('cerezas_resumen/' + dia, { dia, n: ps.length, kg: r2(ps.reduce((a, p) => a + (Number(p.neto) || 0), 0)), personas: new Set(ps.map(p => p.cosecheroId || p.cod || p.nombre)).size, porHora: acumuladoPorHora(ps), ...(m => ({ llenado: m.llenado == null ? null : r2(m.llenado), kgHora: m.kgHora == null ? null : r2(m.kgHora) }))(metricasTiempo(ps, Number(pausa) || 60)), ts: Date.now() });
   } catch (e) { console.warn('guardarResumen', e.message); }
 }
 // Lo que el informe necesita además de las pesadas: sobrepesos y avisos de escalera del día, días anteriores y ajustes
