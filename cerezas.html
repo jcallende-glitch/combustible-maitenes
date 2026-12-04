@@ -620,7 +620,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.45';
+const VERSION = '3.46';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2195,7 +2195,11 @@ function resumenRep(ps) {
 // 02-12-2026). Solo si el reporte incluye hoy. Se toman los celulares que pesaron hoy o tienen balanza.
 function celularesRep(ref) {
   const h = hoyIso(); if (!(rep.d1 <= h && rep.d2 >= h)) return [];
-  const conPesadas = new Set(rep.todas.filter(p => p.dia === h).map(p => p.dispositivo).filter(Boolean));
+  return celularesHoyDe(new Set(rep.todas.filter(p => p.dia === h).map(p => p.dispositivo).filter(Boolean)), ref);
+}
+// Celulares de pesaje de hoy: los que pesaron (según las pesadas que ya llegaron) o tienen balanza; su última subida
+function celularesHoyDe(conPesadas, ref) {
+  const h = hoyIso();
   return celulares.filter(c => (c.dia === h && (Number(c.cargasHoy) > 0 || c.balanza || c.balanzaAsignada)) || conPesadas.has(c.id))
     .map(c => { const sub = c.ultimaSubida && hoyIsoDe(c.ultimaSubida) === h ? c.ultimaSubida : 0;
       return { nombre: c.alias || c.modelo || 'Celular', pesador: c.pesador || '', sub, min: sub ? Math.max(0, Math.round((ref - sub) / 60000)) : null, pend: Number(c.pendientes) || 0, visto: c.visto || 0, cargas: c.dia === h ? Number(c.cargasHoy) || 0 : 0 }; })
@@ -2298,6 +2302,7 @@ function tipGraf(e) {
   box.style.left = x + 'px'; box.style.top = (yy < 8 ? e.clientY + 18 : yy) + 'px';
 }
 document.addEventListener('pointerdown', tipGraf);
+setInterval(() => { const v = $('v-reportes'); if (v && v.classList.contains('on') && document.visibilityState === 'visible' && esAdmin() && !($('tipGraf') && $('tipGraf').style.display === 'block')) pintarTablero(); }, 60000);
 document.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') tipGraf(e); });
 window.addEventListener('scroll', () => { const b = $('tipGraf'); if (b) b.style.display = 'none'; }, { passive: true });
 
@@ -2371,7 +2376,17 @@ function pintarTablero(recargar) {
   const g6 = svgGraf('linea', conDato(x => x.llenado), { titulo: 'Llenado de bandeja', alto: 130, fmt: v => fmtMin(v) + ' min' });
   const g7 = svgGraf('barras', conDato(x => x.n / bpb()), { titulo: 'Bins por día', alto: 130, fmt: v => binsCorto(Math.round(v * bpb())) });
   const hora_ = H.vivo ? new Date().toTimeString().slice(0, 5) : '';
-  el.innerHTML = `<div class="fila" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><label class="nota" style="display:flex;align-items:center;gap:6px;margin:0">Temporada desde <input type="date" id="tabDesde" value="${esc((cfgC.ajustes || {}).inicioTemporada || '')}" max="${hoy}" onchange="guardarInicioTemp()" style="width:auto;padding:4px 6px"></label><span class="nota" style="margin:0">${(cfgC.ajustes || {}).inicioTemporada ? '' : 'automático: ' + esc(diaCorto(inicioTemporada()))}</span></div>
+  // (JC, 04-12-2026, por voz: "arriba que diga hoy cuántas pesas o teléfonos hay de las pesadoras, a qué hora fue la última
+  //  actualización y hace cuántos minutos, para tener claro qué tan actualizada está la información que estoy viendo")
+  const ahora = Date.now(), hhm = t => new Date(t).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const L = celularesHoyDe(new Set(pesadasDelDia(hoy).map(p => p.dispositivo).filter(Boolean)), ahora), ultS = Math.max(0, ...L.map(c => c.sub || 0)), minU = ultS ? Math.max(0, Math.round((ahora - ultS) / 60000)) : null;
+  const celHtml = `<div class="tile" style="margin:0 0 8px"><div class="t">📱 Celulares de pesaje hoy · tablero de las ${hhm(ahora)}</div>
+    <div class="v" style="font-size:17px">${L.length ? `${L.length} ${L.length === 1 ? 'celular' : 'celulares'} · última subida ${ultS ? hhm(ultS) : '—'}` : 'Ningún celular ha pesado hoy'}</div>
+    ${ultS ? `<div style="font-size:14px;font-weight:700;color:${minU > 30 ? 'var(--rojo)' : 'var(--verde)'}">hace ${txtMinAntes(minU)}</div>` : ''}
+    ${L.map(c => `<div style="font-size:13px;margin-top:4px;color:${!c.sub || c.pend > 0 || c.min > 30 ? 'var(--rojo)' : 'inherit'}">• <b>${esc(c.pesador || c.nombre)}</b>${c.pesador ? ` <span class="nota">${esc(c.nombre)}</span>` : ''}: ${c.sub ? `subió a las ${hhm(c.sub)}, hace ${txtMinAntes(c.min)}` : 'no ha subido hoy'}${c.cargas ? ` · ${c.cargas} cargas` : ''}${c.pend ? ` · <b>${c.pend} por subir</b>` : ''}</div>`).join('')}
+    ${L.length ? '<div class="nota" style="margin:4px 0 0">Lo que cada celular pesó después de su última subida todavía no aparece aquí. Se actualiza solo cada minuto.</div>' : ''}</div>`;
+  const abierto = !!(el.querySelector('details') || {}).open;
+  el.innerHTML = celHtml + `<div class="fila" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><label class="nota" style="display:flex;align-items:center;gap:6px;margin:0">Temporada desde <input type="date" id="tabDesde" value="${esc((cfgC.ajustes || {}).inicioTemporada || '')}" max="${hoy}" onchange="guardarInicioTemp()" style="width:auto;padding:4px 6px"></label><span class="nota" style="margin:0">${(cfgC.ajustes || {}).inicioTemporada ? '' : 'automático: ' + esc(diaCorto(inicioTemporada()))}</span></div>
     <div class="tiles">
       ${tile(`☀️ Hoy${hora_ ? ', hasta las ' + hora_ : ''}`, H.kg ? fmtKg(H.kg, 0) + ' kg' : '—', H.n ? `📦 <b>${esc(txtBins(H.n))}</b><br>${H.n} bandejas · ${H.personas} personas${H.kgHora ? ' · ' + fmtKg(H.kgHora, 1) + ' kg/hora' : ''}` : 'Todavía no hay pesadas subidas hoy', true)}
       ${tile('Total temporada', fmtKg(tot, 0) + ' kg', `${conK.length} ${conK.length === 1 ? 'día' : 'días'} de cosecha`)}
@@ -2390,7 +2405,7 @@ function pintarTablero(recargar) {
       ${grafCaja('Kg por hora cosechada', g5, D.some(x => x.kg > 0 && x.kgHora == null) ? 'Los días que faltan se calculan solos desde sus pesadas.' : '')}
       ${grafCaja('Llenado de bandeja (min)', g6)}
     </div>
-    <details style="margin-top:8px"><summary class="nota" style="cursor:pointer">Ver los números día por día</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día</th><th class="n">Kilos</th><th class="n">Acumulado</th><th class="n">Bandejas</th><th class="n">Bins</th><th class="n">Personas</th><th class="n">Kg/persona</th><th class="n">Kg/hora</th><th class="n">Llenado</th></tr></thead><tbody>${D.filter(x => x.kg > 0).map(x => `<tr><td>${esc(diaSem(x.dia))}${x.vivo ? ' ⏳' : ''}</td><td class="n"><b>${fmtKg(x.kg, 0)}</b></td><td class="n">${fmtKg(x.ac, 0)}</td><td class="n">${x.n}</td><td class="n">${esc(binsCorto(x.n))}</td><td class="n">${x.personas || '—'}</td><td class="n">${fmtKgh(x.kgPers)}</td><td class="n">${fmtKgh(x.kgHora)}</td><td class="n">${x.llenado ? fmtMin(x.llenado) + ' min' : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
+    <details style="margin-top:8px"${abierto ? ' open' : ''}><summary class="nota" style="cursor:pointer">Ver los números día por día</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día</th><th class="n">Kilos</th><th class="n">Acumulado</th><th class="n">Bandejas</th><th class="n">Bins</th><th class="n">Personas</th><th class="n">Kg/persona</th><th class="n">Kg/hora</th><th class="n">Llenado</th></tr></thead><tbody>${D.filter(x => x.kg > 0).map(x => `<tr><td>${esc(diaSem(x.dia))}${x.vivo ? ' ⏳' : ''}</td><td class="n"><b>${fmtKg(x.kg, 0)}</b></td><td class="n">${fmtKg(x.ac, 0)}</td><td class="n">${x.n}</td><td class="n">${esc(binsCorto(x.n))}</td><td class="n">${x.personas || '—'}</td><td class="n">${fmtKgh(x.kgPers)}</td><td class="n">${fmtKgh(x.kgHora)}</td><td class="n">${x.llenado ? fmtMin(x.llenado) + ' min' : '—'}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
 }
 // Gráficos del período elegido en Reportes (datos generales)
 function htmlGrafsPeriodo(ps) {
