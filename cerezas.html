@@ -379,6 +379,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
         <div><label class="l">Desde</label><input type="date" id="repDesde"></div>
         <div><label class="l">Hasta</label><input type="date" id="repHasta"></div>
         <div><label class="l">Cuadrilla o contratista</label><select id="repCua" onchange="pintarReporte()"><option value="*">Todas las cuadrillas</option></select></div>
+        <div><label class="l">Pesa (balanza y pesadora)</label><select id="repPesa" onchange="pintarReporte()"><option value="*">Todas las pesas</option></select></div>
         <div><label class="l">Cosechero</label><select id="repCos" onchange="pintarReporte()"><option value="*">Todos los cosecheros</option></select></div>
         <div><label class="l">Cuartel</label><select id="repCuartel" onchange="pintarReporte()"><option value="*">Todos los cuarteles</option></select></div>
         <div><label class="l">Especie o variedad</label><select id="repVar" onchange="pintarReporte()"><option value="*">Todas</option></select></div>
@@ -638,7 +639,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.55';
+const VERSION = '3.56';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2197,24 +2198,29 @@ function pintarFiltrosRep() {
   const contratistas = [...new Set(cfgC.cuadrillas.filter(q => q.tipo === 'contratista' && q.contratista).map(q => q.contratista))].sort(cmpEs);
   const cuas = [...new Set([...cfgC.cuadrillas.map(q => q.nombre), ...rep.todas.map(p => p.cuadrilla).filter(Boolean)])].sort(cmpEs);
   sel('repCua', [['*', 'Todas las cuadrillas'], ...contratistas.map(k => ['k:' + k, 'Contratista: ' + k]), ...cuas.map(q => ['q:' + q, txtCua(q)]), ['__sin__', 'Sin cuadrilla']]);
+  const pesas = new Map(); rep.todas.forEach(p => { const k = kPesa(p); if (!pesas.has(k)) pesas.set(k, { bal: new Set(), pes: new Set(), n: 0 }); const x = pesas.get(k); if (p.balanza) x.bal.add(p.balanza); if (p.pesador) x.pes.add(p.pesador); if (!p.anulada) x.n++; });
+  sel('repPesa', [['*', 'Todas las pesas'], ...[...pesas.entries()].map(([k, x]) => { const cel = celulares.find(c => c.id === k); return ['p:' + k, `${[...x.bal].join(' / ') || 'Balanza'} · ${[...x.pes].join(', ') || 'sin pesadora'}${cel && cel.alias ? ' (' + cel.alias + ')' : ''} · ${x.n} entregas`]; }).sort((a, b) => cmpEs(a[1], b[1]))]);
   const conKilos = new Set(rep.todas.map(llaveCos));
   sel('repCos', [['*', 'Todos los cosecheros'], ...cosecheros.filter(c => conKilos.has(c.id) || c.activo !== false).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9)).map(c => ['c:' + c.id, etiquetaCos(c)])]);
   sel('repCuartel', [['*', 'Todos los cuarteles'], ...[...new Set([...cfgC.cuarteles.map(c => c.nombre), ...rep.todas.map(p => p.cuartel).filter(Boolean)])].sort(cmpEs).map(c => [c, c])]);
   const esp = [...new Set([...cfgC.especies, ...rep.todas.map(p => p.especie).filter(Boolean)])].sort(cmpEs), vars = [...new Set([...cfgC.variedades.map(v => v.nombre), ...rep.todas.map(p => p.variedad).filter(Boolean)])].sort(cmpEs);
   sel('repVar', [['*', 'Todas'], ...esp.map(e => ['e:' + e, 'Especie: ' + e]), ...vars.map(v => ['v:' + v, v])]);
 }
+// Cada pesa va con su celular (si las balanzas no tienen nombre propio, todas se llaman igual)
+const kPesa = p => p.dispositivo || p.balanza || p.pesador || 'sin balanza';
 function filtrarRep(conAnuladas) {
-  const fc = $('repCua').value, fo = $('repCos').value, fu = $('repCuartel').value, fv = $('repVar').value;
+  const fc = $('repCua').value, fo = $('repCos').value, fu = $('repCuartel').value, fv = $('repVar').value, fp = ($('repPesa') || {}).value || '*';
   const co = fo.startsWith('c:') ? cosecheros.find(c => c.id === fo.slice(2)) : null;
   return rep.todas.filter(p => (conAnuladas || !p.anulada)
     && (fc === '*' || (fc === '__sin__' ? !(p.cuadrilla || '').trim() : fc.startsWith('k:') ? ((cuadrillaDe(p.cuadrilla) || {}).contratista === fc.slice(2) && (cuadrillaDe(p.cuadrilla) || {}).tipo === 'contratista') : norm(p.cuadrilla) === norm(fc.slice(2))))
     && (fo === '*' || p.cosecheroId === fo.slice(2) || (co && !p.cosecheroId && co.codigo && p.cod === co.codigo))
     && (fu === '*' || p.cuartel === fu)
+    && (fp === '*' || kPesa(p) === fp.slice(2))
     && (fv === '*' || (fv.startsWith('e:') ? p.especie === fv.slice(2) : p.variedad === fv.slice(2))));
 }
 function descFiltros() {
   const t = id => { const el = $(id); return el.value === '*' ? '' : el.options[el.selectedIndex].text; };
-  return [rep.d1 === rep.d2 ? diaCorto(rep.d1) : `${diaCorto(rep.d1)} al ${diaCorto(rep.d2)}`, t('repCua'), t('repCos'), t('repCuartel'), t('repVar')].filter(Boolean).join(' · ');
+  return [rep.d1 === rep.d2 ? diaCorto(rep.d1) : `${diaCorto(rep.d1)} al ${diaCorto(rep.d2)}`, t('repCua'), t('repPesa').replace(/ · \d+ entregas$/, ''), t('repCos'), t('repCuartel'), t('repVar')].filter(Boolean).join(' · ');
 }
 // Orden de la lista de cosecheros en Reportes y en el informe (pedido de JC, 03-12-2026)
 const ORDENES = { num: 'N° de cosechero', kgDesc: 'kilos, de más a menos', kgAsc: 'kilos, de menos a más', alfa: 'orden alfabético', contratista: 'contratista', tarjeta: 'N° de tarjeta', escalera: 'N° de escalera' };
@@ -2257,7 +2263,7 @@ function resumenRep(ps) {
   const sp = aj().sobrepeso || {}, castigoEn = sp.castigoEn == null ? 3 : Number(sp.castigoEn) || 0, castigoPct = sp.castigoPct == null ? 50 : Number(sp.castigoPct) || 0;
   const kg = ps.reduce((a, p) => a + p.neto, 0), dias = [...new Set(ps.map(p => p.dia))];
   const persDia = dias.reduce((a, d) => a + new Set(ps.filter(p => p.dia === d).map(llaveCos)).size, 0), prom = persDia ? kg / persDia : 0;
-  const sinFiltro = ['repCua', 'repCos', 'repCuartel', 'repVar'].every(id => $(id).value === '*');
+  const sinFiltro = ['repCua', 'repPesa', 'repCos', 'repCuartel', 'repVar'].every(id => $(id).value === '*');
   let comp = null;
   if (rep.d1 === rep.d2 && ps.length && sinFiltro) {
     const min = rep.d1 === hoyIso() ? minutoDia(Date.now()) : minutoDia(Math.max(...ps.map(p => p.ts)));
@@ -2270,7 +2276,7 @@ function resumenRep(ps) {
     return Object.assign(b, { nom: [...new Set(de.map(p => p.balanza).filter(Boolean))].join(' / ') || 'Balanza', alias: cel && cel.alias || '', pes: [...new Set(de.map(p => p.pesador).filter(Boolean))].join(', '), pct: kg ? b.kg / kg * 100 : 0 }); }).sort((a, b) => b.kg - a.kg);
   bal.forEach(b => { b.k = bal.filter(x => x.nom === b.nom).length > 1 ? `${b.nom} · ${b.alias || b.pes || 'celular'}` : b.nom; });
   // Faltas por persona (respetan los filtros de cuadrilla y cosechero; con filtro de cuartel o variedad, solo quienes tienen kilos)
-  const fc = $('repCua').value, fo = $('repCos').value, soloConKilos = $('repCuartel').value !== '*' || $('repVar').value !== '*', conKilos = new Set(ps.map(llaveCos));
+  const fc = $('repCua').value, fo = $('repCos').value, soloConKilos = $('repCuartel').value !== '*' || $('repVar').value !== '*' || $('repPesa').value !== '*', conKilos = new Set(ps.map(llaveCos));
   const pasa = (cid, cod) => {
     const c = cosecheros.find(x => x.id === cid) || (cod ? porCodigo(cod) : null), k = cid || (c && c.id) || cod;
     if (soloConKilos && !conKilos.has(k)) return false;
