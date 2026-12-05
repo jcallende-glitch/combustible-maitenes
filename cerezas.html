@@ -415,8 +415,11 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <input type="file" id="liqFoto" accept="image/*" capture="environment" style="display:none" onchange="liqFotoElegida(this)">
       <input type="file" id="liqGaleria" accept="image/*" style="display:none" onchange="liqFotoElegida(this)">
       <input type="file" id="liqPdf" accept="application/pdf,.pdf,image/*" style="display:none" onchange="liqArchivoElegido(this)">
+      <input type="file" id="liqVarios" accept="application/pdf,.pdf,image/*" multiple style="display:none" onchange="liqVariosElegidos(this)">
       <div class="fila" style="margin-top:8px"><button class="btn verde btn-l" onclick="document.getElementById('liqFoto').click()">📷 Sacar foto</button><button class="btn verde btn-l" onclick="document.getElementById('liqGaleria').click()">🖼️ Foto guardada</button></div>
       <div class="fila" style="margin-top:8px"><button class="btn verde btn-l" onclick="document.getElementById('liqPdf').click()">📄 Archivo (PDF o imagen)</button><button class="btn btn-l" onclick="liqManual()">✍️ A mano</button></div>
+      <div class="fila" style="margin-top:8px"><button class="btn btn-l" onclick="document.getElementById('liqVarios').click()">📚 Varios archivos a la vez (recepciones y procesos)</button></div>
+      <div id="liqLote" style="margin-top:10px"></div>
       <div id="liqForm" style="margin-top:10px"></div>
     </div>
     <div class="card">
@@ -624,7 +627,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.47';
+const VERSION = '3.48';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -4374,16 +4377,110 @@ async function leerLiqIA() {
     const d = await r.json().catch(() => ({}));
     if (r.status === 401) { matPin = ''; b.leyendo = false; b.pedirPin = true; b.aviso = 'PIN incorrecto para leer con IA.'; pintarLiqForm(); return; }
     if (!r.ok || !d.doc) throw new Error(d.error || 'error ' + r.status);
-    matPin = pin; const x = d.doc, ia = { guia_despacho: 'despacho', recepcion: 'recepcion', proceso: 'proceso' }[x.tipo_documento], tipo = ia || b.datos.tipo, v = n => n == null || n === '' ? '' : String(n);
-    b.datos = Object.assign(liqVacio(tipo), { fecha: /^\d{4}-\d{2}-\d{2}$/.test(x.fecha || '') ? x.fecha : hoyIso(), numero: v(x.numero_documento).trim(),
+    matPin = pin; const x = d.doc, ia = { guia_despacho: 'despacho', recepcion: 'recepcion', proceso: 'proceso' }[x.tipo_documento];
+    b.datos = datosDeIA(x, b.datos.tipo);
+    b.aviso = x.legible === false ? 'La IA no pudo leer bien el documento: revisa todo o completa a mano.' : `✓ Leído con IA${ia && ia !== liqTipo ? ` (es ${LIQ_TIPOS[ia].t.toLowerCase()})` : ''}: revisa los datos antes de guardar.`;
+  } catch (e) { b.origen = 'manual'; b.aviso = 'No se pudo leer con IA (' + e.message + '). Completa a mano; el archivo se guarda igual.'; }
+  b.leyendo = false; pintarLiqForm();
+}
+// Datos de Liquidación desde lo que leyó la IA
+function datosDeIA(x, tipoDef) {
+  const ia = { guia_despacho: 'despacho', recepcion: 'recepcion', proceso: 'proceso' }[x.tipo_documento], tipo = ia || tipoDef, v = n => n == null || n === '' ? '' : String(n);
+  const datos = Object.assign(liqVacio(tipo), { fecha: /^\d{4}-\d{2}-\d{2}$/.test(x.fecha || '') ? x.fecha : hoyIso(), numero: v(x.numero_documento).trim(),
       guias: (Array.isArray(x.guias) ? x.guias : []).map(String).filter(Boolean).join(', '),
       destino: tipo === 'despacho' ? (x.destinatario || x.planta || '') : (x.planta || x.emisor || ''), rut: tipo === 'despacho' ? (x.rut_destinatario || '') : (x.rut_emisor || ''), emisor: x.emisor || '',
       variedad: x.variedad || '', kilos: v(x.kilos != null ? x.kilos : x.kilos_brutos), bins: v(x.bins), bandejas: v(x.bandejas), exportable: v(x.kilos_exportables), comercial: v(x.kilos_comercial), desecho: v(x.kilos_desecho),
       pctExp: v(x.porcentaje_exportable), cajas: v(x.cajas), calibres: x.calibres || '', obs: x.observaciones || '' });
-    b.datos.calidad = normCalidad(x);
-    b.aviso = x.legible === false ? 'La IA no pudo leer bien el documento: revisa todo o completa a mano.' : `✓ Leído con IA${ia && ia !== liqTipo ? ` (es ${LIQ_TIPOS[ia].t.toLowerCase()})` : ''}: revisa los datos antes de guardar.`;
-  } catch (e) { b.origen = 'manual'; b.aviso = 'No se pudo leer con IA (' + e.message + '). Completa a mano; el archivo se guarda igual.'; }
-  b.leyendo = false; pintarLiqForm();
+  datos.calidad = normCalidad(x);
+  return datos;
+}
+// ── 📚 Varios archivos a la vez (JC, 05-12-2026: la intranet de Subsole no permite programas automáticos; JC baja los
+//    informes y los sube todos juntos). La IA reconoce si cada uno es recepción o proceso y se une solo a su guía. ──
+let liqLote = null;
+async function liqVariosElegidos(inp) {
+  const fs_ = [...(inp.files || [])].slice(0, 15); inp.value = ''; if (!fs_.length) return;
+  if (!navigator.onLine) { toast('Se necesita internet para leer con IA'); return; }
+  liqLote = { items: fs_.map(f => ({ f, nombre: f.name, kb: Math.round(f.size / 1024), estado: 'pendiente', marcado: false })), leyendo: false, pidePin: !matPin };
+  pintarLote(); if (matPin) leerLote();
+}
+function pintarLote() {
+  const el = $('liqLote'); if (!el) return; const L = liqLote;
+  if (!L) { el.innerHTML = ''; return; }
+  const nM = L.items.filter(it => it.marcado && it.estado === 'leido').length, nL = L.items.filter(it => it.estado !== 'pendiente' && it.estado !== 'leyendo').length;
+  el.innerHTML = `<div style="border:1px solid var(--borde);border-radius:10px;padding:10px">
+    <div class="fila" style="justify-content:space-between;align-items:center"><b>📚 ${L.items.length} ${L.items.length === 1 ? 'archivo' : 'archivos'}</b><button class="btn chico" onclick="cerrarLote()">✕</button></div>
+    ${L.pidePin ? `<label class="l">Tu PIN (para leer con IA)</label><div class="fila" style="gap:6px"><input id="lotePin" type="password" inputmode="numeric" autocomplete="off" style="flex:1"><button class="btn pri" onclick="leerLote()">🤖 Leer</button></div>` : ''}
+    ${L.leyendo ? `<div class="aviso amarillo" style="margin:6px 0">⏳ Leyendo ${Math.min(nL + 1, L.items.length)} de ${L.items.length}… (unos segundos cada uno)</div>` : ''}
+    ${L.items.map((it, i) => { const d = it.datos, T2 = d ? LIQ_TIPOS[d.tipo] || LIQ_TIPOS.recepcion : null;
+      return `<div style="border-top:1px solid var(--borde);padding:6px 0;display:flex;gap:8px;align-items:flex-start">
+        ${it.estado === 'leido' ? `<input type="checkbox" style="margin-top:4px"${it.marcado ? ' checked' : ''} onchange="marcarLote(${i},this.checked)">` : `<span style="width:16px;flex:none">${it.estado === 'guardado' ? '✅' : it.estado === 'error' ? '⚠️' : '⏳'}</span>`}
+        <div style="flex:1;min-width:0"><div class="t" style="font-weight:700">${d ? `${T2.ic} ${esc(T2.t)}${d.numero ? ' N° ' + esc(d.numero) : ''}${num(d.kilos) > 0 ? ' · ' + fmtKg(num(d.kilos), 0) + ' kg' : ''}` : esc(it.nombre)}</div>
+          <div class="nota" style="margin:0">${d ? `${d.fecha ? diaCorto(d.fecha) : ''}${d.guias ? ' · guía ' + esc(d.guias) : ''}${d.destino ? ' · ' + esc(d.destino) : ''}${d.tipo === 'proceso' && d.pctExp ? ' · ' + esc(d.pctExp) + '% exportable' : ''} · <span style="color:var(--acero)">${esc(it.nombre)}</span>` : it.estado === 'pendiente' ? 'por leer' : it.estado === 'leyendo' ? 'leyendo…' : ''}</div>
+          ${d && d.calidad ? `<div class="nota" style="margin:0">${htmlCalidadCorta(d.calidad)}</div>` : ''}
+          ${(it.avisos || []).map(a => `<div class="nota" style="margin:0;color:var(--rojo);font-weight:600">${esc(a)}</div>`).join('')}
+          ${it.estado === 'guardado' ? '<div class="nota" style="margin:0;color:var(--verde);font-weight:600">Guardado</div>' : ''}</div></div>`; }).join('')}
+    ${!L.leyendo && L.items.some(it => it.estado === 'leido') ? `<div class="nota" style="margin:6px 0 0">Revisa la lista: los marcados se guardan tal cual. Después puedes corregir cualquiera con ✏️ en 📋 Documentos.</div><div class="fila" style="margin-top:8px"><button class="btn verde btn-l" onclick="guardarLote()"${nM ? '' : ' disabled'}>💾 Guardar ${nM} ${nM === 1 ? 'marcado' : 'marcados'}</button></div>` : ''}
+  </div>`;
+}
+function marcarLote(i, v) { if (liqLote && liqLote.items[i]) { liqLote.items[i].marcado = !!v; pintarLote(); } }
+function cerrarLote() { if (liqLote && liqLote.leyendo) { toast('Espera que termine de leer'); return; } liqLote = null; pintarLote(); }
+async function leerLote() {
+  const L = liqLote; if (!L || L.leyendo) return;
+  const pin = matPin || (($('lotePin') || {}).value || '').trim(); if (!pin) { toast('Escribe tu PIN'); return; }
+  L.pidePin = false; L.leyendo = true; pintarLote();
+  for (const it of L.items) {
+    if (it.estado !== 'pendiente' && it.estado !== 'error') continue;
+    it.estado = 'leyendo'; it.avisos = []; pintarLote();
+    try {
+      const f = it.f, pdf = esPdfArchivo(f);
+      if (pdf && f.size > 4 * 1024 * 1024) throw new Error('el PDF pesa más de 4 MB');
+      if (pdf) { it.imgIA = (await aDataUrl(f)).replace(/^data:[^;,]*;/, 'data:application/pdf;'); it.pdfGuardar = f.size <= PDF_GUARDAR_MAX ? it.imgIA : null; it.pdfNombre = f.name; try { it.imgGuardar = (await imagenPdf(f, 1100, 0.6)).img; } catch (e) {} }
+      else { it.imgIA = await comprimirImg(f, 1800, 0.8); it.imgGuardar = await comprimirImg(f, 1100, 0.6); }
+      const r = await conTimeout(fetch('/api/leer-documento', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modo: 'fruta', tipo: '', usuario: sesion.nombre, pin, documentos: [it.imgIA] }) }), 90000);
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 401) { matPin = ''; it.estado = 'pendiente'; L.leyendo = false; L.pidePin = true; pintarLote(); toast('PIN incorrecto'); return; }
+      if (!r.ok || !d.doc) throw new Error(d.error || 'error ' + r.status);
+      matPin = pin; it.datos = datosDeIA(d.doc, 'recepcion'); it.estado = 'leido'; it.legible = d.doc.legible !== false;
+      revisarItemLote(it);
+    } catch (e) { it.estado = 'error'; it.avisos = ['No se pudo leer: ' + e.message + ' (súbelo solo con 📄 Archivo)']; }
+    pintarLote();
+  }
+  L.leyendo = false; pintarLote();
+}
+function revisarItemLote(it) {
+  const d = it.datos, av = [], guias = String(d.guias || '').split(/[\s,;y]+/).map(x => x.trim()).filter(Boolean), kg = num(d.kilos);
+  if (d.tipo === 'despacho') av.push('Es una guía de despacho: súbela sola con 🚚 Guía de despacho (o en Materiales).');
+  if (!it.legible) av.push('La IA no pudo leerlo bien: revísalo después de guardar.');
+  if (!(kg > 0)) av.push('No se leyeron los kilos: súbelo solo para completarlo.');
+  const otros = liqLote.items.filter(y => y !== it && y.datos && y.datos.tipo === d.tipo && d.numero && nGuia(y.datos.numero) === nGuia(d.numero) && liqLote.items.indexOf(y) < liqLote.items.indexOf(it));
+  const dup = d.numero && liqDocs.find(x => !x.anulado && x.tipo === d.tipo && nGuia(x.numero) === nGuia(d.numero));
+  if (dup) av.push(`Ya está registrado ${LIQ_TIPOS[d.tipo].t.toLowerCase()} N° ${d.numero} (${diaCorto(dup.fecha)}).`);
+  if (otros.length) av.push('Repetido en esta misma selección.');
+  if (!guias.length && d.tipo !== 'despacho') av.push('No trae N° de guía: se sumará al día de su fecha (puedes moverlo con 📅).');
+  const conocidas = new Set(todosLiq().filter(x => !x.anulado && x.tipo === 'despacho').map(x => nGuia(x.numero)));
+  const sinGuia = guias.filter(g => !conocidas.has(nGuia(g)));
+  if (d.tipo !== 'despacho' && sinGuia.length) av.push(`La guía ${sinGuia.join(', ')} todavía no está registrada: se unirá sola cuando la registres.`);
+  it.avisos = av; it.marcado = d.tipo !== 'despacho' && kg > 0 && !dup && !otros.length;
+}
+async function guardarLote() {
+  const L = liqLote; if (!L) return; const l = L.items.filter(it => it.marcado && it.estado === 'leido'); if (!l.length) return;
+  let ok = 0;
+  for (const it of l) {
+    try {
+      const d = it.datos, n = v => String(v == null ? '' : v).trim() === '' ? null : num(v), kilos = n(d.kilos); if (!(kilos > 0)) continue;
+      const guias = String(d.guias || '').split(/[\s,;y]+/).map(x => x.trim()).filter(Boolean);
+      let pctExp = n(d.pctExp), exportable = n(d.exportable);
+      if (d.tipo === 'proceso' && exportable == null && pctExp != null) exportable = Math.round(kilos * pctExp) / 100;
+      if (d.tipo === 'proceso' && pctExp == null && exportable != null) pctExp = Math.round(exportable / kilos * 1000) / 10;
+      const id = uid(), x = { id, ts: Date.now(), por: sesion.nombre, origen: 'ia', lote: true, foto: !!(it.imgGuardar || it.pdfGuardar), pdf: !!it.pdfGuardar, archivo: it.pdfNombre || it.nombre || '', anulado: false,
+        diaCosecha: '', tipo: d.tipo, fecha: /^\d{4}-\d{2}-\d{2}$/.test(d.fecha || '') ? d.fecha : hoyIso(), numero: d.numero || '', guias, destino: d.destino || '', rut: d.rut || '', variedad: d.variedad || '', kilos, bins: n(d.bins), bandejas: n(d.bandejas), exportable, comercial: n(d.comercial), desecho: n(d.desecho), pctExp, cajas: n(d.cajas), calibres: d.calibres || '', obs: d.obs || '', calidad: d.calidad || null };
+      liqDocs.push(Object.assign({ _local: !navigator.onLine }, x));
+      if (it.imgGuardar || it.pdfGuardar) setDoc(doc(db, 'cerezas_liquidacion_fotos', id), Object.assign({ img: it.imgGuardar || '', ts: x.ts, por: x.por }, it.pdfGuardar ? { pdf: it.pdfGuardar, nombre: it.pdfNombre || 'documento.pdf' } : {})).catch(e => toast('No se pudo guardar el archivo: ' + e.message));
+      await setDoc(doc(db, 'cerezas_liquidacion', id), x);
+      it.estado = 'guardado'; it.marcado = false; ok++; pintarLote();
+    } catch (e) { it.avisos = (it.avisos || []).concat(['No se pudo guardar: ' + e.message]); pintarLote(); }
+  }
+  pintarLiquidacion(); toast(`✓ ${ok} ${ok === 1 ? 'documento guardado' : 'documentos guardados'}`);
 }
 function leerLiqForm() {
   const b = liqB; if (!b || !$('lqFecha')) return; const d = b.datos;
@@ -5091,7 +5188,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
