@@ -387,6 +387,7 @@ const HERRAMIENTA_FRUTA = {
           defectos_calidad: { type: 'array', items: { type: 'object', properties: { defecto: { type: 'string' }, pct: { type: 'number' } } } },
           defectos_condicion: { type: 'array', items: { type: 'object', properties: { defecto: { type: 'string' }, pct: { type: 'number' } } } },
           frutos_buenos_pct: { type: 'number' }, defectos_condicion_pct: { type: 'number' }, defectos_calidad_pct: { type: 'number' },
+          fotos_defectos: { type: 'array', description: 'Títulos de las fotos de defectos que trae el informe (ej. "HERIDA ABIERTA - PARTIDURA")', items: { type: 'string' } },
         } },
       observaciones: { type: 'string' },
     },
@@ -398,6 +399,7 @@ const PROMPT_FRUTA = `Lee este documento chileno de la fruta de un huerto de cer
 - "kilos" son los kilos netos de fruta del documento. En una guía, los kilos de cerezas; en una recepción, los netos recibidos; en un proceso, los procesados.
 - Anota en "guias" los números de guía de despacho que aparecen. En una guía, su propio folio.
 - Si es un informe de calidad de recepción (ej. "Informe calidad recepción" de la exportadora), en numero_documento va el N° de lote y la guía va en guias. Llena calidad y calibres_detalle con TODOS los valores, también los que están en 0 %: nota, estado (ej. OBJETADO), % exportable estimado, temperaturas, hidroenfriado, calibres, color, firmeza, °Brix por color, cada defecto de calidad y de condición con su %, y el estado general (frutos buenos, defectos de condición y de calidad).
+- Los calibres y la firmeza de ese informe vienen solo en gráficos de barras: lee el número escrito sobre cada barra, en orden (deben sumar cerca de 100 %). Si trae páginas con fotos de defectos, anota sus títulos en fotos_defectos. Corrige los caracteres mal codificados (ej. "FRIGOR?FICO ?UBLE ORG?NICO" = "Frigorífico Ñuble Orgánico").
 - En un resultado de proceso, si trae calibres con kilos, cajas o %, llénalos en calibres_detalle.
 - Los porcentajes van como número (70,1 % = 70.1). Escribe los números sin puntos de miles (1.250 kg = 1250). No inventes datos: si algo no se lee, déjalo vacío.`;
 const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de despacho) de un huerto de cerezas y registra los MATERIALES o ENVASES que se trasladan: bins, bandejas, arneses de cosecha, capachos, cajas, pallets, escaleras, etc.
@@ -408,6 +410,20 @@ const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de 
 - No inventes datos: si algo no se lee, déjalo vacío.
 Responde llamando a la herramienta registrar_guia_materiales.`;
 
+// Conclusiones de calidad de la temporada (JC, 05-12-2026: "las conclusiones se pueden ir sacando y mejorando con cada informe")
+const PROMPT_CONCLUSIONES = `Eres asesor de calidad de cerezas de exportación en Chile. Te paso, en JSON, los datos de la temporada de un huerto (Agrícola Los Pastores, Lapins, Bulnes, Ñuble): los informes de calidad de recepción de la exportadora por lote, agrupados por día de cosecha, el clima de cada día (lluvia del día y de los 2 días anteriores, temperaturas) y datos de la cosecha (kilos, kg por bandeja, sobrepesos, personas, kg por hora cosechada), más el % exportable real de los procesos si los hay.
+Escribe en español de Chile, breve y concreto, con estas secciones (títulos con ###):
+### Qué está pasando
+### Posibles causas
+### Qué hacer
+### Qué vigilar en los próximos informes
+Reglas:
+- Usa solo los datos entregados y cita las cifras y los días (ej. "partidura 15,6 % en la fruta del 03-12").
+- Si hay pocos lotes, dilo y no saques conclusiones firmes; distingue una tendencia de un solo lote.
+- Relaciona los defectos con sus causas probables sin afirmar lo que los datos no muestran: partidura con lluvia, humedad o riego antes de cosechar; machucones con manejo, bandejas sobrellenas o sobrepesos; fruta blanda, sensitiva y pudriciones con temperatura de cosecha, tiempo hasta el frío y falta de hidroenfriado; calibre con carga y riego.
+- Las temperaturas nulas son "no medidas".
+- Máximo unas 280 palabras. Viñetas cortas (líneas que empiezan con "- "). Sin tablas.`;
+
 export const config = { path: '/api/leer-documento' };
 
 export default async function handler(request) {
@@ -417,7 +433,18 @@ export default async function handler(request) {
   let body;
   try { body = await request.json(); } catch (e) { return json({ error: 'Solicitud inválida' }, 400); }
   const { usuario, pin, imagenes } = body || {};
-  if (!(await pinValido(usuario, pin, env, body && (body.modo === 'materiales' || body.modo === 'fruta')))) return json({ error: 'No autorizado' }, 401);
+  if (!(await pinValido(usuario, pin, env, body && (body.modo === 'materiales' || body.modo === 'fruta' || body.modo === 'conclusiones')))) return json({ error: 'No autorizado' }, 401);
+  if (body.modo === 'conclusiones') {
+    const datos = JSON.stringify(body.datos || {}); if (datos.length < 20) return json({ error: 'Faltan los datos' }, 400); if (datos.length > 60000) return json({ error: 'Demasiados datos' }, 413);
+    let rc;
+    try {
+      rc = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: MODELO, max_tokens: 2000, messages: [{ role: 'user', content: PROMPT_CONCLUSIONES + '\n\nDatos:\n' + datos }] }) });
+    } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+    if (!rc.ok) { let d = ''; try { const e = await rc.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + rc.status + ')' + d }, 502); }
+    const dc = await rc.json(), texto = (dc.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+    return texto ? json({ ok: true, texto }) : json({ error: 'La IA no devolvió texto' }, 502);
+  }
   if (body.modo === 'materiales') {
     const docs = body.documentos;
     if (!Array.isArray(docs) || !docs.length || docs.length > 3) return json({ error: 'Envía entre 1 y 3 fotos o PDF' }, 400);

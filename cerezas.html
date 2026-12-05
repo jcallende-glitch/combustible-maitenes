@@ -627,7 +627,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.48';
+const VERSION = '3.49';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -4067,11 +4067,20 @@ const normCalibre = s => { let k = String(s || '').toUpperCase().replace(/\s+/g,
 const ordCal = (a, b) => { const i = ORDEN_CAL.indexOf(a), j = ORDEN_CAL.indexOf(b); return (i < 0 ? 99 : i) - (j < 0 ? 99 : j) || a.localeCompare(b); };
 const esJmas = k => /^([2-9]?J)$/.test(k);
 const nCal = v => v == null || v === '' || !isFinite(Number(v)) ? null : Number(v);
+const tReal = v => v != null && Number(v) > 0 ? Number(v) : null;   // 0 °C en el informe = no medido (JC, 05-12-2026)
+const nomDef = s => String(s || '').replace(/\s+/g, ' ').trim();
+// Control de lectura: calibres, firmeza y color vienen solo en gráficos; si no suman ~100 % hay que revisar
+function revisarCalidad(q) {
+  const av = [], suma = l => (l || []).reduce((a, c) => a + (Number(c.p) || 0), 0);
+  [['calibres', 'los calibres'], ['firmeza', 'la firmeza'], ['color', 'el color']].forEach(([k, t]) => { const l = (q && q[k]) || []; if (l.length && l.some(c => c.p != null)) { const s = suma(l); if (Math.abs(s - 100) > 3) av.push(`${t} suman ${fmtPct(s)}`); } });
+  return av;
+}
 function normCalidad(x) {
-  const c = (x && x.calidad) || {}, lista = (a, kn) => (Array.isArray(a) ? a : []).map(y => ({ k: String((y && y[kn]) || '').trim(), p: nCal(y && y.pct) })).filter(y => y.k && y.p != null);
+  const c = (x && x.calidad) || {}, lista = (a, kn) => (Array.isArray(a) ? a : []).map(y => ({ k: nomDef(y && y[kn]), p: nCal(y && y.pct) })).filter(y => y.k && y.p != null);
   const cal = (Array.isArray(x && x.calibres_detalle) ? x.calibres_detalle : []).map(y => ({ k: normCalibre(y && y.calibre), p: nCal(y && y.pct), kg: nCal(y && y.kilos), cajas: nCal(y && y.cajas) })).filter(y => y.k && (y.p != null || y.kg != null));
   const q = { nota: nCal(c.nota), estado: String(c.estado || '').trim(), pctExpEst: nCal(c.porcentaje_exportable_estimado), lote: String(c.lote || '').trim(), csg: String(c.csg || '').trim(),
-    tPulpa: nCal(c.temperatura_pulpa), tCamion: nCal(c.temperatura_camion), hidro: typeof c.hidro_en_campo === 'boolean' ? c.hidro_en_campo : null,
+    tPulpa: tReal(nCal(c.temperatura_pulpa)), tCamion: tReal(nCal(c.temperatura_camion)), hidro: typeof c.hidro_en_campo === 'boolean' ? c.hidro_en_campo : null,
+    fotos: (Array.isArray(c.fotos_defectos) ? c.fotos_defectos : []).map(s => String(s || '').trim()).filter(Boolean).slice(0, 12),
     calibres: cal.sort((a, b) => ordCal(a.k, b.k)), color: lista(c.color, 'color'), firmeza: lista(c.firmeza, 'clase'),
     brix: (Array.isArray(c.solidos_solubles) ? c.solidos_solubles : []).map(y => ({ k: String((y && y.color) || '').trim(), prom: nCal(y && y.promedio), min: nCal(y && y.minimo), max: nCal(y && y.maximo) })).filter(y => y.k && y.prom > 0),
     defCal: lista(c.defectos_calidad, 'defecto'), defCond: lista(c.defectos_condicion, 'defecto'),
@@ -4092,32 +4101,72 @@ function metCal(q) {
 }
 function htmlCalidadCorta(q) {
   if (!q) return ''; const m = metCal(q), top = [...(q.defCal || []), ...(q.defCond || [])].filter(d => d.p > 0).sort((a, b) => b.p - a.p).slice(0, 3);
-  const p = [q.nota != null ? `nota <b>${fmtKg(q.nota, 1)}</b>` : '', q.estado ? `<b style="color:${/objet|rechaz/i.test(q.estado) ? 'var(--rojo)' : 'inherit'}">${esc(q.estado)}</b>` : '', q.pctExpEst != null ? `${fmtPct(q.pctExpEst)} exp. estimado` : '', q.buenos != null ? `${fmtPct(q.buenos)} buenos` : '', m.jmas != null ? `J o mayor ${fmtPct(m.jmas)}` : '', m.brix != null ? `${fmtKg(m.brix, 1)} °Brix` : '', q.tPulpa != null ? `pulpa ${fmtKg(q.tPulpa, 1)} °C` : '', top.length ? 'defectos: ' + top.map(d => esc(d.k) + ' ' + fmtPct(d.p)).join(', ') : ''].filter(Boolean);
-  return p.length ? '🔬 ' + p.join(' · ') : '';
+  const p = [q.nota != null ? `nota <b>${fmtKg(q.nota, 1)}</b>` : '', q.estado ? `<b style="color:${/objet|rechaz/i.test(q.estado) ? 'var(--rojo)' : 'inherit'}">${esc(q.estado)}</b>` : '', q.pctExpEst != null ? `${fmtPct(q.pctExpEst)} exp. estimado` : '', q.buenos != null ? `${fmtPct(q.buenos)} buenos` : '', m.jmas != null ? `J o mayor ${fmtPct(m.jmas)}` : '', m.brix != null ? `${fmtKg(m.brix, 1)} °Brix` : '', tReal(q.tPulpa) != null ? `pulpa ${fmtKg(tReal(q.tPulpa), 1)} °C` : '', top.length ? 'defectos: ' + top.map(d => esc(d.k) + ' ' + fmtPct(d.p)).join(', ') : '', (q.fotos || []).length ? '📷 ' + q.fotos.map(esc).join(', ') : ''].filter(Boolean);
+  const rv = revisarCalidad(q);
+  return (p.length ? '🔬 ' + p.join(' · ') : '') + (rv.length ? ` <b style="color:var(--rojo)">⚠️ revisa la lectura: ${esc(rv.join(', '))}</b>` : '');
 }
-function pintarCalidadLiq() {
-  const el = $('liqCalidad'); if (!el) return;
+let liqSobre = {}, liqSobreCargando = new Set(), liqConcl = null, liqConclCargado = false, liqConclGenerando = false, liqConclTimer = null;
+// Todos los números de calidad (para la pantalla y para las conclusiones con IA)
+function datosCalidad() {
   const todos = liqDocs.filter(x => !x.anulado && (x.tipo === 'recepcion' || x.tipo === 'proceso')), sinQ = todos.filter(x => !x.calidad && x.foto && !x.calidadSin);
-  const btnLeer = sinQ.length ? `<button class="btn chico" style="margin-top:8px" onclick="leerCalidadGuardadas()">🔬 Leer la calidad de ${sinQ.length} ${sinQ.length === 1 ? 'documento guardado' : 'documentos guardados'}</button>` : '';
   const dd = new Map(); diasLiq().forEach(r => r.docs.forEach(d => dd.set(d.id, r.dia)));
   const con = l => l.map(x => Object.assign({}, x, { _dia: dd.get(x.id) || x.fecha, _kg: Number(x.kilos) || 0, _m: x.calidad ? metCal(x.calidad) : {} })).sort((a, b) => a._dia.localeCompare(b._dia) || (a.ts || 0) - (b.ts || 0));
   const recs = con(todos.filter(x => x.tipo === 'recepcion' && x.calidad)), procs = con(todos.filter(x => x.tipo === 'proceso' && (x.pctExp != null || x.exportable != null)));
-  if (!recs.length && !procs.length) { el.innerHTML = `<div class="nota">Cuando subas los informes de calidad de recepción (y los resultados de proceso), aquí aparecen la nota, el % exportable estimado y real, los calibres, el color, la firmeza, los °Brix y los defectos, día a día y de toda la temporada.</div>${btnLeer}`; return; }
   const wav = (l, f) => { let s = 0, w = 0; l.forEach(x => { const v = f(x); if (v != null && isFinite(v)) { const k = x._kg || 1; s += v * k; w += k; } }); return w ? s / w : null; };
   const expReal = x => x.pctExp != null ? Number(x.pctExp) : x.exportable != null && x._kg ? x.exportable / x._kg * 100 : null;
-  const T = { nota: wav(recs, x => x.calidad.nota), exp: wav(recs, x => x.calidad.pctExpEst), real: wav(procs, expReal), buenos: wav(recs, x => x.calidad.buenos), cond: wav(recs, x => x._m.defCond), cal: wav(recs, x => x._m.defCal), jmas: wav(recs, x => x._m.jmas), brix: wav(recs, x => x._m.brix), firme: wav(recs, x => x._m.firme), tp: wav(recs, x => x.calidad.tPulpa) };
+  const blandoDe = q => { const f = q.firmeza || [], t = f.reduce((a, c) => a + (c.p || 0), 0); return t ? f.filter(c => /bland|sensitiv/i.test(c.k)).reduce((a, c) => a + c.p, 0) / t * 100 : null; };
+  const defDe = (q, n) => { const l = [...(q.defCal || []), ...(q.defCond || [])]; if (!l.length && q.buenos == null) return null; const d = l.find(y => nomDef(y.k).toLowerCase() === n.toLowerCase()); return d ? d.p : 0; };
+  const T = { nota: wav(recs, x => x.calidad.nota), exp: wav(recs, x => x.calidad.pctExpEst), real: wav(procs, expReal), buenos: wav(recs, x => x.calidad.buenos), cond: wav(recs, x => x._m.defCond), cal: wav(recs, x => x._m.defCal), jmas: wav(recs, x => x._m.jmas), brix: wav(recs, x => x._m.brix), firme: wav(recs, x => x._m.firme), blando: wav(recs, x => blandoDe(x.calidad)), tp: wav(recs, x => tReal(x.calidad.tPulpa)) };
   const obj = recs.filter(x => /objet|rechaz/i.test(x.calidad.estado || '')), kgR = recs.reduce((a, x) => a + x._kg, 0);
   const dist = campo => { const m = new Map(); let W = 0; recs.forEach(x => { const l = x.calidad[campo] || []; if (!l.length) return; W += x._kg || 1; l.forEach(c => m.set(c.k, (m.get(c.k) || 0) + (c.p || 0) * (x._kg || 1))); }); return [...m.entries()].map(([k, s]) => ({ k, p: W ? s / W : 0 })); };
   const calD = dist('calibres').sort((a, b) => ordCal(a.k, b.k)), colD = dist('color').sort((a, b) => b.p - a.p), firD = dist('firmeza');
-  const defs = (() => { const m = new Map(), W = recs.reduce((a, x) => a + (x._kg || 1), 0); recs.forEach(x => [...(x.calidad.defCal || []).map(d => Object.assign({ t: 'calidad' }, d)), ...(x.calidad.defCond || []).map(d => Object.assign({ t: 'condición' }, d))].forEach(d => { const o = m.get(d.k) || { k: d.k, t: d.t, s: 0, n: 0, max: 0 }; o.s += d.p * (x._kg || 1); o.n++; o.max = Math.max(o.max, d.p); m.set(d.k, o); })); return [...m.values()].map(o => Object.assign(o, { p: o.s / W })).filter(o => o.p > 0).sort((a, b) => b.p - a.p); })();
-  const dias = [...new Set(recs.map(x => x._dia).concat(procs.map(x => x._dia)))].sort(), xl = d => d.slice(8, 10) + '-' + d.slice(5, 7);
-  const porDia = dias.map(d => { const l = recs.filter(x => x._dia === d), lp = procs.filter(x => x._dia === d), c = liqClima.d[d] || {}; return { dia: d, l, lp, kg: l.reduce((a, x) => a + x._kg, 0), nota: wav(l, x => x.calidad.nota), exp: wav(l, x => x.calidad.pctExpEst), real: wav(lp, expReal), buenos: wav(l, x => x.calidad.buenos), cond: wav(l, x => x._m.defCond), jmas: wav(l, x => x._m.jmas), brix: wav(l, x => x._m.brix), tp: wav(l, x => x.calidad.tPulpa), lluvia: c.lluvia != null ? Number(c.lluvia) : null, clima: c }; });
-  const tipD = r => `${diaSem(r.dia)} · ${r.l.length} ${r.l.length === 1 ? 'recepción' : 'recepciones'}${r.kg ? ', ' + fmtKg(r.kg, 0) + ' kg' : ''}` + (r.nota != null ? `\nNota ${fmtKg(r.nota, 1)}` : '') + (r.exp != null ? ` · ${fmtPct(r.exp)} exp. estimado` : '') + (r.real != null ? `\nExportable real (proceso): ${fmtPct(r.real)}` : '') + (r.buenos != null ? `\nFrutos buenos ${fmtPct(r.buenos)} · defectos de condición ${fmtPct(r.cond)}` : '') + (r.jmas != null ? `\nCalibre J o mayor ${fmtPct(r.jmas)}` : '') + (r.brix != null ? ` · ${fmtKg(r.brix, 1)} °Brix` : '') + (txtClima(r.clima) ? `\nClima: ${txtClima(r.clima)}` : '');
+  const defs = (() => { const m = new Map(), W = recs.reduce((a, x) => a + (x._kg || 1), 0); recs.forEach(x => [...(x.calidad.defCal || []).map(d => Object.assign({ t: 'calidad' }, d)), ...(x.calidad.defCond || []).map(d => Object.assign({ t: 'condición' }, d))].forEach(d => { const k = nomDef(d.k), o = m.get(k.toLowerCase()) || { k, t: d.t, s: 0, n: 0, max: 0 }; o.s += d.p * (x._kg || 1); o.n++; o.max = Math.max(o.max, d.p); m.set(k.toLowerCase(), o); })); return [...m.values()].map(o => Object.assign(o, { p: o.s / W })).filter(o => o.p > 0).sort((a, b) => b.p - a.p); })();
+  const topDef = defs.slice(0, 4).map(d => d.k);
+  const lluviaDe = d => { const c = liqClima.d[d]; return c && c.lluvia != null ? Number(c.lluvia) : null; };
+  const lluvia3 = d => { let s = 0, hay = false; [0, 1, 2].forEach(k => { const v = lluviaDe(masDias(d, -k)); if (v != null) { s += v; hay = true; } }); return hay ? s : null; };
+  const dias = [...new Set(recs.map(x => x._dia).concat(procs.map(x => x._dia)))].sort();
+  const porDia = dias.map(d => { const l = recs.filter(x => x._dia === d), lp = procs.filter(x => x._dia === d), c = liqClima.d[d] || {}, cos = cosechadoDia(d);
+    return { dia: d, l, lp, kg: l.reduce((a, x) => a + x._kg, 0), nota: wav(l, x => x.calidad.nota), exp: wav(l, x => x.calidad.pctExpEst), real: wav(lp, expReal), buenos: wav(l, x => x.calidad.buenos), cond: wav(l, x => x._m.defCond), jmas: wav(l, x => x._m.jmas), brix: wav(l, x => x._m.brix), tp: wav(l, x => tReal(x.calidad.tPulpa)),
+      blando: wav(l, x => blandoDe(x.calidad)), def: Object.fromEntries(topDef.map(n => [n, wav(l, x => defDe(x.calidad, n))])), lluvia: lluviaDe(d), lluvia3: lluvia3(d), clima: c, cos, kgBand: cos && cos.n ? cos.kg / cos.n : null, sobre: liqSobre[d] != null ? liqSobre[d] : null, hidro: l.filter(x => x.calidad.hidro === true).length }; });
+  return { todos, sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia };
+}
+// Sobrepesos de cada día de cosecha con recepción (una consulta por día, una vez por sesión)
+function cargarSobreDias(dias) {
+  if (!navigator.onLine) return;
+  dias.filter(d => liqSobre[d] === undefined && !liqSobreCargando.has(d)).slice(0, 30).forEach(d => {
+    liqSobreCargando.add(d);
+    getDocs(query(collection(db, 'cerezas_sobrepesos'), where('dia', '==', d))).then(s => { liqSobre[d] = s.docs.map(x => x.data()).filter(x => x.tipo !== 'perdon').length; }).catch(() => { liqSobre[d] = null; })
+      .finally(() => { liqSobreCargando.delete(d); clearTimeout(cargarSobreDias._t); cargarSobreDias._t = setTimeout(() => { try { pintarCalidadLiq(); } catch (e) {} }, 300); });
+  });
+}
+const hashTxt = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h.toString(36); };
+const firmaConcl = D => hashTxt(D.recs.map(x => x.id + ':' + (x.calidadTs || x.ts || 0) + ':' + x._dia).sort().join('|') + '#' + D.procs.length);
+function mdSimple(t) {
+  return String(t || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+    const h = /^#{1,4}\s*(.+)$/.exec(l), li = /^[-*•]\s+(.+)$/.exec(l), f = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+    return h ? `<div style="font-weight:800;margin:10px 0 2px">${f(h[1])}</div>` : li ? `<div style="padding-left:14px;text-indent:-10px;margin:2px 0">• ${f(li[1])}</div>` : `<div style="margin:2px 0">${f(l)}</div>`;
+  }).join('');
+}
+function pintarCalidadLiq() {
+  const el = $('liqCalidad'); if (!el) return;
+  if (!liqConclCargado && navigator.onLine) { liqConclCargado = true; getDoc(doc(db, 'config', 'cerezas_conclusiones')).then(s => { if (s.exists()) { liqConcl = s.data(); pintarCalidadLiq(); } }).catch(() => { liqConclCargado = false; }); }
+  const D = datosCalidad(), { sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia } = D;
+  const btnLeer = sinQ.length ? `<button class="btn chico" style="margin-top:8px" onclick="leerCalidadGuardadas()">🔬 Leer la calidad de ${sinQ.length} ${sinQ.length === 1 ? 'documento guardado' : 'documentos guardados'}</button>` : '';
+  if (!recs.length && !procs.length) { el.innerHTML = `<div class="nota">Cuando subas los informes de calidad de recepción (y los resultados de proceso), aquí aparecen la nota, el % exportable estimado y real, los calibres, el color, la firmeza, los °Brix y los defectos, día a día y de toda la temporada, con conclusiones de la IA.</div>${btnLeer}`; return; }
+  cargarSobreDias(dias);
+  const xl = d => d.slice(8, 10) + '-' + d.slice(5, 7), pf = v => fmtPct(v), abierto = [...el.querySelectorAll('details')].map(x => x.open);
+  const tipD = r => `${diaSem(r.dia)} · ${r.l.length} ${r.l.length === 1 ? 'recepción' : 'recepciones'}${r.kg ? ', ' + fmtKg(r.kg, 0) + ' kg' : ''}` + (r.nota != null ? `\nNota ${fmtKg(r.nota, 1)}` : '') + (r.exp != null ? ` · ${pf(r.exp)} exp. estimado` : '') + (r.real != null ? `\nExportable real (proceso): ${pf(r.real)}` : '') + (r.buenos != null ? `\nFrutos buenos ${pf(r.buenos)} · defectos de condición ${pf(r.cond)}` : '')
+    + Object.entries(r.def).filter(([, v]) => v != null).map(([k, v]) => `\n${k}: ${pf(v)}`).join('') + (r.blando != null ? `\nBlanda o sensitiva: ${pf(r.blando)}` : '') + (r.jmas != null ? `\nCalibre J o mayor ${pf(r.jmas)}` : '') + (r.brix != null ? ` · ${fmtKg(r.brix, 1)} °Brix` : '') + (txtClima(r.clima) ? `\nClima: ${txtClima(r.clima)}` : '') + (r.lluvia3 ? ` · lluvia 3 días: ${fmtKg(r.lluvia3, 1)} mm` : '');
   const serie = f => porDia.map(r => ({ x: xl(r.dia), v: f(r), tip: tipD(r) })), hayS = f => porDia.some(r => f(r) != null);
   const tile = (t, v, s) => `<div class="tile"><div class="t">${t}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const g = (t, tipo, f, o, nota) => hayS(f) ? grafCaja(t, svgGraf(tipo, serie(f), Object.assign({ alto: 130 }, o)), nota) : '';
-  const pf = v => fmtPct(v), abierto = !!(el.querySelector('details') || {}).open;
-  el.innerHTML = `<div class="nota" style="margin:0">${recs.length} ${recs.length === 1 ? 'informe de recepción' : 'informes de recepción'} con calidad (${fmtKg(kgR, 0)} kg)${procs.length ? ` · ${procs.length} ${procs.length === 1 ? 'proceso' : 'procesos'}` : ''}. Los promedios se ponderan por los kilos de cada lote.</div>
+  const firma = firmaConcl(D), viejas = liqConcl && liqConcl.firma !== firma;
+  const concl = `<div class="tile" style="margin:8px 0;border-color:#9DB7D5">
+    <div class="fila" style="justify-content:space-between;align-items:center;gap:6px"><b>🤖 Conclusiones</b><button class="btn chico" onclick="generarConclusiones()"${liqConclGenerando ? ' disabled' : ''}>${liqConclGenerando ? '⏳ Analizando…' : liqConcl ? '🔄 Actualizar' : '🤖 Sacar conclusiones'}</button></div>
+    ${liqConcl && liqConcl.texto ? `<div class="nota" style="margin:2px 0 4px">Con ${liqConcl.n} ${liqConcl.n === 1 ? 'informe' : 'informes'} · ${new Date(liqConcl.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${viejas ? ' · <b style="color:var(--rojo)">hay informes nuevos: aprieta 🔄</b>' : ''}</div><div style="font-size:14px;line-height:1.45">${mdSimple(liqConcl.texto)}</div><div class="nota" style="margin:6px 0 0">Las escribe la IA con los números de abajo; tómalas como una guía para revisar en terreno.</div>`
+      : `<div class="nota" style="margin:4px 0 0">La IA revisa todos los informes, el clima y la cosecha de cada día, y escribe qué está pasando, las posibles causas y qué hacer. Se actualizan solas cada vez que subes un informe nuevo.</div>`}</div>`;
+  const aj_ = (cfgC.ajustes || {}).calidadAviso || {};
+  el.innerHTML = `${concl}<div class="nota" style="margin:0">${recs.length} ${recs.length === 1 ? 'informe de recepción' : 'informes de recepción'} con calidad (${fmtKg(kgR, 0)} kg)${procs.length ? ` · ${procs.length} ${procs.length === 1 ? 'proceso' : 'procesos'}` : ''}. Los promedios se ponderan por los kilos de cada lote.</div>
     <div class="tiles">
       ${tile('Nota promedio', T.nota != null ? fmtKg(T.nota, 1) : '—', obj.length ? `<b style="color:var(--rojo)">${obj.length} de ${recs.length} lotes objetados</b>` : `${recs.length} lotes`)}
       ${tile('% exportable estimado', T.exp != null ? pf(T.exp) : '—', 'en la recepción')}
@@ -4125,30 +4174,81 @@ function pintarCalidadLiq() {
       ${tile('Frutos buenos', T.buenos != null ? pf(T.buenos) : '—', T.cond != null ? `defectos: condición ${pf(T.cond)}${T.cal != null ? ' · calidad ' + pf(T.cal) : ''}` : '')}
       ${tile('Calibre J o mayor', T.jmas != null ? pf(T.jmas) : '—', calD.length ? 'calibre más frecuente: ' + esc(calD.slice().sort((a, b) => b.p - a.p)[0].k) : '')}
       ${tile('°Brix', T.brix != null ? fmtKg(T.brix, 1) : '—', 'según el color de cada lote')}
-      ${tile('Firmeza', T.firme != null ? pf(T.firme) : '—', 'muy firme + firme')}
-      ${tile('T° de pulpa', T.tp != null ? fmtKg(T.tp, 1) + ' °C' : '—', `hidroenfriado en campo: ${recs.filter(x => x.calidad.hidro === true).length} de ${recs.length}`)}
+      ${tile('Firmeza', T.firme != null ? pf(T.firme) : '—', `muy firme + firme${T.blando != null ? ' · blanda o sensitiva ' + pf(T.blando) : ''}`)}
+      ${tile('T° de pulpa', T.tp != null ? fmtKg(T.tp, 1) + ' °C' : 'no medida', `hidroenfriado en campo: ${recs.filter(x => x.calidad.hidro === true).length} de ${recs.length}`)}
     </div>
     ${dias.length ? `<div class="grafs">
       ${g('% exportable estimado (recepción)', 'linea', r => r.exp, { fmt: pf })}
       ${g('% exportable real (proceso)', 'linea', r => r.real, { fmt: pf })}
+      ${topDef.map(n => g(`${n} (%)`, 'linea', r => r.def[n], { fmt: pf }, /partidura/i.test(n) ? 'Compárala con la lluvia de los días anteriores (gráfico de lluvia y tabla de cruces).' : /machuc/i.test(n) ? 'Compárala con los kg por bandeja y los sobrepesos de ese día (tabla de cruces).' : '')).join('')}
+      ${g('Fruta blanda o sensitiva (%)', 'linea', r => r.blando, { fmt: pf })}
       ${g('Frutos buenos (%)', 'linea', r => r.buenos, { fmt: pf })}
-      ${g('Defectos de condición (%)', 'linea', r => r.cond, { fmt: pf })}
       ${g('Calibre J o mayor (%)', 'linea', r => r.jmas, { fmt: pf })}
       ${g('Nota', 'linea', r => r.nota, { fmt: v => fmtKg(v, 1) })}
       ${g('°Brix', 'linea', r => r.brix, { fmt: v => fmtKg(v, 1) })}
-      ${porDia.some(r => r.lluvia > 0) ? g('Lluvia del día (mm)', 'barras', r => r.lluvia, { fmt: v => fmtKg(v, 1) }, 'Para ver si la partidura sube después de llover.') : ''}
+      ${porDia.some(r => r.lluvia3 > 0) ? g('Lluvia del día y 2 días antes (mm)', 'barras', r => r.lluvia3, { fmt: v => fmtKg(v, 1) }) : ''}
     </div>` : ''}
+    <details style="margin-top:8px"${abierto[0] ? ' open' : ''}><summary class="nota" style="cursor:pointer">🔎 Cruces con la cosecha y el clima</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día de cosecha</th><th class="n">% exp. est.</th>${topDef.map(n => `<th class="n">${esc(n)}</th>`).join('')}<th class="n">Blanda/sens.</th><th class="n">Lluvia día</th><th class="n">Lluvia 3 días</th><th class="n">T° máx.</th><th class="n">Kg/bandeja</th><th class="n">Sobrepesos</th><th class="n">Hidro</th></tr></thead><tbody>
+      ${porDia.filter(r => r.l.length).map(r => `<tr><td>${esc(diaSem(r.dia))}</td><td class="n"><b>${r.exp != null ? pf(r.exp) : '—'}</b></td>${topDef.map(n => `<td class="n">${r.def[n] != null ? pf(r.def[n]) : '—'}</td>`).join('')}<td class="n">${r.blando != null ? pf(r.blando) : '—'}</td><td class="n">${r.lluvia != null ? fmtKg(r.lluvia, 1) : '—'}</td><td class="n">${r.lluvia3 != null ? fmtKg(r.lluvia3, 1) : '—'}</td><td class="n">${r.clima.tmax != null ? Math.round(r.clima.tmax) + '°' : '—'}</td><td class="n">${r.kgBand ? fmtKg(r.kgBand, 2) : '—'}</td><td class="n">${r.sobre != null ? r.sobre : '…'}</td><td class="n">${r.hidro}/${r.l.length}</td></tr>`).join('')}
+    </tbody></table></div><div class="nota" style="margin:4px 0 0">Partidura ↔ lluvia; machucones ↔ kg por bandeja y sobrepesos; fruta blanda ↔ temperatura e hidroenfriado.</div></details>
     <div class="grafs">
       ${calD.length ? grafCaja('Calibres de la temporada (%)', svgGraf('barras', calD.map(c => ({ x: c.k, v: c.p, tip: `${c.k}: ${pf(c.p)} de la fruta recibida` })), { alto: 140, fmt: pf })) : ''}
       ${defs.length ? grafCaja('Defectos de la temporada (% promedio)', svgBarrasH(defs.slice(0, 12).map(d => ({ k: d.k, v: d.p, tip: `${d.k} (defecto de ${d.t})\nPromedio ${pf(d.p)} · en ${d.n} ${d.n === 1 ? 'lote' : 'lotes'} · máximo ${pf(d.max)}` })), { fmt: pf })) : ''}
       ${colD.length ? grafCaja('Color (%)', svgBarrasH(colD.map(c => ({ k: c.k, v: c.p, tip: `${c.k}: ${pf(c.p)}` })), { fmt: pf })) : ''}
       ${firD.length ? grafCaja('Firmeza (%)', svgBarrasH(firD.map(c => ({ k: c.k, v: c.p, tip: `${c.k}: ${pf(c.p)}` })), { fmt: pf })) : ''}
     </div>
-    <details style="margin-top:8px"${abierto ? ' open' : ''}><summary class="nota" style="cursor:pointer">Ver cada lote</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día</th><th>Guía</th><th>Lote</th><th class="n">Kilos</th><th class="n">Nota</th><th>Estado</th><th class="n">% exp. est.</th><th class="n">Buenos</th><th class="n">J o más</th><th class="n">°Brix</th><th class="n">T° pulpa</th><th>Defecto principal</th><th></th></tr></thead><tbody>
-      ${recs.map(x => { const q = x.calidad, top = [...(q.defCal || []), ...(q.defCond || [])].sort((a, b) => b.p - a.p)[0]; return `<tr><td>${esc(diaCorto(x._dia))}</td><td>${esc((x.guias || []).join(', ') || '—')}</td><td>${esc(q.lote || x.numero || '')}</td><td class="n">${fmtKg(x._kg, 0)}</td><td class="n"><b>${q.nota != null ? fmtKg(q.nota, 1) : '—'}</b></td><td${/objet|rechaz/i.test(q.estado || '') ? ' style="color:var(--rojo);font-weight:700"' : ''}>${esc(q.estado || '')}</td><td class="n">${q.pctExpEst != null ? pf(q.pctExpEst) : '—'}</td><td class="n">${q.buenos != null ? pf(q.buenos) : '—'}</td><td class="n">${x._m.jmas != null ? pf(x._m.jmas) : '—'}</td><td class="n">${x._m.brix != null ? fmtKg(x._m.brix, 1) : '—'}</td><td class="n">${q.tPulpa != null ? fmtKg(q.tPulpa, 1) : '—'}</td><td>${top ? esc(top.k) + ' ' + pf(top.p) : '—'}</td><td style="white-space:nowrap">${x.foto ? `<button class="btn chico" onclick="verFotoLiq('${esc(x.id)}')">📄</button> <button class="btn chico" title="Volver a leer la calidad" onclick="leerCalidadGuardadas('${esc(x.id)}')">🔄</button>` : ''}</td></tr>`; }).join('')}
+    <details style="margin-top:8px"${abierto[1] ? ' open' : ''}><summary class="nota" style="cursor:pointer">Ver cada lote</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día</th><th>Guía</th><th>Lote</th><th class="n">Kilos</th><th class="n">Nota</th><th>Estado</th><th class="n">% exp. est.</th><th class="n">Buenos</th><th class="n">J o más</th><th class="n">°Brix</th><th class="n">T° pulpa</th><th>Defecto principal</th><th></th></tr></thead><tbody>
+      ${recs.map(x => { const q = x.calidad, top = [...(q.defCal || []), ...(q.defCond || [])].sort((a, b) => b.p - a.p)[0], rv = revisarCalidad(q); return `<tr><td>${esc(diaCorto(x._dia))}</td><td>${esc((x.guias || []).join(', ') || '—')}</td><td>${esc(q.lote || x.numero || '')}</td><td class="n">${fmtKg(x._kg, 0)}</td><td class="n"><b>${q.nota != null ? fmtKg(q.nota, 1) : '—'}</b></td><td${/objet|rechaz/i.test(q.estado || '') ? ' style="color:var(--rojo);font-weight:700"' : ''}>${esc(q.estado || '')}</td><td class="n">${q.pctExpEst != null ? pf(q.pctExpEst) : '—'}</td><td class="n">${q.buenos != null ? pf(q.buenos) : '—'}</td><td class="n">${x._m.jmas != null ? pf(x._m.jmas) : '—'}</td><td class="n">${x._m.brix != null ? fmtKg(x._m.brix, 1) : '—'}</td><td class="n">${tReal(q.tPulpa) != null ? fmtKg(tReal(q.tPulpa), 1) : '—'}</td><td>${top ? esc(nomDef(top.k)) + ' ' + pf(top.p) : '—'}${rv.length ? `<div style="color:var(--rojo);font-size:11px">⚠️ ${esc(rv.join(', '))}</div>` : ''}</td><td style="white-space:nowrap">${x.foto ? `<button class="btn chico" onclick="verFotoLiq('${esc(x.id)}')">📄</button> <button class="btn chico" title="Volver a leer la calidad" onclick="leerCalidadGuardadas('${esc(x.id)}')">🔄</button>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div></details>
+    <label class="nota" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><input type="checkbox" id="cqAviso"${aj_.activo === false ? '' : ' checked'} onchange="guardarAvisoCalidad()"> 📲 Avisar por WhatsApp cuando llegue un lote objetado o con partidura sobre <input type="number" id="cqPart" min="1" max="50" step="1" value="${Number(aj_.partidura) || 8}" style="width:64px;padding:3px 6px" onchange="guardarAvisoCalidad()"> %</label>
     ${btnLeer}`;
 }
+function guardarAvisoCalidad() {
+  const v = { activo: !!($('cqAviso') || {}).checked, partidura: Math.min(50, Math.max(1, Number(($('cqPart') || {}).value) || 8)) };
+  cfgC.ajustes = Object.assign({}, cfgC.ajustes, { calidadAviso: v }); guardarCfg({ ajustes: cfgC.ajustes }, 'Aviso de calidad guardado');
+}
+// Aviso por WhatsApp al subir una recepción nueva objetada o con mucha partidura (no para documentos de más de 7 días)
+function avisarCalidad(x) {
+  const a = (cfgC.ajustes || {}).calidadAviso || {}, q = x && x.calidad; if (a.activo === false || !q || x.tipo !== 'recepcion') return;
+  if ((x.fecha || '') < masDias(hoyIso(), -7)) return;
+  const lim = Number(a.partidura) || 8, l = [...(q.defCal || []), ...(q.defCond || [])], part = l.find(d => /partidura/i.test(d.k)), obj = /objet|rechaz/i.test(q.estado || '');
+  if (!obj && !(part && part.p >= lim)) return;
+  const top = l.filter(d => d.p > 0).sort((a, b) => b.p - a.p).slice(0, 3);
+  const msg = `🍒 Recepción${(x.guias || []).length ? ' guía ' + x.guias.join(', ') : ''}${q.lote ? ' (lote ' + q.lote + ')' : ''} del ${diaCorto(x.fecha)}: ${q.estado || 'revisar'}${q.nota != null ? ' · nota ' + q.nota : ''}${q.pctExpEst != null ? ' · ' + fmtPct(q.pctExpEst) + ' exportable estimado' : ''}${top.length ? ' · ' + top.map(d => nomDef(d.k) + ' ' + fmtPct(d.p)).join(', ') : ''}`;
+  try { fetch(`https://api.callmebot.com/whatsapp.php?phone=${WA_PHONE}&text=${encodeURIComponent(msg)}&apikey=${WA_KEY}`, { mode: 'no-cors' }).catch(() => {}); } catch (e) {}
+}
+// 🤖 Conclusiones con IA (JC, 05-12-2026: "las conclusiones se pueden ir sacando y mejorando con cada informe")
+function datosParaIA(D) {
+  const r1 = v => v == null || !isFinite(v) ? null : Math.round(v * 10) / 10, T = D.T;
+  return {
+    temporada: { informes: D.recs.length, kilos_recibidos: Math.round(D.kgR), lotes_objetados: D.obj.length, nota: r1(T.nota), pct_exportable_estimado: r1(T.exp), pct_exportable_real_proceso: r1(T.real), frutos_buenos: r1(T.buenos), defectos_condicion: r1(T.cond), defectos_calidad: r1(T.cal), calibre_J_o_mayor: r1(T.jmas), brix: r1(T.brix), muy_firme_mas_firme: r1(T.firme), blanda_o_sensitiva: r1(T.blando), t_pulpa: r1(T.tp) },
+    calibres_pct: Object.fromEntries(D.calD.map(c => [c.k, r1(c.p)])),
+    defectos: D.defs.slice(0, 12).map(d => ({ defecto: d.k, tipo: d.t, promedio: r1(d.p), maximo: r1(d.max), lotes: d.n })),
+    por_dia_de_cosecha: D.porDia.filter(r => r.l.length || r.lp.length).map(r => ({ dia: r.dia, informes: r.l.length, kilos: Math.round(r.kg), nota: r1(r.nota), exp_estimado: r1(r.exp), exp_real_proceso: r1(r.real), frutos_buenos: r1(r.buenos), defectos_condicion: r1(r.cond), calibre_J_o_mayor: r1(r.jmas), brix: r1(r.brix), blanda_o_sensitiva: r1(r.blando),
+      defectos: Object.fromEntries(Object.entries(r.def).map(([k, v]) => [k, r1(v)])), lluvia_mm: r1(r.lluvia), lluvia_3_dias_mm: r1(r.lluvia3), t_min: r1(r.clima.tmin), t_max: r1(r.clima.tmax),
+      cosecha: { kilos: r.cos ? Math.round(r.cos.kg) : null, personas: r.cos ? r.cos.personas : null, kg_por_bandeja: r.kgBand ? Math.round(r.kgBand * 100) / 100 : null, sobrepesos: r.sobre, kg_por_hora: r1((liqRes[r.dia] || {}).kgHora) }, lotes_con_hidroenfriado: r.hidro })),
+    lotes: D.recs.map(x => ({ dia_cosecha: x._dia, guia: (x.guias || []).join(','), lote: x.calidad.lote || x.numero || '', kilos: Math.round(x._kg), nota: x.calidad.nota, estado: x.calidad.estado || '', exp_estimado: x.calidad.pctExpEst, frutos_buenos: x.calidad.buenos, t_pulpa: tReal(x.calidad.tPulpa), hidroenfriado: x.calidad.hidro,
+      defectos: [...(x.calidad.defCal || []), ...(x.calidad.defCond || [])].filter(d => d.p > 0).map(d => nomDef(d.k) + ' ' + d.p + '%').join(', ') }))
+  };
+}
+function programarConclusiones() { clearTimeout(liqConclTimer); liqConclTimer = setTimeout(() => generarConclusiones(true), 4000); }
+async function generarConclusiones(auto) {
+  if (liqConclGenerando) return; if (!navigator.onLine) { if (!auto) toast('Se necesita internet'); return; }
+  const D = datosCalidad(); if (!D.recs.length) { if (!auto) toast('Todavía no hay informes de calidad'); return; }
+  if (auto && liqConcl && liqConcl.firma === firmaConcl(D)) return;
+  const pin = matPin; if (!pin) { if (!auto) abrirHoja(`<h3>🤖 Conclusiones con IA</h3><label class="l">Tu PIN (para usar la IA)</label><input id="cqPin" type="password" inputmode="numeric" autocomplete="off"><div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="pinYConcluir()">🤖 Sacar conclusiones</button></div>`); return; }
+  liqConclGenerando = true; pintarCalidadLiq();
+  try {
+    const r = await conTimeout(fetch('/api/leer-documento', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modo: 'conclusiones', usuario: sesion.nombre, pin, datos: datosParaIA(D) }) }), 120000);
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { matPin = ''; throw new Error('PIN incorrecto'); }
+    if (!r.ok || !d.texto) throw new Error(d.error || 'error ' + r.status);
+    liqConcl = { texto: d.texto, ts: Date.now(), n: D.recs.length, firma: firmaConcl(D), por: sesion.nombre };
+    setDoc(doc(db, 'config', 'cerezas_conclusiones'), liqConcl).catch(e => console.warn('conclusiones', e));
+  } catch (e) { if (!auto) toast('No se pudieron sacar las conclusiones: ' + e.message); else console.warn('conclusiones', e); }
+  liqConclGenerando = false; pintarCalidadLiq();
+}
+function pinYConcluir() { const p = (($('cqPin') || {}).value || '').trim(); if (!p) { toast('Escribe tu PIN'); return; } matPin = p; cerrarHoja(); generarConclusiones(); }
 // Volver a leer con IA la calidad de documentos ya guardados (su foto o PDF), sin tocar lo demás
 function leerCalidadGuardadas(soloId) {
   const l = soloId ? liqDocs.filter(x => x.id === soloId) : liqDocs.filter(x => !x.anulado && (x.tipo === 'recepcion' || x.tipo === 'proceso') && !x.calidad && x.foto && !x.calidadSin);
@@ -4181,7 +4281,7 @@ async function leerCalidadIr(soloId) {
     } catch (e) { mal++; console.warn('calidad', x.id, e); }
   }
   est(`✓ ${ok} ${ok === 1 ? 'leído' : 'leídos'}${sin ? ` · ${sin} sin datos de calidad` : ''}${mal ? ` · <b style="color:var(--rojo)">${mal} con error</b> (prueba de nuevo)` : ''}`);
-  if ($('rcBtn')) $('rcBtn').disabled = false; pintarLiquidacion();
+  if ($('rcBtn')) $('rcBtn').disabled = false; pintarLiquidacion(); if (ok) programarConclusiones();
 }
 function estadoCuadra(r) {
   const hoy = r.dia === hoyIso();
@@ -4477,10 +4577,10 @@ async function guardarLote() {
       liqDocs.push(Object.assign({ _local: !navigator.onLine }, x));
       if (it.imgGuardar || it.pdfGuardar) setDoc(doc(db, 'cerezas_liquidacion_fotos', id), Object.assign({ img: it.imgGuardar || '', ts: x.ts, por: x.por }, it.pdfGuardar ? { pdf: it.pdfGuardar, nombre: it.pdfNombre || 'documento.pdf' } : {})).catch(e => toast('No se pudo guardar el archivo: ' + e.message));
       await setDoc(doc(db, 'cerezas_liquidacion', id), x);
-      it.estado = 'guardado'; it.marcado = false; ok++; pintarLote();
+      it.estado = 'guardado'; it.marcado = false; ok++; pintarLote(); avisarCalidad(x);
     } catch (e) { it.avisos = (it.avisos || []).concat(['No se pudo guardar: ' + e.message]); pintarLote(); }
   }
-  pintarLiquidacion(); toast(`✓ ${ok} ${ok === 1 ? 'documento guardado' : 'documentos guardados'}`);
+  pintarLiquidacion(); toast(`✓ ${ok} ${ok === 1 ? 'documento guardado' : 'documentos guardados'}`); if (ok) programarConclusiones();
 }
 function leerLiqForm() {
   const b = liqB; if (!b || !$('lqFecha')) return; const d = b.datos;
@@ -4550,6 +4650,7 @@ async function guardarLiq() {
     const faltanMat = m.items.map(it => it.material).filter(k => !materialesLista().includes(k)); if (faltanMat.length) guardarCfg({ materiales: materialesLista().concat(faltanMat) });
   }
   liqDocs.push(Object.assign({ _local: !navigator.onLine }, x)); liqB = null; pintarLiqForm(); pintarLiquidacion();
+  if (x.tipo !== 'despacho' && (x.calidad || x.tipo === 'proceso')) { avisarCalidad(x); programarConclusiones(); }
   if (b.imgGuardar || b.pdfGuardar) setDoc(doc(db, 'cerezas_liquidacion_fotos', id), Object.assign({ img: b.imgGuardar || '', ts: x.ts, por: x.por }, b.pdfGuardar ? { pdf: b.pdfGuardar, nombre: b.pdfNombre || 'documento.pdf' } : {})).catch(e => toast('No se pudo guardar el archivo: ' + e.message));
   await escribir(setDoc(doc(db, 'cerezas_liquidacion', id), x), `✓ ${LIQ_TIPOS[d.tipo].t} registrada: ${fmtKg(kilos, 0)} kg`);
 }
@@ -5188,7 +5289,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
