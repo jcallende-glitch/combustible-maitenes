@@ -117,6 +117,11 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 .tile .t{font-size:11px;color:var(--acero)}
 .tile .v{font-size:20px;font-weight:800;line-height:1.15}
 .tile .s{font-size:11px;color:var(--acero)}
+.tk{display:block;border-radius:8px;padding:4px 5px;font-size:11px;line-height:1.25;text-align:center;font-weight:700;min-width:0;overflow:hidden}
+.tk small{display:block;font-weight:500;font-size:10px;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tk.v{background:#E3F4E8;color:#1B6B34}.tk.a{background:#FFF3C4;color:#7A5A00}.tk.r{background:#FDE2E0;color:#A1271B}.tk.g{background:#F1F1F1;color:#9A9A9A}
+.tkfila{display:grid;grid-template-columns:72px repeat(4,1fr);gap:4px;align-items:stretch;padding:4px 0;border-top:1px solid var(--borde);cursor:pointer}
+.tkfila .d{font-size:12px;font-weight:700;align-self:center}
 </style>
 </head>
 <body>
@@ -400,6 +405,10 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
   <!-- ═══════════════ 💰 LIQUIDACIÓN (registro de la temporada: cosechado, despachado, recibido, proceso, clima) ═══════════════ -->
   <section class="vista" id="v-liquidacion">
     <div class="card">
+      <h2><span>🎫 Día a día de cosecha</span></h2>
+      <div id="liqTickets"></div>
+    </div>
+    <div class="card">
       <h2><span>💰 Temporada</span><span id="liqCuenta" style="text-transform:none;letter-spacing:0;font-family:var(--sans)"></span></h2>
       <div id="liqKpis"></div>
     </div>
@@ -627,7 +636,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.49';
+const VERSION = '3.50';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -4283,6 +4292,131 @@ async function leerCalidadIr(soloId) {
   est(`✓ ${ok} ${ok === 1 ? 'leído' : 'leídos'}${sin ? ` · ${sin} sin datos de calidad` : ''}${mal ? ` · <b style="color:var(--rojo)">${mal} con error</b> (prueba de nuevo)` : ''}`);
   if ($('rcBtn')) $('rcBtn').disabled = false; pintarLiquidacion(); if (ok) programarConclusiones();
 }
+// ── 🎫 Día a día de cosecha (JC, 05-12-2026: "arriba un dashboard que indique día a día de cosecha si tienes registro de los
+//    kilos ✓, guía de despacho ✓, recepción ✓ y proceso ✓; cuando algo no cuadra, el ticket puede ser amarillo o rojo").
+//    Verde: está y cuadra · Amarillo: pendiente o diferencia chica · Rojo: falta o no cuadra · Gris: no corresponde. ──
+let liqTkTodos = false;
+function ticketsDia(r) {
+  const hoy = hoyIso(), edad = Math.round((new Date(hoy + 'T12:00:00') - new Date(r.dia + 'T12:00:00')) / 86400000);
+  const docs = r.docs.filter(x => !x.anulado), desps = docs.filter(x => x.tipo === 'despacho'), recs = docs.filter(x => x.tipo === 'recepcion'), procs = docs.filter(x => x.tipo === 'proceso');
+  const de = (l, x) => l.filter(y => (y.guias || []).some(g => nGuia(g) === nGuia(x.numero)));
+  const tk = (c, i, t, tip) => ({ c, i, t: t || '', tip: tip || '' });
+  // Kilos cosechados
+  const K = r.cos && r.cos.kg > 0 ? (r.cos.vivo ? tk('a', '⏳', fmtKg(r.cos.kg, 0) + ' kg', 'Cosecha en curso (hasta ahora)') : tk('v', '✓', fmtKg(r.cos.kg, 0) + ' kg', `${fmtKg(r.cos.kg, 0)} kg · ${r.cos.n} bandejas · ${r.cos.personas} personas`))
+    : desps.length ? tk('r', '✗', 'sin kilos', 'Hay guía pero no hay kilos cosechados registrados ese día') : tk('g', '—', '');
+  // Guía de despacho (kilos y bandejas contra lo cosechado)
+  let G;
+  if (!desps.length) G = r.cos ? (edad <= 0 ? tk('a', '⏳', 'falta', 'Todavía sin guía de despacho') : tk('r', '✗', 'falta', 'Sin guía de despacho para lo cosechado')) : tk('g', '—', '');
+  else {
+    const q = r.cuadra, b = r.cuadraB, txt = [q && q.t, b && b.t].filter(Boolean).join(' · ');
+    if ((q && q.mal) || (b && b.mal)) G = tk('r', '✗', r.faltan ? 'sin kg' : 'no cuadra', txt);
+    else if (q && q.ok && (!b || b.ok || !b.mal)) G = tk(b && !b.ok && /no indican|sin pesadas/.test(b.t) ? 'a' : 'v', '✓', `${desps.length} ${desps.length === 1 ? 'guía' : 'guías'}`, txt);
+    else G = tk('a', '!', `${desps.length} ${desps.length === 1 ? 'guía' : 'guías'}`, txt || 'Pendiente');
+  }
+  // Recepción en planta (cada guía con su recepción; kilos recibidos contra despachados)
+  let R;
+  if (!desps.length) R = recs.length ? tk('v', '✓', fmtKg(recs.reduce((a, y) => a + (Number(y.kilos) || 0), 0), 0) + ' kg', 'Recepción sin guía de este día') : tk('g', '—', '');
+  else {
+    const con = desps.filter(x => de(recs, x).length), sin = desps.filter(x => !de(recs, x).length), kd = con.reduce((a, x) => a + (Number(x.kilos) || 0), 0), kr = con.reduce((a, x) => a + de(recs, x).reduce((s, y) => s + (Number(y.kilos) || 0), 0), 0);
+    const obj = recs.filter(y => y.calidad && /objet|rechaz/i.test(y.calidad.estado || '')).length, notaT = recs.filter(y => y.calidad && y.calidad.nota != null).map(y => y.calidad.nota), nota = notaT.length ? '\nnota ' + notaT.join('/') : '';
+    if (!con.length) R = edad >= 2 ? tk('r', '✗', 'falta', `Faltan las recepciones de ${sin.map(x => 'N° ' + x.numero).join(', ')}`) : tk('a', '⏳', 'falta', 'Recepción pendiente');
+    else { const p = kd ? (kr - kd) / kd * 100 : 0, s = `${p >= 0 ? '+' : ''}${fmtPct(p)}`, tip = `Recibido ${fmtKg(kr, 0)} kg de ${fmtKg(kd, 0)} kg despachados (${s})${sin.length ? ` · falta la recepción de ${sin.map(x => 'N° ' + x.numero).join(', ')}` : ''}${obj ? ` · ${obj} ${obj === 1 ? 'lote objetado' : 'lotes objetados'}` : ''}`;
+      R = sin.length ? tk(edad >= 2 ? 'r' : 'a', '!', `${con.length} de ${desps.length}`, tip) : Math.abs(p) <= 2 ? tk('v', '✓', s + nota, tip) : Math.abs(p) <= 5 ? tk('a', '!', s + nota, tip) : tk('r', '✗', s + nota, tip); }
+  }
+  // Resultado del proceso (cada guía con su proceso; kilos procesados contra recibidos)
+  let PR;
+  if (!desps.length) PR = procs.length ? tk('v', '✓', '', 'Proceso sin guía de este día') : tk('g', '—', '');
+  else {
+    const con = desps.filter(x => de(procs, x).length), sin = desps.filter(x => !de(procs, x).length), kp = procs.reduce((a, y) => a + (Number(y.kilos) || 0), 0), kr = recs.reduce((a, y) => a + (Number(y.kilos) || 0), 0);
+    const ke = procs.reduce((a, y) => a + (y.exportable != null && y.exportable !== '' ? Number(y.exportable) || 0 : (Number(y.pctExp) ? (Number(y.kilos) || 0) * Number(y.pctExp) / 100 : 0)), 0), pe = kp ? ke / kp * 100 : null;
+    if (!con.length) PR = edad >= 7 ? tk('r', '✗', 'falta', `Faltan los procesos de ${sin.map(x => 'N° ' + x.numero).join(', ')}`) : tk('a', '⏳', 'falta', 'Proceso pendiente');
+    else { const dif = kr && kp ? Math.abs(kp - kr) / kr * 100 : 0, tip = `${fmtKg(kp, 0)} kg procesados${kr ? ` de ${fmtKg(kr, 0)} kg recibidos` : ''}${pe != null ? ` · ${fmtPct(pe)} exportable` : ''}${sin.length ? ` · falta el proceso de ${sin.map(x => 'N° ' + x.numero).join(', ')}` : ''}`;
+      PR = sin.length ? tk(edad >= 7 ? 'r' : 'a', '!', `${con.length} de ${desps.length}`, tip) : dif > 3 ? tk('a', '!', pe != null ? fmtPct(pe) + ' exp.' : 'dif.', tip + ` · diferencia ${fmtPct(dif)} con lo recibido`) : tk('v', '✓', pe != null ? fmtPct(pe) + ' exp.' : '', tip); }
+  }
+  return [K, G, R, PR];
+}
+function pintarTicketsLiq() {
+  const el = $('liqTickets'); if (!el) return; cargarInformesDia();
+  const dias = diasLiq().filter(r => (r.cos && r.cos.kg > 0) || r.docs.some(x => !x.anulado)); if (!dias.length) { el.innerHTML = '<div class="nota">Todavía no hay días de cosecha.</div>'; return; }
+  const filas = dias.map(r => ({ r, t: ticketsDia(r) })), peor = t => t.some(x => x.c === 'r') ? 'r' : t.some(x => x.c === 'a') ? 'a' : 'v';
+  const nR = filas.filter(f => peor(f.t) === 'r').length, nA = filas.filter(f => peor(f.t) === 'a').length, nV = filas.length - nR - nA;
+  const ver = liqTkTodos ? filas : filas.slice(0, 10), cel = x => `<span class="tk ${x.c}" title="${esc(x.tip)}">${x.i}${x.t ? x.t.split('\n').map(z => `<small>${esc(z)}</small>`).join('') : ''}</span>`;
+  el.innerHTML = `<div class="nota" style="margin:0 0 6px">${filas.length} ${filas.length === 1 ? 'día' : 'días'}: <b style="color:#1B6B34">${nV} ${nV === 1 ? 'completo' : 'completos'}</b>${nA ? ` · <b style="color:#7A5A00">${nA} con pendientes</b>` : ''}${nR ? ` · <b style="color:#A1271B">${nR} con problemas</b>` : ''}. Toca un día para ver el detalle.</div>
+    <div class="tkfila" style="cursor:default;border-top:none;font-size:11px;color:var(--acero);font-weight:700;text-align:center"><span style="text-align:left">Día</span><span>⚖️ Kilos</span><span>🚚 Guía</span><span>🏭 Recepción</span><span>📦 Proceso</span></div>
+    ${ver.map(f => `<div class="tkfila" onclick="verDiaLiq('${f.r.dia}')"><span class="d">${esc(diaSem(f.r.dia))}${liqInf[f.r.dia] ? ' <span title="Tiene informe con IA">🤖</span>' : ''}</span>${f.t.map(cel).join('')}</div>`).join('')}
+    ${filas.length > 10 ? `<button class="btn chico" style="margin-top:6px" onclick="verTodosTickets()">${liqTkTodos ? 'Ver solo los últimos 10 días' : `Ver los ${filas.length} días`}</button>` : ''}
+    <div class="nota" style="margin:6px 0 0">🟢 está y cuadra · 🟡 pendiente o diferencia chica · 🔴 falta o no cuadra. Recepción: hasta ±2 % verde, hasta ±5 % amarillo. Rojo si la recepción falta después de 2 días o el proceso después de 7.</div>`;
+}
+function verTodosTickets() { liqTkTodos = !liqTkTodos; pintarTicketsLiq(); }
+// ── 🤖 Informe del día con IA (JC, 05-12-2026: "cuando está todo lo del día, apretar un botón para generar un informe con IA bien
+//    detallado con todos los datos del día y conclusiones según lo que ve hacia adelante y atrás"). Se guarda en
+//    cerezas_liquidacion_informes/{dia} y lo ven JC y Camila. ──
+let liqInf = {}, liqInfCargado = false, liqInfGen = new Set();
+function cargarInformesDia() {
+  if (liqInfCargado || !navigator.onLine) return; liqInfCargado = true;
+  getDocs(collection(db, 'cerezas_liquidacion_informes')).then(s => { s.docs.forEach(d => { liqInf[d.id] = d.data(); }); pintarTicketsLiq(); }).catch(() => { liqInfCargado = false; });
+}
+function datosDiaIA(dia) {
+  const L = diasLiq(), r = L.find(x => x.dia === dia); if (!r) return null;
+  const DC = datosCalidad(), r1 = v => v == null || !isFinite(v) ? null : Math.round(v * 10) / 10, res = liqRes[dia] || {}, docs = r.docs.filter(x => !x.anulado);
+  const cal = q => q ? { nota: q.nota, estado: q.estado, pct_exportable_estimado: q.pctExpEst, lote: q.lote, t_pulpa: tReal(q.tPulpa), hidroenfriado: q.hidro, frutos_buenos: q.buenos, defectos_condicion: q.pDefCond, defectos_calidad: q.pDefCal,
+    calibres: Object.fromEntries((q.calibres || []).map(c => [c.k, c.p])), color: Object.fromEntries((q.color || []).map(c => [c.k, c.p])), firmeza: Object.fromEntries((q.firmeza || []).map(c => [c.k, c.p])),
+    brix: (q.brix || []).map(b => ({ color: b.k, prom: b.prom, min: b.min, max: b.max })), defectos: [...(q.defCal || []), ...(q.defCond || [])].filter(d => d.p > 0).map(d => ({ defecto: nomDef(d.k), pct: d.p })) } : null;
+  const vecino = d => { const x = L.find(y => y.dia === d); if (!x) return null; const pd = DC.porDia.find(y => y.dia === d);
+    return { dia: d, kilos: x.cos ? Math.round(x.cos.kg) : null, personas: x.cos ? x.cos.personas : null, kg_por_hora: r1((liqRes[d] || {}).kgHora), exp_estimado: pd ? r1(pd.exp) : null, nota: pd ? r1(pd.nota) : null, frutos_buenos: pd ? r1(pd.buenos) : null, defectos: pd ? Object.fromEntries(Object.entries(pd.def).map(([k, v]) => [k, r1(v)])) : null, lluvia_mm: (liqClima.d[d] || {}).lluvia ?? null, cuadratura: x.cuadra ? x.cuadra.t : null }; };
+  const ant = [], sig = []; for (let k = 1; k <= 4; k++) { const a = vecino(masDias(dia, -k)), s = vecino(masDias(dia, k)); if (a) ant.push(a); if (s) sig.push(s); }
+  return { dia, dia_semana: diaSem(dia),
+    cosecha: r.cos ? { kilos: r1(r.cos.kg), bandejas: r.cos.n, personas: r.cos.personas, kg_por_persona: r1(r.cos.kg / (r.cos.personas || 1)), kg_por_bandeja: r.cos.n ? Math.round(r.cos.kg / r.cos.n * 100) / 100 : null, bins: r.cos.n ? txtBins(r.cos.n) : null, kg_por_hora_cosechada: r1(res.kgHora), llenado_bandeja_min: r1(res.llenado), sobrepesos: liqSobre[dia] ?? null, en_curso: !!r.cos.vivo } : null,
+    clima: r.clima || liqClima.d[dia] || null,
+    cuadratura: { kilos: r.cuadra ? r.cuadra.t : null, bandejas: r.cuadraB ? r.cuadraB.t : null, bandejas_sueltas_del_dia_anterior: r.saldoAnt || 0 },
+    guias_despacho: docs.filter(x => x.tipo === 'despacho').map(x => ({ numero: x.numero, kilos: x.kilos, bandejas: x.bandejas, bins: x.bins, destino: x.destino, fecha_guia: x.fecha })),
+    recepciones: docs.filter(x => x.tipo === 'recepcion').map(x => ({ numero: x.numero, guias: x.guias, kilos: x.kilos, fecha: x.fecha, planta: x.destino, calidad: cal(x.calidad) })),
+    procesos: docs.filter(x => x.tipo === 'proceso').map(x => ({ numero: x.numero, guias: x.guias, kilos: x.kilos, exportable: x.exportable, pct_exportable: x.pctExp, comercial: x.comercial, desecho: x.desecho, cajas: x.cajas, calibres: x.calibres || null, calidad: cal(x.calidad) })),
+    dias_anteriores: ant, dias_siguientes: sig, temporada: datosParaIA(DC).temporada };
+}
+const firmaDia = D => hashTxt(JSON.stringify([D.cosecha && D.cosecha.kilos, D.guias_despacho, D.recepciones.map(x => [x.numero, x.kilos, x.calidad && x.calidad.nota]), D.procesos.map(x => [x.numero, x.kilos, x.pct_exportable])]));
+function htmlInformeDia(r) {
+  const dia = r.dia, inf = liqInf[dia], gen = liqInfGen.has(dia), t = ticketsDia(r), nom = ['los kilos', 'la guía', 'la recepción', 'el proceso'], faltan = t.map((x, i) => x.c !== 'v' && x.c !== 'g' ? nom[i] : null).filter(Boolean);
+  const D = inf ? datosDiaIA(dia) : null, viejo = inf && D && inf.firma && inf.firma !== firmaDia(D);
+  return `<div id="infDia" data-dia="${esc(dia)}" style="border-top:2px solid var(--borde);margin-top:12px;padding-top:8px">
+    <div class="fila" style="justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap"><b>🤖 Informe del día con IA</b><span class="fila" style="gap:6px;flex:none">${gen ? '<button class="btn chico" disabled>⏳ Generando…</button>' : `${inf ? `<button class="btn chico" onclick="pdfInformeDia('${dia}')">📄 PDF</button>` : ''}<button class="btn chico${inf ? '' : ' pri'}" onclick="generarInformeDia('${dia}')">${inf ? '🔄 Actualizar' : '🤖 Generar informe'}</button>`}</span></div>
+    ${faltan.length ? `<div class="nota" style="margin:4px 0 0">${inf ? 'Al generarlo' : 'Todavía'} ${inf ? 'faltaba o no cuadraba' : 'falta o no cuadra'}: ${faltan.join(', ')}. ${inf ? '' : 'Puedes generarlo igual; saldrá con lo que hay.'}</div>` : (!inf ? '<div class="nota" style="margin:4px 0 0">El día está completo: la IA revisa la cosecha, las guías, la recepción con su calidad, el proceso y el clima, y lo compara con los días anteriores y siguientes.</div>' : '')}
+    <div id="pdfInfDia"></div>
+    ${inf ? `<div class="nota" style="margin:4px 0">Generado ${new Date(inf.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${inf.por ? ' por ' + esc(inf.por) : ''}${viejo ? ' · <b style="color:var(--rojo)">hay datos nuevos de este día: aprieta 🔄</b>' : ''}</div><div style="font-size:14px;line-height:1.45">${mdSimple(inf.texto)}</div>` : ''}
+  </div>`;
+}
+async function generarInformeDia(dia) {
+  if (liqInfGen.has(dia)) return; if (!navigator.onLine) { toast('Se necesita internet'); return; }
+  const pin = matPin; if (!pin) { abrirHoja(`<h3>🤖 Informe del día con IA</h3><label class="l">Tu PIN (para usar la IA)</label><input id="idPin" type="password" inputmode="numeric" autocomplete="off"><div class="fila" style="margin-top:12px"><button class="btn" onclick="verDiaLiq('${dia}')">Cancelar</button><button class="btn pri" onclick="pinYInformeDia('${dia}')">🤖 Generar</button></div>`); return; }
+  const datos = datosDiaIA(dia); if (!datos) return;
+  liqInfGen.add(dia); if ($('infDia') && $('infDia').dataset.dia === dia) verDiaLiq(dia);
+  try {
+    const r = await conTimeout(fetch('/api/leer-documento', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ modo: 'conclusiones', tipo: 'dia', usuario: sesion.nombre, pin, datos }) }), 150000);
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401) { matPin = ''; throw new Error('PIN incorrecto'); }
+    if (!r.ok || !d.texto) throw new Error(d.error || 'error ' + r.status);
+    liqInf[dia] = { texto: d.texto, ts: Date.now(), por: sesion.nombre, firma: firmaDia(datos) };
+    setDoc(doc(db, 'cerezas_liquidacion_informes', dia), liqInf[dia]).catch(e => toast('No se pudo guardar el informe: ' + e.message));
+  } catch (e) { toast('No se pudo generar el informe: ' + e.message); }
+  liqInfGen.delete(dia); pintarTicketsLiq();
+  if ($('infDia') && $('infDia').dataset.dia === dia) verDiaLiq(dia);
+}
+function pinYInformeDia(dia) { const p = (($('idPin') || {}).value || '').trim(); if (!p) { toast('Escribe tu PIN'); return; } matPin = p; verDiaLiq(dia); generarInformeDia(dia); }
+async function pdfInformeDia(dia) {
+  const inf = liqInf[dia]; if (!inf) return;
+  try {
+    const J = await libPdf(), d = nuevoPdf(J, 'Informe del día · ' + diaSem(dia), 'Cosecha de cerezas · Agrícola Los Pastores · generado con IA el ' + new Date(inf.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }), false);
+    const W = d.internal.pageSize.getWidth() - 72, H = d.internal.pageSize.getHeight(); let y = (d.__y || 90) + 8;
+    const limpio = s => String(s).replace(/\*\*(.+?)\*\*/g, '$1').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[–—]/g, '-').replace(/[^\x20-\xFF]/g, '');
+    String(inf.texto).split('\n').forEach(l0 => {
+      const l = l0.trim(); if (!l) { y += 4; return; }
+      const h = /^#{1,4}\s*(.+)$/.exec(l), li = /^[-*•]\s+(.+)$/.exec(l), txt = limpio(h ? h[1] : li ? li[1] : l), sang = li ? 12 : 0;
+      if (h) y += 6; d.setFont('helvetica', h ? 'bold' : 'normal'); d.setFontSize(h ? 11.5 : 9.5); d.setTextColor(h ? 20 : 40);
+      d.splitTextToSize(txt, W - sang).forEach((t, i) => { if (y > H - 50) { d.addPage(); y = 50; } if (li && i === 0) d.text('-', 36 + 3, y); d.text(t, 36 + sang, y); y += h ? 15 : 12.5; });
+    });
+    mostrarPdf('pdfInfDia', archivoPdf(d, `informe_cerezas_${dia}.pdf`));
+  } catch (e) { toast('No se pudo armar el PDF: ' + (e && e.message || 'sin internet para cargar el generador')); }
+}
 function estadoCuadra(r) {
   const hoy = r.dia === hoyIso();
   if (r.cos && !r.nDesp) return hoy ? { t: '⏳ sin guía todavía' } : { t: '⚠️ sin guía de despacho', mal: true };
@@ -4345,6 +4479,7 @@ function totalesLiq(dias) {
 }
 function pintarLiquidacion() {
   refrescarCuadres();
+  try { pintarTicketsLiq(); } catch (e) { console.warn('tickets', e); }
   try { pintarCalidadLiq(); } catch (e) { console.warn('calidad', e); }
   const el = $('liqDias'); if (!el) return;
   const dias = diasLiq(), T = totalesLiq(dias);
@@ -4444,6 +4579,7 @@ function verDiaLiq(dia) {
         ${rs.filter(y => y.calidad).map(y => `<div class="nota" style="margin:2px 0 0">${htmlCalidadCorta(y.calidad)}</div>`).join('')}
         <div class="fila" style="gap:6px;margin-top:4px;flex-wrap:wrap"><button class="btn chico" onclick="moverDia('liq','${esc(x.id)}')">📅 Mover de día</button>${g && !rec.length ? `<button class="btn chico" onclick="nuevoDocGuia('recepcion','${esc(x.numero)}')">➕ Recepción</button>` : ''}${g && !pro.length ? `<button class="btn chico" onclick="nuevoDocGuia('proceso','${esc(x.numero)}')">➕ Proceso</button>` : ''}</div></div>`; }).join('') : '<div class="nota">Sin guías de despacho para este día de cosecha.</div>'}
     ${(() => { const lig = new Set(desp.flatMap(x => { const g = nGuia(x.numero); return g ? otros(g).map(y => y.id) : []; })), sue = docs.filter(x => x.tipo !== 'despacho' && !lig.has(x.id)); return sue.length ? `<h4 style="margin:12px 0 4px">Recepciones y procesos sin guía de este día (${sue.length})</h4>` + sue.map(x => `<div style="border-top:1px solid var(--borde);padding:6px 0">${(LIQ_TIPOS[x.tipo] || {}).ic || ''} <b>${esc((LIQ_TIPOS[x.tipo] || {}).t || '')}${x.numero ? ' N° ' + esc(x.numero) : ''}</b> · ${fmtKg(x.kilos, 1)} kg · del ${diaCorto(x.fecha)}${(x.guias || []).length ? ' · guías ' + esc(x.guias.join(', ')) : ''}${x.diaLiq ? ' · movido a mano' : ''} <button class="btn chico" onclick="moverDia('liq','${esc(x.id)}')">📅 Mover de día</button></div>`).join('') : ''; })()}
+    ${htmlInformeDia(r)}
     <div class="fila" style="margin-top:12px"><button class="btn btn-l" onclick="cerrarHoja()">Cerrar</button></div>`);
 }
 // ── Registrar documento (foto, PDF o a mano) ──
@@ -5289,7 +5425,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,

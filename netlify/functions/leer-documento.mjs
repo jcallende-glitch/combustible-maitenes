@@ -424,6 +424,24 @@ Reglas:
 - Las temperaturas nulas son "no medidas".
 - Máximo unas 280 palabras. Viñetas cortas (líneas que empiezan con "- "). Sin tablas.`;
 
+// Informe detallado de UN día de cosecha (JC, 05-12-2026: "cuando está todo lo del día, apretar un botón para generar un informe
+// con IA bien detallado con todos los datos del día y conclusiones según lo que ve hacia adelante y atrás")
+const PROMPT_INFORME_DIA = `Eres asesor de cosecha y calidad de cerezas de exportación en Chile. Te paso en JSON todos los datos de UN día de cosecha de un huerto (Agrícola Los Pastores, Lapins, Bulnes, Ñuble): la cosecha (kilos, bandejas, personas, kg por persona, kg por hora cosechada, llenado de bandeja, bins, sobrepesos), las guías de despacho y su cuadratura con lo cosechado, las recepciones en la planta con su informe de calidad, los procesos, el clima y, como contexto, los días anteriores y siguientes y los promedios de la temporada.
+Escribe un informe detallado de ese día en español de Chile, con estas secciones (títulos con ###):
+### Resumen del día
+### Cosecha
+### Despacho y cuadratura
+### Recepción y calidad
+### Proceso
+### Comparación con los días anteriores y siguientes
+### Conclusiones y recomendaciones
+Reglas:
+- Usa solo los datos entregados y cita las cifras. Si falta un documento o un dato, dilo en su sección.
+- Compara con la temporada y con los días vecinos: qué mejoró, qué empeoró y qué tendencia se ve.
+- Relaciona causas probables sin afirmar lo que los datos no muestran (partidura con lluvia o humedad; machucones con manejo, bandejas sobrellenas o sobrepesos; fruta blanda y pudriciones con temperatura, tiempo hasta el frío e hidroenfriado). Las temperaturas nulas son "no medidas".
+- Termina con recomendaciones concretas para los próximos días de cosecha.
+- Viñetas cortas (líneas que empiezan con "- "). Sin tablas. Máximo unas 550 palabras.`;
+
 export const config = { path: '/api/leer-documento' };
 
 export default async function handler(request) {
@@ -439,7 +457,7 @@ export default async function handler(request) {
     let rc;
     try {
       rc = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: MODELO, max_tokens: 2000, messages: [{ role: 'user', content: PROMPT_CONCLUSIONES + '\n\nDatos:\n' + datos }] }) });
+        body: JSON.stringify({ model: MODELO, max_tokens: body.tipo === 'dia' ? 3500 : 2000, messages: [{ role: 'user', content: (body.tipo === 'dia' ? PROMPT_INFORME_DIA : PROMPT_CONCLUSIONES) + '\n\nDatos:\n' + datos }] }) });
     } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
     if (!rc.ok) { let d = ''; try { const e = await rc.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + rc.status + ')' + d }, 502); }
     const dc = await rc.json(), texto = (dc.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
