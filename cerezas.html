@@ -636,7 +636,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.50';
+const VERSION = '3.51';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -4118,7 +4118,7 @@ let liqSobre = {}, liqSobreCargando = new Set(), liqConcl = null, liqConclCargad
 // Todos los números de calidad (para la pantalla y para las conclusiones con IA)
 function datosCalidad() {
   const todos = liqDocs.filter(x => !x.anulado && (x.tipo === 'recepcion' || x.tipo === 'proceso')), sinQ = todos.filter(x => !x.calidad && x.foto && !x.calidadSin);
-  const dd = new Map(); diasLiq().forEach(r => r.docs.forEach(d => dd.set(d.id, r.dia)));
+  const dd = new Map(), fr = new Map(); diasLiq().forEach(r => r.docs.forEach(d => { const f = (r.frac || {})[d.id] ?? 1; if (!dd.has(d.id) || f > fr.get(d.id)) { dd.set(d.id, r.dia); fr.set(d.id, f); } }));
   const con = l => l.map(x => Object.assign({}, x, { _dia: dd.get(x.id) || x.fecha, _kg: Number(x.kilos) || 0, _m: x.calidad ? metCal(x.calidad) : {} })).sort((a, b) => a._dia.localeCompare(b._dia) || (a.ts || 0) - (b.ts || 0));
   const recs = con(todos.filter(x => x.tipo === 'recepcion' && x.calidad)), procs = con(todos.filter(x => x.tipo === 'proceso' && (x.pctExp != null || x.exportable != null)));
   const wav = (l, f) => { let s = 0, w = 0; l.forEach(x => { const v = f(x); if (v != null && isFinite(v)) { const k = x._kg || 1; s += v * k; w += k; } }); return w ? s / w : null; };
@@ -4296,6 +4296,21 @@ async function leerCalidadIr(soloId) {
 //    kilos ✓, guía de despacho ✓, recepción ✓ y proceso ✓; cuando algo no cuadra, el ticket puede ser amarillo o rojo").
 //    Verde: está y cuadra · Amarillo: pendiente o diferencia chica · Rojo: falta o no cuadra · Gris: no corresponde. ──
 let liqTkTodos = false;
+// ── Sumas del día (JC, 05-12-2026: "cuando hay 2 guías, recepciones o procesos de un día, se deben sumar los kilos para comparar
+//    con los cosechados"). Cada documento cuenta una vez aunque mencione varias guías; si menciona guías de otro día, solo su parte. ──
+const sgPct = v => v == null || !isFinite(v) ? '' : `${v >= 0 ? '+' : ''}${fmtPct(v)}`;
+const nnTxt = (n, a, b) => `${n} ${n === 1 ? a : b}`;
+const listaGuias = l => l.map(x => 'N° ' + (x.numero || '—')).join(', ');
+const limRec = () => Math.max(2, tolLiq());
+function sumasDia(r) {
+  const docs = r.docs.filter(x => !x.anulado), desps = docs.filter(x => x.tipo === 'despacho'), recs = docs.filter(x => x.tipo === 'recepcion'), procs = docs.filter(x => x.tipo === 'proceso');
+  const cubre = (l, x) => { const g = nGuia(x.numero); return !!g && l.some(y => (y.guias || []).some(z => nGuia(z) === g)); };
+  const kgL = l => l.reduce((a, x) => a + (Number(x.kilos) || 0), 0), p = (a, b) => a && b ? (a - b) / b * 100 : null;
+  const esp = r.cos && r.cos.kg > 0 ? (r.kgEsperado != null && r.kgEsperado > 0 ? r.kgEsperado : r.cos.kg) : null;
+  const sinR = desps.filter(x => !cubre(recs, x)), sinP = desps.filter(x => !cubre(procs, x)), kGR = kgL(desps.filter(x => cubre(recs, x)));
+  const S = { desps, recs, procs, esp, kG: r.desp, kR: r.rec, kP: r.proc, kE: r.exp, sinR, sinP, kGR };
+  return Object.assign(S, { pG: p(S.kG, esp), pR: sinR.length ? null : p(S.kR, esp), pRG: p(S.kR, sinR.length ? kGR : S.kG), pP: sinP.length || sinR.length ? null : p(S.kP, S.kR), pPC: sinP.length ? null : p(S.kP, esp), pE: S.kP ? S.kE / S.kP * 100 : null });
+}
 function ticketsDia(r) {
   const hoy = hoyIso(), edad = Math.round((new Date(hoy + 'T12:00:00') - new Date(r.dia + 'T12:00:00')) / 86400000);
   const docs = r.docs.filter(x => !x.anulado), desps = docs.filter(x => x.tipo === 'despacho'), recs = docs.filter(x => x.tipo === 'recepcion'), procs = docs.filter(x => x.tipo === 'proceso');
@@ -4313,25 +4328,30 @@ function ticketsDia(r) {
     else if (q && q.ok && (!b || b.ok || !b.mal)) G = tk(b && !b.ok && /no indican|sin pesadas/.test(b.t) ? 'a' : 'v', '✓', `${desps.length} ${desps.length === 1 ? 'guía' : 'guías'}`, txt);
     else G = tk('a', '!', `${desps.length} ${desps.length === 1 ? 'guía' : 'guías'}`, txt || 'Pendiente');
   }
-  // Recepción en planta (cada guía con su recepción; kilos recibidos contra despachados)
+  // Recepción en planta: la suma de las recepciones del día contra lo cosechado (y contra la suma de las guías)
+  const S = sumasDia(r);
   let R;
-  if (!desps.length) R = recs.length ? tk('v', '✓', fmtKg(recs.reduce((a, y) => a + (Number(y.kilos) || 0), 0), 0) + ' kg', 'Recepción sin guía de este día') : tk('g', '—', '');
+  if (!desps.length) R = recs.length ? tk('v', '✓', fmtKg(S.kR, 0) + ' kg', 'Recepción sin guía de este día') : tk('g', '—', '');
   else {
-    const con = desps.filter(x => de(recs, x).length), sin = desps.filter(x => !de(recs, x).length), kd = con.reduce((a, x) => a + (Number(x.kilos) || 0), 0), kr = con.reduce((a, x) => a + de(recs, x).reduce((s, y) => s + (Number(y.kilos) || 0), 0), 0);
     const obj = recs.filter(y => y.calidad && /objet|rechaz/i.test(y.calidad.estado || '')).length, notaT = recs.filter(y => y.calidad && y.calidad.nota != null).map(y => y.calidad.nota), nota = notaT.length ? '\nnota ' + notaT.join('/') : '';
-    if (!con.length) R = edad >= 2 ? tk('r', '✗', 'falta', `Faltan las recepciones de ${sin.map(x => 'N° ' + x.numero).join(', ')}`) : tk('a', '⏳', 'falta', 'Recepción pendiente');
-    else { const p = kd ? (kr - kd) / kd * 100 : 0, s = `${p >= 0 ? '+' : ''}${fmtPct(p)}`, tip = `Recibido ${fmtKg(kr, 0)} kg de ${fmtKg(kd, 0)} kg despachados (${s})${sin.length ? ` · falta la recepción de ${sin.map(x => 'N° ' + x.numero).join(', ')}` : ''}${obj ? ` · ${obj} ${obj === 1 ? 'lote objetado' : 'lotes objetados'}` : ''}`;
-      R = sin.length ? tk(edad >= 2 ? 'r' : 'a', '!', `${con.length} de ${desps.length}`, tip) : Math.abs(p) <= 2 ? tk('v', '✓', s + nota, tip) : Math.abs(p) <= 5 ? tk('a', '!', s + nota, tip) : tk('r', '✗', s + nota, tip); }
+    if (S.sinR.length === desps.length) R = edad >= 2 ? tk('r', '✗', 'falta', `Faltan las recepciones de ${listaGuias(S.sinR)}`) : tk('a', '⏳', 'falta', 'Recepción pendiente');
+    else {
+      const tip = `${nnTxt(recs.length, 'recepción', 'recepciones')}: ${fmtKg(S.kR, 0)} kg${S.pR != null ? ` · vs cosechado ${fmtKg(S.esp, 0)} kg: ${sgPct(S.pR)}` : ''}${S.pRG != null ? ` · vs ${S.sinR.length ? 'las guías ya recibidas' : nnTxt(desps.length, 'guía', 'guías')} ${fmtKg(S.sinR.length ? S.kGR : S.kG, 0)} kg: ${sgPct(S.pRG)}` : ''}${S.sinR.length ? ` · falta la recepción de ${listaGuias(S.sinR)}` : ''}${obj ? ` · ${obj} ${obj === 1 ? 'lote objetado' : 'lotes objetados'}` : ''}`;
+      if (S.sinR.length) R = tk(edad >= 2 ? 'r' : 'a', '!', `${desps.length - S.sinR.length} de ${desps.length}`, tip);
+      else { const p = S.pR != null ? S.pR : S.pRG || 0, s = sgPct(p), L = limRec(); R = Math.abs(p) <= L ? tk('v', '✓', s + nota, tip) : Math.abs(p) <= L + 3 ? tk('a', '!', s + nota, tip) : tk('r', '✗', s + nota, tip); }
+    }
   }
-  // Resultado del proceso (cada guía con su proceso; kilos procesados contra recibidos)
+  // Resultado del proceso: la suma de los procesos del día contra lo recibido (y contra lo cosechado)
   let PR;
   if (!desps.length) PR = procs.length ? tk('v', '✓', '', 'Proceso sin guía de este día') : tk('g', '—', '');
   else {
-    const con = desps.filter(x => de(procs, x).length), sin = desps.filter(x => !de(procs, x).length), kp = procs.reduce((a, y) => a + (Number(y.kilos) || 0), 0), kr = recs.reduce((a, y) => a + (Number(y.kilos) || 0), 0);
-    const ke = procs.reduce((a, y) => a + (y.exportable != null && y.exportable !== '' ? Number(y.exportable) || 0 : (Number(y.pctExp) ? (Number(y.kilos) || 0) * Number(y.pctExp) / 100 : 0)), 0), pe = kp ? ke / kp * 100 : null;
-    if (!con.length) PR = edad >= 7 ? tk('r', '✗', 'falta', `Faltan los procesos de ${sin.map(x => 'N° ' + x.numero).join(', ')}`) : tk('a', '⏳', 'falta', 'Proceso pendiente');
-    else { const dif = kr && kp ? Math.abs(kp - kr) / kr * 100 : 0, tip = `${fmtKg(kp, 0)} kg procesados${kr ? ` de ${fmtKg(kr, 0)} kg recibidos` : ''}${pe != null ? ` · ${fmtPct(pe)} exportable` : ''}${sin.length ? ` · falta el proceso de ${sin.map(x => 'N° ' + x.numero).join(', ')}` : ''}`;
-      PR = sin.length ? tk(edad >= 7 ? 'r' : 'a', '!', `${con.length} de ${desps.length}`, tip) : dif > 3 ? tk('a', '!', pe != null ? fmtPct(pe) + ' exp.' : 'dif.', tip + ` · diferencia ${fmtPct(dif)} con lo recibido`) : tk('v', '✓', pe != null ? fmtPct(pe) + ' exp.' : '', tip); }
+    const pe = S.pE;
+    if (S.sinP.length === desps.length) PR = edad >= 7 ? tk('r', '✗', 'falta', `Faltan los procesos de ${listaGuias(S.sinP)}`) : tk('a', '⏳', 'falta', 'Proceso pendiente');
+    else {
+      const tip = `${nnTxt(procs.length, 'proceso', 'procesos')}: ${fmtKg(S.kP, 0)} kg procesados${S.pP != null ? ` · vs recibido ${fmtKg(S.kR, 0)} kg: ${sgPct(S.pP)}` : ''}${S.pPC != null ? ` · vs cosechado ${fmtKg(S.esp, 0)} kg: ${sgPct(S.pPC)}` : ''}${pe != null ? ` · ${fmtPct(pe)} exportable (${fmtKg(S.kE, 0)} kg)` : ''}${S.sinP.length ? ` · falta el proceso de ${listaGuias(S.sinP)}` : ''}`;
+      const raro = (S.pP != null && Math.abs(S.pP) > 3) || (S.pPC != null && Math.abs(S.pPC) > 5);
+      PR = S.sinP.length ? tk(edad >= 7 ? 'r' : 'a', '!', `${desps.length - S.sinP.length} de ${desps.length}`, tip) : raro ? tk('a', '!', pe != null ? fmtPct(pe) + ' exp.' : 'dif.', tip) : tk('v', '✓', pe != null ? fmtPct(pe) + ' exp.' : '', tip);
+    }
   }
   return [K, G, R, PR];
 }
@@ -4345,7 +4365,7 @@ function pintarTicketsLiq() {
     <div class="tkfila" style="cursor:default;border-top:none;font-size:11px;color:var(--acero);font-weight:700;text-align:center"><span style="text-align:left">Día</span><span>⚖️ Kilos</span><span>🚚 Guía</span><span>🏭 Recepción</span><span>📦 Proceso</span></div>
     ${ver.map(f => `<div class="tkfila" onclick="verDiaLiq('${f.r.dia}')"><span class="d">${esc(diaSem(f.r.dia))}${liqInf[f.r.dia] ? ' <span title="Tiene informe con IA">🤖</span>' : ''}</span>${f.t.map(cel).join('')}</div>`).join('')}
     ${filas.length > 10 ? `<button class="btn chico" style="margin-top:6px" onclick="verTodosTickets()">${liqTkTodos ? 'Ver solo los últimos 10 días' : `Ver los ${filas.length} días`}</button>` : ''}
-    <div class="nota" style="margin:6px 0 0">🟢 está y cuadra · 🟡 pendiente o diferencia chica · 🔴 falta o no cuadra. Recepción: hasta ±2 % verde, hasta ±5 % amarillo. Rojo si la recepción falta después de 2 días o el proceso después de 7.</div>`;
+    <div class="nota" style="margin:6px 0 0">🟢 está y cuadra · 🟡 pendiente o diferencia chica · 🔴 falta o no cuadra. Si un día tiene varias guías, recepciones o procesos, se suman (cada documento una vez) y se comparan con lo cosechado. Recepción: hasta ±${String(limRec()).replace('.', ',')} % verde, hasta ±${String(limRec() + 3).replace('.', ',')} % amarillo. Rojo si la recepción falta después de 2 días o el proceso después de 7.</div>`;
 }
 function verTodosTickets() { liqTkTodos = !liqTkTodos; pintarTicketsLiq(); }
 // ── 🤖 Informe del día con IA (JC, 05-12-2026: "cuando está todo lo del día, apretar un botón para generar un informe con IA bien
@@ -4369,6 +4389,9 @@ function datosDiaIA(dia) {
     cosecha: r.cos ? { kilos: r1(r.cos.kg), bandejas: r.cos.n, personas: r.cos.personas, kg_por_persona: r1(r.cos.kg / (r.cos.personas || 1)), kg_por_bandeja: r.cos.n ? Math.round(r.cos.kg / r.cos.n * 100) / 100 : null, bins: r.cos.n ? txtBins(r.cos.n) : null, kg_por_hora_cosechada: r1(res.kgHora), llenado_bandeja_min: r1(res.llenado), sobrepesos: liqSobre[dia] ?? null, en_curso: !!r.cos.vivo } : null,
     clima: r.clima || liqClima.d[dia] || null,
     cuadratura: { kilos: r.cuadra ? r.cuadra.t : null, bandejas: r.cuadraB ? r.cuadraB.t : null, bandejas_sueltas_del_dia_anterior: r.saldoAnt || 0 },
+    sumas_del_dia: (S => ({ kilos_esperados_en_guias: r1(S.esp), guias: { n: S.desps.length, kilos: r1(S.kG), dif_vs_cosecha_pct: r1(S.pG) }, recibido: { n: S.recs.length, kilos: r1(S.kR), dif_vs_cosecha_pct: r1(S.pR), dif_vs_guias_pct: r1(S.pRG), faltan_guias: S.sinR.map(x => x.numero) },
+      procesado: { n: S.procs.length, kilos: r1(S.kP), dif_vs_recibido_pct: r1(S.pP), dif_vs_cosecha_pct: r1(S.pPC), faltan_guias: S.sinP.map(x => x.numero) }, exportable: { kilos: r1(S.kE), pct_de_procesado: r1(S.pE) },
+      documentos_repartidos_con_otro_dia: Object.entries(r.frac || {}).map(([id, f]) => { const x = r.docs.find(d => d.id === id); return x ? { tipo: x.tipo, numero: x.numero, fraccion_en_este_dia: Math.round(f * 1000) / 1000 } : null; }).filter(Boolean) }))(sumasDia(r)),
     guias_despacho: docs.filter(x => x.tipo === 'despacho').map(x => ({ numero: x.numero, kilos: x.kilos, bandejas: x.bandejas, bins: x.bins, destino: x.destino, fecha_guia: x.fecha })),
     recepciones: docs.filter(x => x.tipo === 'recepcion').map(x => ({ numero: x.numero, guias: x.guias, kilos: x.kilos, fecha: x.fecha, planta: x.destino, calidad: cal(x.calidad) })),
     procesos: docs.filter(x => x.tipo === 'proceso').map(x => ({ numero: x.numero, guias: x.guias, kilos: x.kilos, exportable: x.exportable, pct_exportable: x.pctExp, comercial: x.comercial, desecho: x.desecho, cajas: x.cajas, calibres: x.calibres || null, calidad: cal(x.calidad) })),
@@ -4441,18 +4464,26 @@ function estadoBand(r) {
 }
 function diasLiq(extra, excl) {
   let todos = todosLiq(); if (excl && excl.length) todos = todos.filter(x => !excl.includes(x.id)); if (extra) todos = todos.concat([extra]);
-  const act = todos.filter(x => !x.anulado), desp = act.filter(x => x.tipo === 'despacho'), fechaGuia = new Map();
-  desp.forEach(x => { const g = nGuia(x.numero); if (g) fechaGuia.set(g, diaDespacho(x)); });
+  const act = todos.filter(x => !x.anulado), desp = act.filter(x => x.tipo === 'despacho'), fechaGuia = new Map(), kgGuia = new Map();
+  desp.forEach(x => { const g = nGuia(x.numero); if (g) { fechaGuia.set(g, diaDespacho(x)); kgGuia.set(g, Number(x.kilos) || 0); } });
+  // Una recepción o un proceso que menciona guías de distintos días de cosecha se reparte entre esos días, según los kilos de cada guía
+  const partes = x => {
+    if (x.tipo === 'despacho' || x.diaLiq) return null;
+    const gs = new Map(); (x.guias || []).forEach(g0 => { const g = nGuia(g0), f = g && fechaGuia.get(g); if (f && !gs.has(g)) gs.set(g, f); });
+    const w = new Map(); gs.forEach((f, g) => w.set(f, (w.get(f) || 0) + (kgGuia.get(g) || 0))); if (w.size < 2) return null;
+    const W = [...w.values()].reduce((a, b) => a + b, 0), igual = [...w.values()].some(v => !v);
+    return [...w.entries()].map(([d, v]) => [d, igual || !W ? 1 / w.size : v / W]);
+  };
   const diaDe = x => { if (x.tipo === 'despacho') return diaDespacho(x); if (x.diaLiq) return x.diaLiq; for (const g of (x.guias || [])) { const f = fechaGuia.get(nGuia(g)); if (f) return f; } return x.fecha; };
-  const D = new Map(), de = d => { if (!D.has(d)) D.set(d, { dia: d, desp: 0, nDesp: 0, faltan: 0, bins: 0, band: 0, rec: 0, nRec: 0, proc: 0, exp: 0, nProc: 0, docs: [] }); return D.get(d); };
+  const D = new Map(), de = d => { if (!D.has(d)) D.set(d, { dia: d, desp: 0, nDesp: 0, faltan: 0, bins: 0, band: 0, rec: 0, nRec: 0, proc: 0, exp: 0, nProc: 0, docs: [], frac: {} }); return D.get(d); };
   Object.keys(liqRes).forEach(d => { if (liqRes[d] && liqRes[d].kg) de(d); });
   if (pesadasDelDia(hoyIso()).some(p => !p.anulada)) de(hoyIso());
-  act.forEach(x => {
-    const r = de(diaDe(x) || x.fecha || hoyIso()), kg = Number(x.kilos) || 0; r.docs.push(x);
+  act.forEach(x => (partes(x) || [[diaDe(x) || x.fecha || hoyIso(), 1]]).forEach(([d, f]) => {
+    const r = de(d), kg = (Number(x.kilos) || 0) * f; r.docs.push(x); if (f < 1) r.frac[x.id] = f;
     if (x.tipo === 'despacho') { r.desp += kg; r.nDesp++; r.bins += Number(x.bins) || 0; r.band += Number(x.bandejas) || 0; if (!(Number(x.kilos) > 0)) r.faltan++; }
     else if (x.tipo === 'recepcion') { r.rec += kg; r.nRec++; }
-    else { r.proc += kg; r.nProc++; r.exp += x.exportable != null && x.exportable !== '' ? Number(x.exportable) || 0 : (Number(x.pctExp) ? kg * Number(x.pctExp) / 100 : 0); }
-  });
+    else { r.proc += kg; r.nProc++; r.exp += x.exportable != null && x.exportable !== '' ? (Number(x.exportable) || 0) * f : (Number(x.pctExp) ? kg * Number(x.pctExp) / 100 : 0); }
+  }));
   const L = [...D.values()].map(r => Object.assign(r, { cos: cosechadoDia(r.dia), clima: liqClima.d[r.dia] || null })).sort((a, b) => a.dia.localeCompare(b.dia));
   // Saldo de bandejas con fruta en el campo, día a día; si un día no se puede saber (guías sin bandejas o sin pesadas), parte de cero
   // Los kilos que se esperan en las guías del día se corrigen por esas bandejas sueltas (a los kg por bandeja de su día)
@@ -4499,16 +4530,16 @@ function pintarLiquidacion() {
       <div class="nota" style="margin:2px 0 4px">${esc(hintCosecha(x.diaCosecha || x.fecha, x.id))}</div>
       <div class="fila" style="gap:6px"><button class="btn chico pri" onclick="completarGuiaLiq('${esc(x.matRef)}')">💾 Guardar kilos</button><button class="btn chico" onclick="sinFrutaGuia('${esc(x.matRef)}')">No lleva fruta</button></div></div>`).join('')}</div>` : '';
   if (!dias.length) { el.innerHTML = '<div class="vacio">Todavía no hay días con kilos ni documentos.</div>'; $('liqDocsLista').innerHTML = ''; return; }
-  const dif = (a, b) => { if (!a || !b) return ''; const d = a - b, p = d / b * 100; return `<div class="nota" style="margin:0;color:${Math.abs(p) > 3 ? 'var(--rojo)' : 'var(--acero)'}">${d >= 0 ? '+' : ''}${fmtKg(d, 0)} (${fmtPct(p)})</div>`; };
+  const dif = (a, b, et) => { if (!a || !b) return ''; const d = a - b, p = d / b * 100; return `<div class="nota" style="margin:0;color:${Math.abs(p) > 3 ? 'var(--rojo)' : 'var(--acero)'}">${d >= 0 ? '+' : ''}${fmtKg(d, 0)} (${fmtPct(p)})${et ? ' vs ' + et : ''}</div>`; };
   el.innerHTML = `<div style="overflow-x:auto"><table><thead><tr><th>Día</th><th class="n">Cosechado</th><th class="n">Despachado</th><th class="n">Recibido</th><th class="n">Exportable</th><th>Clima</th></tr></thead><tbody>
     ${dias.map(r => `<tr><td><a href="#" onclick="verDiaLiq('${r.dia}');return false" style="color:inherit"><b>${esc(diaSem(r.dia))}</b> ›</a>${[r.cuadra, r.cuadraB].filter(Boolean).map(q => `<div class="nota" style="margin:0;font-weight:700;color:${q.ok ? 'var(--verde)' : q.mal ? 'var(--rojo)' : 'var(--acero)'}">${esc(q.t)}</div>`).join('')}</td>
       <td class="n">${r.cos ? `<b>${fmtKg(r.cos.kg, 0)}</b><div class="nota" style="margin:0">${r.cos.n ? fmtKg(r.cos.n, 0) + ' bandejas · ' : ''}${r.cos.personas} pers. · ${fmtKg(r.cos.kg / (r.cos.personas || 1), 1)} kg/p${r.cos.vivo ? ' · hasta ahora' : ''}</div>` : `<button class="btn chico" onclick="calcularDiaLiq('${r.dia}')">calcular</button>`}</td>
       <td class="n">${r.nDesp ? `<b>${fmtKg(r.desp, 0)}</b><div class="nota" style="margin:0">${r.nDesp} ${r.nDesp === 1 ? 'guía' : 'guías'}${r.band ? ' · ' + fmtKg(r.band, 0) + ' bandejas' : ''}${r.bins ? ' · ' + fmtKg(r.bins, 0) + ' bins' : ''}${r.faltan ? ` · <b style="color:var(--rojo)">${r.faltan} sin kilos</b>` : ''}</div>` : '—'}</td>
-      <td class="n">${r.nRec ? `<b>${fmtKg(r.rec, 0)}</b>${dif(r.rec, r.desp)}` : '—'}</td>
+      <td class="n">${r.nRec ? (S => `<b>${fmtKg(r.rec, 0)}</b>${r.nRec > 1 ? `<div class="nota" style="margin:0">${r.nRec} recepciones</div>` : ''}${S.desps.length && S.sinR.length ? `<div class="nota" style="margin:0;color:var(--rojo)">falta la de ${esc(listaGuias(S.sinR))}</div>` : dif(r.rec, r.desp, 'guías') + dif(r.rec, S.esp, 'cosecha')}`)(sumasDia(r)) : '—'}</td>
       <td class="n">${r.nProc ? `<b>${fmtKg(r.exp, 0)}</b><div class="nota" style="margin:0">${fmtPct(pctLiq(r.exp, r.proc))} de ${fmtKg(r.proc, 0)}</div>` : '—'}</td>
       <td class="nota" style="white-space:nowrap">${esc(txtClima(r.clima)) || '—'}</td></tr>`).join('')}
     <tr style="font-weight:800"><td>Temporada</td><td class="n">${fmtKg(T.cos, 0)}</td><td class="n">${fmtKg(T.desp, 0)}</td><td class="n">${T.rec ? fmtKg(T.rec, 0) : '—'}</td><td class="n">${T.exp ? fmtKg(T.exp, 0) : '—'}</td><td></td></tr></tbody></table></div>
-    <div class="nota" style="margin-top:4px">Cada guía cuenta en el día en que se cosechó la fruta ("fruta cosechada el"; si no se indica, la fecha de la guía). <b>Cuadra</b> si las guías del día suman lo cosechado en las balanzas con una diferencia de hasta ±${String(tolLiq()).replace('.', ',')} %, y si las bandejas con fruta de las guías son las mismas que se pesaron (cada pesada es una bandeja). Las guías van en bins completos de ${bpb()} bandejas: lo que no completa un bin (menos de ${bpb()}) puede quedar para la guía del día siguiente. Si una guía trae solo bins, se cuentan ${bpb()} bandejas por bin. La recepción y el proceso van al día de la guía que mencionan; en rojo si lo recibido difiere más de 3 % de lo despachado. Toca un día para ver su detalle. Clima: Open-Meteo.</div>
+    <div class="nota" style="margin-top:4px">Cada guía cuenta en el día en que se cosechó la fruta ("fruta cosechada el"; si no se indica, la fecha de la guía). <b>Cuadra</b> si las guías del día suman lo cosechado en las balanzas con una diferencia de hasta ±${String(tolLiq()).replace('.', ',')} %, y si las bandejas con fruta de las guías son las mismas que se pesaron (cada pesada es una bandeja). Las guías van en bins completos de ${bpb()} bandejas: lo que no completa un bin (menos de ${bpb()}) puede quedar para la guía del día siguiente. Si una guía trae solo bins, se cuentan ${bpb()} bandejas por bin. La recepción y el proceso van al día de la guía que mencionan (si mencionan guías de dos días, se reparten según los kilos de cada guía). Si un día tiene varias guías, recepciones o procesos, se suman y lo recibido se compara con las guías y con lo cosechado; en rojo si difiere más de 3 %. Toca un día para ver su detalle. Clima: Open-Meteo.</div>
     <div class="fila nota" style="gap:6px;align-items:center;margin-top:6px">Cuadra hasta ± <input id="liqTol" type="number" min="0" max="20" step="0.5" value="${tolLiq()}" style="width:70px"> % <button class="btn chico" onclick="guardarTolLiq()">Guardar</button></div>
     <div class="fila nota" style="gap:6px;align-items:center;margin-top:6px">Bandejas por bin <input id="liqBpb" type="number" min="1" max="100" step="1" value="${bpb()}" style="width:70px"> <button class="btn chico" onclick="guardarBpb()">Guardar</button></div>`;
   // Documentos
@@ -4517,7 +4548,7 @@ function pintarLiquidacion() {
   $('liqDocsLista').innerHTML = docs.length ? docs.map(x => {
     const T2 = LIQ_TIPOS[x.tipo] || LIQ_TIPOS.despacho, g = nGuia(x.numero), rel = x.tipo === 'despacho' && g ? recDe(g) : [];
     const rec = rel.filter(y => y.tipo === 'recepcion'), pro = rel.filter(y => y.tipo === 'proceso');
-    const extra = x.tipo === 'despacho' ? [rec.length ? `recibido ${fmtKg(rec.reduce((a, y) => a + (Number(y.kilos) || 0), 0), 0)} kg` : 'sin recepción', pro.length ? `proceso ✓` : ''].filter(Boolean).join(' · ')
+    const extra = x.tipo === 'despacho' ? [rec.length ? `recibido ${fmtKg(rec.reduce((a, y) => a + (Number(y.kilos) || 0), 0), 0)} kg${(() => { const o = [...new Set(rec.flatMap(y => (y.guias || []).map(nGuia)))].filter(z => z && z !== g); return o.length ? ' (junto con ' + o.map(z => 'N° ' + z).join(', ') + ')' : ''; })()}` : 'sin recepción', pro.length ? `proceso ✓` : ''].filter(Boolean).join(' · ')
       : x.tipo === 'proceso' ? [x.exportable ? `exportable ${fmtKg(x.exportable, 0)} kg` : '', x.pctExp ? fmtPct(Number(x.pctExp)) : '', x.cajas ? fmtKg(x.cajas, 0) + ' cajas' : ''].filter(Boolean).join(' · ') : '';
     return `<div class="item"${x.anulado ? ' style="opacity:.5"' : ''}><div style="font-size:20px;flex:none">${T2.ic}</div><div style="flex:1;min-width:0">
       <div class="t">${esc(T2.t)}${x.numero ? ' N° ' + esc(x.numero) : ''} · ${x.kilos > 0 ? `<b>${fmtKg(x.kilos, 0)} kg</b>` : '<b style="color:var(--rojo)">faltan los kilos</b>'}${x.anulado ? ' <span class="chip">anulado</span>' : ''}</div>
@@ -4565,17 +4596,39 @@ function guardarTolLiq() {
 }
 function verRepDia(d) { cerrarHoja(); verVista('reportes'); $('repDesde').value = d; $('repHasta').value = d; cargarReporte(); }
 // Detalle de un día: lo cosechado, cada guía con su recepción y su proceso, y si cuadra
+function despPorGuia() { const m = new Map(); todosLiq().filter(x => !x.anulado && x.tipo === 'despacho').forEach(x => { const g = nGuia(x.numero); if (g) m.set(g, x); }); return m; }
+function htmlSumasDia(r) {
+  const S = sumasDia(r); if (!S.desps.length && !S.recs.length && !S.procs.length) return '';
+  const col = (v, L) => Math.abs(v) <= L ? 'var(--verde)' : Math.abs(v) <= L + 3 ? '#7A5A00' : 'var(--rojo)';
+  const pc = (v, base, L) => v == null ? '' : `<div style="white-space:nowrap"><b style="color:${col(v, L)}">${sgPct(v)}</b> <span class="nota">vs ${base}</span></div>`;
+  const fila = (ic, t, n, kg, ex) => `<tr><td>${ic} ${t}${n ? ` <span class="nota">(${n})</span>` : ''}</td><td class="n"><b>${kg != null ? fmtKg(kg, 0) + ' kg' : '—'}</b></td><td class="n">${ex || ''}</td></tr>`;
+  const rep = Object.entries(r.frac || {}).map(([id, f]) => { const x = r.docs.find(d => d.id === id); return x ? `${(LIQ_TIPOS[x.tipo] || {}).t || ''} N° ${esc(x.numero || '—')} trae guías de otro día: aquí cuenta ${fmtPct(f * 100)} (${fmtKg((Number(x.kilos) || 0) * f, 0)} de ${fmtKg(x.kilos, 0)} kg).` : ''; }).filter(Boolean);
+  return `<div style="margin-top:8px"><b>Suma del día</b> <span class="nota">(cada documento cuenta una vez, aunque mencione varias guías)</span>
+    <table style="margin-top:2px;width:100%"><tbody>
+    ${fila('⚖️', 'Cosechado', r.cos && r.cos.n ? fmtKg(r.cos.n, 0) + ' bandejas' : '', r.cos ? r.cos.kg : null, S.esp && r.cos && Math.abs(S.esp - r.cos.kg) >= 1 ? `<span class="nota">en guías se esperan ${fmtKg(S.esp, 0)} kg</span>` : '')}
+    ${fila('🚚', 'Guías', S.desps.length, S.desps.length ? S.kG : null, pc(S.pG, 'cosecha', tolLiq()))}
+    ${fila('🏭', 'Recibido', S.recs.length, S.recs.length ? S.kR : null, S.recs.length && S.sinR.length ? `<span class="nota" style="color:var(--rojo)">falta la de ${esc(listaGuias(S.sinR))}</span>` : pc(S.pR, 'cosecha', limRec()) + pc(S.pRG, 'guías', limRec()))}
+    ${fila('📦', 'Procesado', S.procs.length, S.procs.length ? S.kP : null, S.procs.length && S.sinP.length ? `<span class="nota" style="color:var(--rojo)">falta el de ${esc(listaGuias(S.sinP))}</span>` : pc(S.pP, 'recibido', 3) + pc(S.pPC, 'cosecha', 5))}
+    ${S.kE ? fila('✅', 'Exportable', '', S.kE, S.pE != null ? `<span class="nota">${fmtPct(S.pE)} de lo procesado</span>` : '') : ''}
+    </tbody></table>${rep.length ? `<div class="nota" style="margin:2px 0 0">${rep.join('<br>')}</div>` : ''}</div>`;
+}
+// Texto de la recepción o el proceso de una guía; si el documento cubre varias guías, compara con la suma de esas guías
+function txtDocsGuia(l, x, DG) {
+  const gs = [...new Set(l.flatMap(y => (y.guias || []).map(nGuia)).filter(g => g && DG.has(g)))], otras = gs.filter(g => g !== nGuia(x.numero)), kd = gs.reduce((a, g) => a + (Number(DG.get(g).kilos) || 0), 0);
+  return { kd, otras: otras.length ? ` · junto con la ${otras.length === 1 ? 'guía' : 'guías'} N° ${esc(otras.map(g => DG.get(g).numero).join(', '))}${kd ? ` (suman ${fmtKg(kd, 0)} kg)` : ''}` : '' };
+}
 function verDiaLiq(dia) {
   const r = diasLiq().find(x => x.dia === dia); if (!r) return;
-  const docs = r.docs, desp = docs.filter(x => x.tipo === 'despacho'), otros = g => docs.concat(todosLiq().filter(x => !x.anulado && x.tipo !== 'despacho')).filter((x, i, a) => a.indexOf(x) === i && x.tipo !== 'despacho' && (x.guias || []).some(y => nGuia(y) === g));
+  const DG = despPorGuia(), docs = r.docs, desp = docs.filter(x => x.tipo === 'despacho'), otros = g => docs.concat(todosLiq().filter(x => !x.anulado && x.tipo !== 'despacho')).filter((x, i, a) => a.indexOf(x) === i && x.tipo !== 'despacho' && (x.guias || []).some(y => nGuia(y) === g));
   abrirHoja(`<h3>📅 ${esc(diaSem(dia))}</h3>
     <div class="aviso ${r.cuadra && r.cuadra.ok && (!r.cuadraB || !r.cuadraB.mal) ? 'verde' : (r.cuadra && r.cuadra.mal) || (r.cuadraB && r.cuadraB.mal) ? 'rojo' : ''}" style="margin:0 0 8px">${r.cuadra ? '<b>' + esc(r.cuadra.t) + '</b>' : 'Sin guías ni cosecha que comparar'}${r.cuadraB ? '<br><b>' + esc(r.cuadraB.t) + '</b>' : ''}</div>
     <div class="nota" style="margin:0"><b>Cosechado (balanzas):</b> ${r.cos ? `${fmtKg(r.cos.kg, 1)} kg · ${fmtKg(r.cos.n, 0)} bandejas${r.saldoAnt ? ` (+${r.saldoAnt} del día anterior)` : ''} · ${r.cos.personas} personas · ${fmtKg(r.cos.kg / (r.cos.personas || 1), 1)} kg por persona · ${r.cos.n} entregas${r.cos.vivo ? ' (hasta ahora)' : ''}` : 'sin datos'}${r.clima ? '<br><b>Clima:</b> ' + esc(txtClima(r.clima)) : ''}</div>
+    ${htmlSumasDia(r)}
     ${r.cos ? `<button class="btn chico" style="margin-top:6px" onclick="verRepDia('${dia}')">📊 Ver el reporte de ese día (por cosechero)</button>` : ''}
     <h4 style="margin:12px 0 4px">Guías de despacho (${desp.length}) · ${fmtKg(r.desp, 1)} kg${r.band ? ' · ' + fmtKg(r.band, 0) + ' bandejas' : ''}</h4>
     ${desp.length ? desp.map(x => { const g = nGuia(x.numero), rs = g ? otros(g) : [], rec = rs.filter(y => y.tipo === 'recepcion'), pro = rs.filter(y => y.tipo === 'proceso'), kr = rec.reduce((a, y) => a + (Number(y.kilos) || 0), 0), kp = pro.reduce((a, y) => a + (Number(y.kilos) || 0), 0), ke = pro.reduce((a, y) => a + (Number(y.exportable) || 0), 0);
       return `<div style="border-top:1px solid var(--borde);padding:6px 0"><b>N° ${esc(x.numero || '—')}</b> · ${x.kilos > 0 ? fmtKg(x.kilos, 1) + ' kg' : '<b style="color:var(--rojo)">faltan los kilos</b>'}${x.bandejas ? ' · ' + fmtKg(x.bandejas, 0) + ' bandejas' : ''}${x.bins ? ' · ' + fmtKg(x.bins, 0) + ' bins' : ''} · ${esc(x.destino || '')}${x.fecha !== dia ? ' · guía del ' + diaCorto(x.fecha) : ''}${x.virtual ? ' · desde Materiales' : ''}
-        <div class="nota" style="margin:2px 0 0">🏭 Recepción: ${rec.length ? `${fmtKg(kr, 1)} kg${x.kilos > 0 ? ' (' + fmtPct((kr - x.kilos) / x.kilos * 100) + ')' : ''}` : '<b>falta</b>'} · 📦 Proceso: ${pro.length ? `exportable ${fmtKg(ke, 0)} kg${kp ? ' (' + fmtPct(ke / kp * 100) + ')' : ''}` : '<b>falta</b>'}</div>
+        <div class="nota" style="margin:2px 0 0">🏭 Recepción: ${rec.length ? (t => `${rec.length > 1 ? rec.length + ' recepciones, ' : ''}${fmtKg(kr, 1)} kg${t.kd > 0 ? ' (' + sgPct((kr - t.kd) / t.kd * 100) + ')' : ''}${t.otras}`)(txtDocsGuia(rec, x, DG)) : '<b>falta</b>'} · 📦 Proceso: ${pro.length ? (t => `${pro.length > 1 ? pro.length + ' procesos, ' : ''}exportable ${fmtKg(ke, 0)} kg${kp ? ' (' + fmtPct(ke / kp * 100) + ')' : ''}${t.otras}`)(txtDocsGuia(pro, x, DG)) : '<b>falta</b>'}</div>
         ${rs.filter(y => y.calidad).map(y => `<div class="nota" style="margin:2px 0 0">${htmlCalidadCorta(y.calidad)}</div>`).join('')}
         <div class="fila" style="gap:6px;margin-top:4px;flex-wrap:wrap"><button class="btn chico" onclick="moverDia('liq','${esc(x.id)}')">📅 Mover de día</button>${g && !rec.length ? `<button class="btn chico" onclick="nuevoDocGuia('recepcion','${esc(x.numero)}')">➕ Recepción</button>` : ''}${g && !pro.length ? `<button class="btn chico" onclick="nuevoDocGuia('proceso','${esc(x.numero)}')">➕ Proceso</button>` : ''}</div></div>`; }).join('') : '<div class="nota">Sin guías de despacho para este día de cosecha.</div>'}
     ${(() => { const lig = new Set(desp.flatMap(x => { const g = nGuia(x.numero); return g ? otros(g).map(y => y.id) : []; })), sue = docs.filter(x => x.tipo !== 'despacho' && !lig.has(x.id)); return sue.length ? `<h4 style="margin:12px 0 4px">Recepciones y procesos sin guía de este día (${sue.length})</h4>` + sue.map(x => `<div style="border-top:1px solid var(--borde);padding:6px 0">${(LIQ_TIPOS[x.tipo] || {}).ic || ''} <b>${esc((LIQ_TIPOS[x.tipo] || {}).t || '')}${x.numero ? ' N° ' + esc(x.numero) : ''}</b> · ${fmtKg(x.kilos, 1)} kg · del ${diaCorto(x.fecha)}${(x.guias || []).length ? ' · guías ' + esc(x.guias.join(', ')) : ''}${x.diaLiq ? ' · movido a mano' : ''} <button class="btn chico" onclick="moverDia('liq','${esc(x.id)}')">📅 Mover de día</button></div>`).join('') : ''; })()}
