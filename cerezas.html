@@ -637,7 +637,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.52';
+const VERSION = '3.53';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2315,13 +2315,14 @@ function svgCurvas(cats, series, o = {}) {
   const ok = v => v != null && isFinite(v), E = escalaGraf(Math.max(0, ...series.flatMap(s => s.v.filter(ok)))), y = v => mT + h - v / E.max * h, paso = w / n, cx = i => mL + paso * (i + 0.5), f = o.fmt || fmtEje;
   let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(o.titulo || '')}" style="display:block">`;
   for (let t = 0; t <= E.max + 1e-9; t += E.paso) s += `<line x1="${mL}" x2="${W - mR}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}" stroke="${GC.grilla}" stroke-width="1"/><text x="${mL - 5}" y="${(y(t) + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="${GC.eje}">${fmtEje(t)}</text>`;
-  cats.forEach((c, i) => { s += `<text x="${cx(i).toFixed(1)}" y="${hG - 5}" text-anchor="middle" font-size="9" fill="${GC.eje}">${esc(c)}</text>`; });
+  const cada = n <= 12 ? 1 : Math.ceil(n / 7);
+  cats.forEach((c, i) => { if ((n - 1 - i) % cada === 0) s += `<text x="${cx(i).toFixed(1)}" y="${hG - 5}" text-anchor="middle" font-size="9" fill="${GC.eje}">${esc(c)}</text>`; });
   series.forEach(se => {
     const pts = se.v.map((v, i) => ok(v) ? [cx(i), y(v)] : null); let d = '', seg = [];
     const cierra = () => { if (seg.length) d += 'M' + seg.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' L') + ' '; seg = []; };
     pts.forEach(p => { if (p) seg.push(p); else cierra(); }); cierra();
     s += `<path d="${d}" fill="none" stroke="${se.c}" stroke-width="2"${se.guion ? ' stroke-dasharray="5 4"' : ''} stroke-linejoin="round" stroke-linecap="round"/>`;
-    if (!se.guion) pts.forEach(p => { if (p) s += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.2" fill="${se.c}" stroke="#fff" stroke-width="1.5"/>`; });
+    if (!se.guion && n <= 45) pts.forEach(p => { if (p) s += `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3.2" fill="${se.c}" stroke="#fff" stroke-width="1.5"/>`; });
   });
   series.forEach((se, k) => { const x = mL + (k % porFila) * (w / porFila), yy = hG + 4 + Math.floor(k / porFila) * lh + 8; s += `<line x1="${x}" x2="${x + 14}" y1="${yy - 3}" y2="${yy - 3}" stroke="${se.c}" stroke-width="2.5"${se.guion ? ' stroke-dasharray="4 3"' : ''}/><text x="${x + 18}" y="${yy}" font-size="9" fill="${GC.texto}">${esc(se.n)}</text>`; });
   cats.forEach((c, i) => { const tip = c + series.filter(se => ok(se.v[i])).map(se => `\n${se.n}: ${f(se.v[i])}`).join(''); s += `<rect x="${(mL + paso * i).toFixed(1)}" y="0" width="${paso.toFixed(1)}" height="${hG}" fill="transparent" data-tip="${esc(tip)}"/>`; });
@@ -4119,18 +4120,28 @@ function normCalidad(x) {
   return vacio ? null : q;
 }
 // Métricas de un informe: % calibre J o mayor, °Brix promedio (ponderado por el % de cada color), % firme, defectos
+// ── Calibre acumulado (JC, 05-12-2026: "debería decir calibre J o mayor, 2J o mayor, 3J o mayor, etc.") ──
+const UMB_CAL = ['J', '2J', '3J', '4J', '5J', '6J'];
+function oMayor(dist) {
+  const l = (Array.isArray(dist) ? dist : Object.entries(dist || {}).map(([k, p]) => ({ k, p }))).map(c => ({ k: normCalibre(c.k), p: Number(c.p) || 0 })), tot = l.reduce((a, c) => a + c.p, 0); if (!tot) return null;
+  const ix = k => ORDEN_CAL.indexOf(k);
+  return Object.fromEntries(UMB_CAL.map(u => [u, l.filter(c => ix(c.k) >= ix(u)).reduce((a, c) => a + c.p, 0) / tot * 100]));
+}
+// Los umbrales que tienen fruta en la temporada (no muestra "6J o mayor" si nunca hubo 6J)
+const umbralesCal = calD => UMB_CAL.filter(u => calD.some(c => ORDEN_CAL.indexOf(normCalibre(c.k)) >= ORDEN_CAL.indexOf(u) && c.p > 0));
+const txtMay = u => u + ' o mayor';
 function metCal(q) {
   const cal = (q.calibres || []).filter(c => c.p != null), tot = cal.reduce((a, c) => a + c.p, 0);
   let s = 0, w = 0; (q.color || []).forEach(c => { const b = (q.brix || []).find(y => y.k.toUpperCase() === c.k.toUpperCase()); if (b && b.prom > 0 && c.p > 0) { s += b.prom * c.p; w += c.p; } });
   const bl = (q.brix || []).filter(b => b.prom > 0), suma = l => (l || []).reduce((a, d) => a + d.p, 0);
   const fir = (q.firmeza || []), fT = suma(fir);
-  return { jmas: tot ? cal.filter(c => esJmas(c.k)).reduce((a, c) => a + c.p, 0) / tot * 100 : null, brix: w ? s / w : bl.length ? bl.reduce((a, b) => a + b.prom, 0) / bl.length : null,
+  return { jmas: tot ? cal.filter(c => esJmas(c.k)).reduce((a, c) => a + c.p, 0) / tot * 100 : null, may: tot ? oMayor(cal) : null, brix: w ? s / w : bl.length ? bl.reduce((a, b) => a + b.prom, 0) / bl.length : null,
     firme: fT ? fir.filter(f => /muy firme|^firme/i.test(f.k)).reduce((a, f) => a + f.p, 0) / fT * 100 : null,
     defCond: q.pDefCond != null ? q.pDefCond : (q.defCond || []).length ? suma(q.defCond) : null, defCal: q.pDefCal != null ? q.pDefCal : (q.defCal || []).length ? suma(q.defCal) : null };
 }
 function htmlCalidadCorta(q) {
   if (!q) return ''; const m = metCal(q), top = [...(q.defCal || []), ...(q.defCond || [])].filter(d => d.p > 0).sort((a, b) => b.p - a.p).slice(0, 3);
-  const p = [q.nota != null ? `nota <b>${fmtKg(q.nota, 1)}</b>` : '', q.estado ? `<b style="color:${/objet|rechaz/i.test(q.estado) ? 'var(--rojo)' : 'inherit'}">${esc(q.estado)}</b>` : '', q.pctExpEst != null ? `${fmtPct(q.pctExpEst)} exp. estimado` : '', q.buenos != null ? `${fmtPct(q.buenos)} buenos` : '', m.jmas != null ? `J o mayor ${fmtPct(m.jmas)}` : '', m.brix != null ? `${fmtKg(m.brix, 1)} °Brix` : '', tReal(q.tPulpa) != null ? `pulpa ${fmtKg(tReal(q.tPulpa), 1)} °C` : '', top.length ? 'defectos: ' + top.map(d => esc(d.k) + ' ' + fmtPct(d.p)).join(', ') : '', (q.fotos || []).length ? '📷 ' + q.fotos.map(esc).join(', ') : ''].filter(Boolean);
+  const p = [q.nota != null ? `nota <b>${fmtKg(q.nota, 1)}</b>` : '', q.estado ? `<b style="color:${/objet|rechaz/i.test(q.estado) ? 'var(--rojo)' : 'inherit'}">${esc(q.estado)}</b>` : '', q.pctExpEst != null ? `${fmtPct(q.pctExpEst)} exp. estimado` : '', q.buenos != null ? `${fmtPct(q.buenos)} buenos` : '', m.jmas != null ? `J o mayor ${fmtPct(m.jmas)}${m.may && m.may['2J'] > 0 ? ` · 2J o mayor ${fmtPct(m.may['2J'])}${m.may['3J'] > 0 ? ` · 3J o mayor ${fmtPct(m.may['3J'])}` : ''}` : ''}` : '', m.brix != null ? `${fmtKg(m.brix, 1)} °Brix` : '', tReal(q.tPulpa) != null ? `pulpa ${fmtKg(tReal(q.tPulpa), 1)} °C` : '', top.length ? 'defectos: ' + top.map(d => esc(d.k) + ' ' + fmtPct(d.p)).join(', ') : '', (q.fotos || []).length ? '📷 ' + q.fotos.map(esc).join(', ') : ''].filter(Boolean);
   const rv = revisarCalidad(q);
   return (p.length ? '🔬 ' + p.join(' · ') : '') + (rv.length ? ` <b style="color:var(--rojo)">⚠️ revisa la lectura: ${esc(rv.join(', '))}</b>` : '');
 }
@@ -4157,9 +4168,9 @@ function datosCalidad(d1, d2) {
   const lluvia3 = d => { let s = 0, hay = false; [0, 1, 2].forEach(k => { const v = lluviaDe(masDias(d, -k)); if (v != null) { s += v; hay = true; } }); return hay ? s : null; };
   const dias = [...new Set(recs.map(x => x._dia).concat(procs.map(x => x._dia)))].sort();
   const porDia = dias.map(d => { const l = recs.filter(x => x._dia === d), lp = procs.filter(x => x._dia === d), c = liqClima.d[d] || {}, cos = cosechadoDia(d), dc = distL(l, 'calibres');
-    return { dia: d, l, lp, kg: l.reduce((a, x) => a + x._kg, 0), cal: dc.W ? Object.fromEntries(dc.L.map(z => [z.k, z.p])) : null, kgCal: l.filter(x => (x.calidad.calibres || []).length).reduce((a, x) => a + x._kg, 0), nota: wav(l, x => x.calidad.nota), exp: wav(l, x => x.calidad.pctExpEst), real: wav(lp, expReal), buenos: wav(l, x => x.calidad.buenos), cond: wav(l, x => x._m.defCond), jmas: wav(l, x => x._m.jmas), brix: wav(l, x => x._m.brix), tp: wav(l, x => tReal(x.calidad.tPulpa)),
+    return { dia: d, l, lp, kg: l.reduce((a, x) => a + x._kg, 0), cal: dc.W ? Object.fromEntries(dc.L.map(z => [z.k, z.p])) : null, may: dc.W ? oMayor(dc.L) : null, kgCal: l.filter(x => (x.calidad.calibres || []).length).reduce((a, x) => a + x._kg, 0), nota: wav(l, x => x.calidad.nota), exp: wav(l, x => x.calidad.pctExpEst), real: wav(lp, expReal), buenos: wav(l, x => x.calidad.buenos), cond: wav(l, x => x._m.defCond), jmas: wav(l, x => x._m.jmas), brix: wav(l, x => x._m.brix), tp: wav(l, x => tReal(x.calidad.tPulpa)),
       blando: wav(l, x => blandoDe(x.calidad)), def: Object.fromEntries(topDef.map(n => [n, wav(l, x => defDe(x.calidad, n))])), lluvia: lluviaDe(d), lluvia3: lluvia3(d), clima: c, cos, kgBand: cos && cos.n ? cos.kg / cos.n : null, sobre: liqSobre[d] != null ? liqSobre[d] : null, hidro: l.filter(x => x.calidad.hidro === true).length }; });
-  return { todos, sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia };
+  return { todos, sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia, calMay: oMayor(calD), umb: umbralesCal(calD) };
 }
 // Sobrepesos de cada día de cosecha con recepción (una consulta por día, una vez por sesión)
 function cargarSobreDias(dias) {
@@ -4181,13 +4192,13 @@ function mdSimple(t) {
 function pintarCalidadLiq() {
   const el = $('liqCalidad'); if (!el) return;
   if (!liqConclCargado && navigator.onLine) { liqConclCargado = true; getDoc(doc(db, 'config', 'cerezas_conclusiones')).then(s => { if (s.exists()) { liqConcl = s.data(); pintarCalidadLiq(); } }).catch(() => { liqConclCargado = false; }); }
-  const D = datosCalidad(), { sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia } = D;
+  const D = datosCalidad(), { sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia, calMay, umb } = D;
   const btnLeer = sinQ.length ? `<button class="btn chico" style="margin-top:8px" onclick="leerCalidadGuardadas()">🔬 Leer la calidad de ${sinQ.length} ${sinQ.length === 1 ? 'documento guardado' : 'documentos guardados'}</button>` : '';
   if (!recs.length && !procs.length) { el.innerHTML = `<div class="nota">Cuando subas los informes de calidad de recepción (y los resultados de proceso), aquí aparecen la nota, el % exportable estimado y real, los calibres, el color, la firmeza, los °Brix y los defectos, día a día y de toda la temporada, con conclusiones de la IA.</div>${btnLeer}`; return; }
   cargarSobreDias(dias);
   const xl = d => d.slice(8, 10) + '-' + d.slice(5, 7), pf = v => fmtPct(v), abierto = [...el.querySelectorAll('details')].map(x => x.open);
   const tipD = r => `${diaSem(r.dia)} · ${r.l.length} ${r.l.length === 1 ? 'recepción' : 'recepciones'}${r.kg ? ', ' + fmtKg(r.kg, 0) + ' kg' : ''}` + (r.nota != null ? `\nNota ${fmtKg(r.nota, 1)}` : '') + (r.exp != null ? ` · ${pf(r.exp)} exp. estimado` : '') + (r.real != null ? `\nExportable real (proceso): ${pf(r.real)}` : '') + (r.buenos != null ? `\nFrutos buenos ${pf(r.buenos)} · defectos de condición ${pf(r.cond)}` : '')
-    + Object.entries(r.def).filter(([, v]) => v != null).map(([k, v]) => `\n${k}: ${pf(v)}`).join('') + (r.blando != null ? `\nBlanda o sensitiva: ${pf(r.blando)}` : '') + (r.jmas != null ? `\nCalibre J o mayor ${pf(r.jmas)}` : '') + (r.brix != null ? ` · ${fmtKg(r.brix, 1)} °Brix` : '') + (txtClima(r.clima) ? `\nClima: ${txtClima(r.clima)}` : '') + (r.lluvia3 ? ` · lluvia 3 días: ${fmtKg(r.lluvia3, 1)} mm` : '');
+    + Object.entries(r.def).filter(([, v]) => v != null).map(([k, v]) => `\n${k}: ${pf(v)}`).join('') + (r.blando != null ? `\nBlanda o sensitiva: ${pf(r.blando)}` : '') + (r.may ? '\n' + umb.map(u => `${txtMay(u)} ${pf(r.may[u])}`).join(' · ') : r.jmas != null ? `\nCalibre J o mayor ${pf(r.jmas)}` : '') + (r.brix != null ? ` · ${fmtKg(r.brix, 1)} °Brix` : '') + (txtClima(r.clima) ? `\nClima: ${txtClima(r.clima)}` : '') + (r.lluvia3 ? ` · lluvia 3 días: ${fmtKg(r.lluvia3, 1)} mm` : '');
   const serie = f => porDia.map(r => ({ x: xl(r.dia), v: f(r), tip: tipD(r) })), hayS = f => porDia.some(r => f(r) != null);
   const tile = (t, v, s) => `<div class="tile"><div class="t">${t}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const g = (t, tipo, f, o, nota) => hayS(f) ? grafCaja(t, svgGraf(tipo, serie(f), Object.assign({ alto: 130 }, o)), nota) : '';
@@ -4203,7 +4214,7 @@ function pintarCalidadLiq() {
       ${tile('% exportable estimado', T.exp != null ? pf(T.exp) : '—', 'en la recepción')}
       ${tile('% exportable real', T.real != null ? pf(T.real) : '—', procs.length ? 'según el proceso' : 'falta subir procesos')}
       ${tile('Frutos buenos', T.buenos != null ? pf(T.buenos) : '—', T.cond != null ? `defectos: condición ${pf(T.cond)}${T.cal != null ? ' · calidad ' + pf(T.cal) : ''}` : '')}
-      ${tile('Calibre J o mayor', T.jmas != null ? pf(T.jmas) : '—', calD.length ? 'calibre más frecuente: ' + esc(calD.slice().sort((a, b) => b.p - a.p)[0].k) : '')}
+      ${calMay && umb.length ? `<div class="tile" style="grid-column:1/-1"><div class="t">Calibre (de la temporada)</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(62px,1fr));gap:4px 10px;margin-top:2px">${umb.map(u => `<div><div class="t" style="font-weight:700">${esc(txtMay(u))}</div><div class="v">${pf(calMay[u])}</div></div>`).join('')}</div><div class="s">calibre más frecuente: ${esc(calD.slice().sort((a, b) => b.p - a.p)[0].k)}</div></div>` : tile('Calibre J o mayor', T.jmas != null ? pf(T.jmas) : '—', '')}
       ${tile('°Brix', T.brix != null ? fmtKg(T.brix, 1) : '—', 'según el color de cada lote')}
       ${tile('Firmeza', T.firme != null ? pf(T.firme) : '—', `muy firme + firme${T.blando != null ? ' · blanda o sensitiva ' + pf(T.blando) : ''}`)}
       ${tile('T° de pulpa', T.tp != null ? fmtKg(T.tp, 1) + ' °C' : 'no medida', `hidroenfriado en campo: ${recs.filter(x => x.calidad.hidro === true).length} de ${recs.length}`)}
@@ -4214,7 +4225,7 @@ function pintarCalidadLiq() {
       ${topDef.map(n => g(`${n} (%)`, 'linea', r => r.def[n], { fmt: pf }, /partidura/i.test(n) ? 'Compárala con la lluvia de los días anteriores (gráfico de lluvia y tabla de cruces).' : /machuc/i.test(n) ? 'Compárala con los kg por bandeja y los sobrepesos de ese día (tabla de cruces).' : '')).join('')}
       ${g('Fruta blanda o sensitiva (%)', 'linea', r => r.blando, { fmt: pf })}
       ${g('Frutos buenos (%)', 'linea', r => r.buenos, { fmt: pf })}
-      ${g('Calibre J o mayor (%)', 'linea', r => r.jmas, { fmt: pf })}
+      ${porDia.some(r => r.may) && umb.length ? grafCaja(`Calibre ${umb.join(', ').replace(/, ([^,]+)$/, ' y $1')} o mayor (%)`, svgCalMay(porDia, umb)) : ''}
       ${g('Nota', 'linea', r => r.nota, { fmt: v => fmtKg(v, 1) })}
       ${g('°Brix', 'linea', r => r.brix, { fmt: v => fmtKg(v, 1) })}
       ${porDia.some(r => r.lluvia3 > 0) ? g('Lluvia del día y 2 días antes (mm)', 'barras', r => r.lluvia3, { fmt: v => fmtKg(v, 1) }) : ''}
@@ -4230,8 +4241,8 @@ function pintarCalidadLiq() {
       ${firD.length ? grafCaja('Firmeza (%)', svgBarrasH(firD.map(c => ({ k: c.k, v: c.p, tip: `${c.k}: ${pf(c.p)}` })), { fmt: pf })) : ''}
     </div>
     ${htmlCalibresDias(D)}
-    <details style="margin-top:8px"${abierto[2] ? ' open' : ''}><summary class="nota" style="cursor:pointer">Ver cada lote</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día</th><th>Guía</th><th>Lote</th><th class="n">Kilos</th><th class="n">Nota</th><th>Estado</th><th class="n">% exp. est.</th><th class="n">Buenos</th><th class="n">J o más</th><th class="n">°Brix</th><th class="n">T° pulpa</th><th>Defecto principal</th><th></th></tr></thead><tbody>
-      ${recs.map(x => { const q = x.calidad, top = [...(q.defCal || []), ...(q.defCond || [])].sort((a, b) => b.p - a.p)[0], rv = revisarCalidad(q); return `<tr><td>${esc(diaCorto(x._dia))}</td><td>${esc((x.guias || []).join(', ') || '—')}</td><td>${esc(q.lote || x.numero || '')}</td><td class="n">${fmtKg(x._kg, 0)}</td><td class="n"><b>${q.nota != null ? fmtKg(q.nota, 1) : '—'}</b></td><td${/objet|rechaz/i.test(q.estado || '') ? ' style="color:var(--rojo);font-weight:700"' : ''}>${esc(q.estado || '')}</td><td class="n">${q.pctExpEst != null ? pf(q.pctExpEst) : '—'}</td><td class="n">${q.buenos != null ? pf(q.buenos) : '—'}</td><td class="n">${x._m.jmas != null ? pf(x._m.jmas) : '—'}</td><td class="n">${x._m.brix != null ? fmtKg(x._m.brix, 1) : '—'}</td><td class="n">${tReal(q.tPulpa) != null ? fmtKg(tReal(q.tPulpa), 1) : '—'}</td><td>${top ? esc(nomDef(top.k)) + ' ' + pf(top.p) : '—'}${rv.length ? `<div style="color:var(--rojo);font-size:11px">⚠️ ${esc(rv.join(', '))}</div>` : ''}</td><td style="white-space:nowrap">${x.foto ? `<button class="btn chico" onclick="verFotoLiq('${esc(x.id)}')">📄</button> <button class="btn chico" title="Volver a leer la calidad" onclick="leerCalidadGuardadas('${esc(x.id)}')">🔄</button>` : ''}</td></tr>`; }).join('')}
+    <details style="margin-top:8px"${abierto[2] ? ' open' : ''}><summary class="nota" style="cursor:pointer">Ver cada lote</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día</th><th>Guía</th><th>Lote</th><th class="n">Kilos</th><th class="n">Nota</th><th>Estado</th><th class="n">% exp. est.</th><th class="n">Buenos</th><th class="n">J o mayor</th><th class="n">2J o mayor</th><th class="n">°Brix</th><th class="n">T° pulpa</th><th>Defecto principal</th><th></th></tr></thead><tbody>
+      ${recs.map(x => { const q = x.calidad, top = [...(q.defCal || []), ...(q.defCond || [])].sort((a, b) => b.p - a.p)[0], rv = revisarCalidad(q); return `<tr><td>${esc(diaCorto(x._dia))}</td><td>${esc((x.guias || []).join(', ') || '—')}</td><td>${esc(q.lote || x.numero || '')}</td><td class="n">${fmtKg(x._kg, 0)}</td><td class="n"><b>${q.nota != null ? fmtKg(q.nota, 1) : '—'}</b></td><td${/objet|rechaz/i.test(q.estado || '') ? ' style="color:var(--rojo);font-weight:700"' : ''}>${esc(q.estado || '')}</td><td class="n">${q.pctExpEst != null ? pf(q.pctExpEst) : '—'}</td><td class="n">${q.buenos != null ? pf(q.buenos) : '—'}</td><td class="n">${x._m.jmas != null ? pf(x._m.jmas) : '—'}</td><td class="n">${x._m.may ? pf(x._m.may['2J']) : '—'}</td><td class="n">${x._m.brix != null ? fmtKg(x._m.brix, 1) : '—'}</td><td class="n">${tReal(q.tPulpa) != null ? fmtKg(tReal(q.tPulpa), 1) : '—'}</td><td>${top ? esc(nomDef(top.k)) + ' ' + pf(top.p) : '—'}${rv.length ? `<div style="color:var(--rojo);font-size:11px">⚠️ ${esc(rv.join(', '))}</div>` : ''}</td><td style="white-space:nowrap">${x.foto ? `<button class="btn chico" onclick="verFotoLiq('${esc(x.id)}')">📄</button> <button class="btn chico" title="Volver a leer la calidad" onclick="leerCalidadGuardadas('${esc(x.id)}')">🔄</button>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div></details>
     <label class="nota" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px"><input type="checkbox" id="cqAviso"${aj_.activo === false ? '' : ' checked'} onchange="guardarAvisoCalidad()"> 📲 Avisar por WhatsApp cuando llegue un lote objetado o con partidura sobre <input type="number" id="cqPart" min="1" max="50" step="1" value="${Number(aj_.partidura) || 8}" style="width:64px;padding:3px 6px" onchange="guardarAvisoCalidad()"> %</label>
     ${btnLeer}`;
@@ -4239,14 +4250,19 @@ function pintarCalidadLiq() {
 function svgCurvasCal(dias, calD) {
   return svgCurvas(calD.map(c => c.k), dias.map((r, i) => ({ n: diaSem(r.dia), c: CAT_DIAS[i % CAT_DIAS.length], v: calD.map(c => r.cal[c.k] || 0) })).concat([{ n: 'Temporada', c: '#8A8F98', guion: true, v: calD.map(c => c.p) }]), { fmt: v => fmtPct(v), alto: 150 });
 }
+// Calibre J, 2J, 3J… o mayor, día a día (una línea por umbral)
+function svgCalMay(porDia, umb) {
+  const L = porDia.filter(r => r.may);
+  return svgCurvas(L.map(r => r.dia.slice(8, 10) + '-' + r.dia.slice(5, 7)), umb.map((u, i) => ({ n: txtMay(u), c: CAT_DIAS[i % CAT_DIAS.length], v: L.map(r => r.may[u]) })), { fmt: v => fmtPct(v), alto: 150 });
+}
 function htmlCalibresDias(D) {
-  const dc = D.porDia.filter(r => r.cal), cats = D.calD.map(c => c.k); if (!dc.length || !cats.length) return '';
+  const dc = D.porDia.filter(r => r.cal), cats = D.calD.map(c => c.k), umb = D.umb; if (!dc.length || !cats.length) return '';
   const mx = Math.max(1, ...dc.flatMap(r => cats.map(k => r.cal[k] || 0))), bg = v => { const t = Math.min(1, v / mx); return `background:rgba(59,110,165,${(t * 0.8).toFixed(2)});${t > 0.6 ? 'color:#fff;' : ''}`; };
   const abierto = !!($('cqCalDias') && $('cqCalDias').open);
-  return `<details id="cqCalDias" style="margin-top:8px"${abierto ? ' open' : ''}><summary class="nota" style="cursor:pointer">📏 Calibres día a día (%)</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día de cosecha</th><th class="n">Kilos</th>${cats.map(k => `<th class="n">${esc(k)}</th>`).join('')}<th class="n">J o más</th></tr></thead><tbody>
-    ${dc.map(r => `<tr><td>${esc(diaSem(r.dia))}</td><td class="n">${fmtKg(r.kgCal, 0)}</td>${cats.map(k => { const v = r.cal[k]; return `<td class="n" style="${v ? bg(v) : ''}">${v ? fmtPct(v) : '—'}</td>`; }).join('')}<td class="n"><b>${r.jmas != null ? fmtPct(r.jmas) : '—'}</b></td></tr>`).join('')}
-    <tr style="font-weight:800"><td>Temporada</td><td class="n">${fmtKg(dc.reduce((a, r) => a + r.kgCal, 0), 0)}</td>${D.calD.map(c => `<td class="n">${fmtPct(c.p)}</td>`).join('')}<td class="n">${D.T.jmas != null ? fmtPct(D.T.jmas) : '—'}</td></tr></tbody></table></div>
-    <div class="nota" style="margin:4px 0 0">Calibres de la muestra de recepción, ponderados por los kilos de cada lote. Más oscuro = más fruta en ese calibre.</div></details>`;
+  return `<details id="cqCalDias" style="margin-top:8px"${abierto ? ' open' : ''}><summary class="nota" style="cursor:pointer">📏 Calibres día a día (%)</summary><div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Día de cosecha</th><th class="n">Kilos</th>${cats.map(k => `<th class="n">${esc(k)}</th>`).join('')}${umb.map((u, i) => `<th class="n" style="${i ? '' : 'border-left:2px solid var(--borde);'}white-space:nowrap">${esc(txtMay(u))}</th>`).join('')}</tr></thead><tbody>
+    ${dc.map(r => `<tr><td>${esc(diaSem(r.dia))}</td><td class="n">${fmtKg(r.kgCal, 0)}</td>${cats.map(k => { const v = r.cal[k]; return `<td class="n" style="${v ? bg(v) : ''}">${v ? fmtPct(v) : '—'}</td>`; }).join('')}${umb.map((u, i) => `<td class="n" style="${i ? '' : 'border-left:2px solid var(--borde)'}"><b>${r.may ? fmtPct(r.may[u]) : '—'}</b></td>`).join('')}</tr>`).join('')}
+    <tr style="font-weight:800"><td>Temporada</td><td class="n">${fmtKg(dc.reduce((a, r) => a + r.kgCal, 0), 0)}</td>${D.calD.map(c => `<td class="n">${fmtPct(c.p)}</td>`).join('')}${umb.map((u, i) => `<td class="n" style="${i ? '' : 'border-left:2px solid var(--borde)'}">${D.calMay ? fmtPct(D.calMay[u]) : '—'}</td>`).join('')}</tr></tbody></table></div>
+    <div class="nota" style="margin:4px 0 0">Calibres de la muestra de recepción, ponderados por los kilos de cada lote. Más oscuro = más fruta en ese calibre. "2J o mayor" = 2J + 3J + 4J…</div></details>`;
 }
 // ── 📄 Informe PDF de calidad (JC, 05-12-2026: "buenos los gráficos y comentarios de las liquidaciones, ¿los puedes pasar a
 //    un informe en PDF? Debería estar la curva de calibre día a día"). Los gráficos son los mismos de la pantalla, como imagen. ──
@@ -4312,7 +4328,7 @@ async function pdfCalidad() {
   const D = datosCalidad(d1, d2); if (!D.recs.length && !D.procs.length) { toast('No hay informes de calidad en esas fechas'); return; }
   cerrarHoja(); $('pdfCal').innerHTML = '<div class="nota" style="margin-top:8px">Armando el PDF con los gráficos…</div>';
   try {
-    const J = await libPdf(), { T, recs, procs, obj, kgR, calD, colD, firD, defs, topDef, porDia, dias } = D, pf = v => fmtPct(v), xl = x => x.slice(8, 10) + '-' + x.slice(5, 7);
+    const J = await libPdf(), { T, recs, procs, obj, kgR, calD, colD, firD, defs, topDef, porDia, dias, calMay, umb } = D, pf = v => fmtPct(v), xl = x => x.slice(8, 10) + '-' + x.slice(5, 7);
     const roja = v => ({ content: v, styles: { textColor: [176, 28, 28], fontStyle: 'bold' } }), pc = (v, L) => v == null ? '' : Math.abs(v) > L ? roja(sgPct(v)) : sgPct(v);
     const p1 = dias[0], p2 = dias[dias.length - 1];
     const d = nuevoPdf(J, 'Calidad de la fruta · recepciones y procesos', `${p1 === p2 ? 'Cosecha del ' + diaCorto(p1) : `Cosecha del ${diaCorto(p1)} al ${diaCorto(p2)}`} · ${recs.length} ${recs.length === 1 ? 'informe de recepción' : 'informes de recepción'} con calidad (${fmtKg(kgR, 0)} kg)${procs.length ? ` · ${procs.length} ${procs.length === 1 ? 'proceso' : 'procesos'}` : ''} · promedios ponderados por los kilos de cada lote`);
@@ -4322,7 +4338,7 @@ async function pdfCalidad() {
       ['% exportable estimado', T.exp != null ? pf(T.exp) : '—', 'en la recepción'],
       ['% exportable real', T.real != null ? pf(T.real) : '—', procs.length ? 'según el proceso' : 'falta subir procesos'],
       ['Frutos buenos', T.buenos != null ? pf(T.buenos) : '—', T.cond != null ? `defectos de condición ${pf(T.cond)}${T.cal != null ? ' · de calidad ' + pf(T.cal) : ''}` : ''],
-      ['Calibre J o mayor', T.jmas != null ? pf(T.jmas) : '—', calD.length ? 'calibre más frecuente: ' + calD.slice().sort((a, b) => b.p - a.p)[0].k : ''],
+      ...(calMay && umb.length ? umb.map((u, i) => ['Calibre ' + txtMay(u), pf(calMay[u]), i ? '' : 'calibre más frecuente: ' + calD.slice().sort((a, b) => b.p - a.p)[0].k]) : [['Calibre J o mayor', T.jmas != null ? pf(T.jmas) : '—', '']]),
       ['°Brix', T.brix != null ? fmtKg(T.brix, 1) : '—', 'según el color de cada lote'],
       ['Firmeza (muy firme + firme)', T.firme != null ? pf(T.firme) : '—', T.blando != null ? 'blanda o sensitiva ' + pf(T.blando) : ''],
       ['T° de pulpa', T.tp != null ? fmtKg(T.tp, 1) + ' °C' : 'no medida', `hidroenfriado en campo: ${recs.filter(x => x.calidad.hidro === true).length} de ${recs.length}`]
@@ -4349,14 +4365,15 @@ async function pdfCalidad() {
       await grafsPdf(d, grupos.map(g => ({ t: g.length === 1 ? 'Curva de calibres · ' + diaSem(g[0].dia) : `Curva de calibres · ${xl(g[0].dia)} al ${xl(g[g.length - 1].dia)}`, svg: svgCurvasCal(g, calD), nota: 'Cada línea es un día de cosecha (lo recibido ese día). Punteada: promedio de la temporada.', ancho: true })));
       const cats = calD.map(c => c.k), mx = Math.max(1, ...dc.flatMap(r => cats.map(k => r.cal[k] || 0))), mezcla = t => [59, 110, 165].map(c => Math.round(255 + (c - 255) * t * 0.85));
       espacioPdf(d, (dc.length + 2) * 17 + 30);
-      tablaPdf(d, ['Día', 'Kilos', ...cats, 'J o más'], dc.map(r => [diaSem(r.dia), fmtKg(r.kgCal, 0), ...cats.map(k => r.cal[k] ? pf(r.cal[k]) : '—'), r.jmas != null ? pf(r.jmas) : '—']).concat([filaTotal(['Temporada', fmtKg(dc.reduce((a, r) => a + r.kgCal, 0), 0), ...calD.map(c => pf(c.p)), T.jmas != null ? pf(T.jmas) : '—'])]),
-        { columnStyles: der(Array.from({ length: cats.length + 2 }, (_, i) => i + 1)), didParseCell: c => { if (c.section !== 'body' || c.row.index >= dc.length || c.column.index < 2 || c.column.index > cats.length + 1) return; const v = dc[c.row.index].cal[cats[c.column.index - 2]] || 0, t = Math.min(1, v / mx); if (v) { c.cell.styles.fillColor = mezcla(t); c.cell.styles.textColor = t > 0.6 ? 255 : 25; } } });
-      notaPdf(d, 'Calibres de la muestra de recepción, ponderados por los kilos de cada lote. Más oscuro = más fruta en ese calibre.');
+      tablaPdf(d, ['Día', 'Kilos', ...cats, ...umb.map(txtMay)], dc.map(r => [diaSem(r.dia), fmtKg(r.kgCal, 0), ...cats.map(k => r.cal[k] ? pf(r.cal[k]) : '—'), ...umb.map(u => ({ content: r.may ? pf(r.may[u]) : '—', styles: { fontStyle: 'bold' } }))]).concat([filaTotal(['Temporada', fmtKg(dc.reduce((a, r) => a + r.kgCal, 0), 0), ...calD.map(c => pf(c.p)), ...umb.map(u => calMay ? pf(calMay[u]) : '—')])]),
+        { columnStyles: der(Array.from({ length: cats.length + umb.length + 1 }, (_, i) => i + 1)), didParseCell: c => { if (c.section !== 'body' || c.row.index >= dc.length || c.column.index < 2 || c.column.index > cats.length + 1) return; const v = dc[c.row.index].cal[cats[c.column.index - 2]] || 0, t = Math.min(1, v / mx); if (v) { c.cell.styles.fillColor = mezcla(t); c.cell.styles.textColor = t > 0.6 ? 255 : 25; } } });
+      notaPdf(d, 'Calibres de la muestra de recepción, ponderados por los kilos de cada lote. Más oscuro = más fruta en ese calibre. "2J o mayor" = 2J + 3J + 4J...');
     }
     // Evolución día a día
     const serie = f => porDia.map(r => ({ x: xl(r.dia), v: f(r) })), hay = f => porDia.some(r => f(r) != null), f1 = v => fmtKg(v, 1);
-    const evol = [['% exportable estimado (recepción)', r => r.exp, pf], ['% exportable real (proceso)', r => r.real, pf], ...topDef.map(n => [`${n} (%)`, r => r.def[n], pf]), ['Fruta blanda o sensitiva (%)', r => r.blando, pf], ['Frutos buenos (%)', r => r.buenos, pf], ['Calibre J o mayor (%)', r => r.jmas, pf], ['Nota', r => r.nota, f1], ['°Brix', r => r.brix, f1], ...(porDia.some(r => r.lluvia3 > 0) ? [['Lluvia del día y 2 días antes (mm)', r => r.lluvia3, f1, 'barras']] : [])].filter(g => hay(g[1]));
-    if (evol.length && porDia.length > 1) { espacioPdf(d, 190); seccionPdf(d, 'Evolución día a día'); d.__y += 4; await grafsPdf(d, evol.map(([t, f, fm, tipo]) => ({ t, svg: svgGraf(tipo || 'linea', serie(f), { alto: 130, fmt: fm }) }))); }
+    const evol = [['% exportable estimado (recepción)', r => r.exp, pf], ['% exportable real (proceso)', r => r.real, pf], ...topDef.map(n => [`${n} (%)`, r => r.def[n], pf]), ['Fruta blanda o sensitiva (%)', r => r.blando, pf], ['Frutos buenos (%)', r => r.buenos, pf], ['Nota', r => r.nota, f1], ['°Brix', r => r.brix, f1], ...(porDia.some(r => r.lluvia3 > 0) ? [['Lluvia del día y 2 días antes (mm)', r => r.lluvia3, f1, 'barras']] : [])].filter(g => hay(g[1]));
+    const gMay = porDia.filter(r => r.may).length > 1 && umb.length ? [{ t: `Calibre ${umb.join(', ').replace(/, ([^,]+)$/, ' y $1')} o mayor (%)`, svg: svgCalMay(porDia, umb) }] : [];
+    if ((evol.length || gMay.length) && porDia.length > 1) { espacioPdf(d, 190); seccionPdf(d, 'Evolución día a día'); d.__y += 4; await grafsPdf(d, gMay.concat(evol.map(([t, f, fm, tipo]) => ({ t, svg: svgGraf(tipo || 'linea', serie(f), { alto: 130, fmt: fm }) })))); }
     // La temporada
     const temp = [calD.length && { t: 'Calibres (%)', svg: svgGraf('barras', calD.map(c => ({ x: c.k, v: c.p })), { alto: 140, fmt: pf }) }, defs.length && { t: 'Defectos (% promedio)', svg: svgBarrasH(defs.slice(0, 12).map(x => ({ k: x.k, v: x.p })), { fmt: pf }) }, colD.length && { t: 'Color (%)', svg: svgBarrasH(colD.map(c => ({ k: c.k, v: c.p })), { fmt: pf }) }, firD.length && { t: 'Firmeza (%)', svg: svgBarrasH(firD.map(c => ({ k: c.k, v: c.p })), { fmt: pf }) }].filter(Boolean);
     if (temp.length) { espacioPdf(d, 210); seccionPdf(d, p1 === p2 ? 'Calibres, defectos, color y firmeza' : 'Toda la temporada: calibres, defectos, color y firmeza'); d.__y += 4; await grafsPdf(d, temp); }
@@ -4371,9 +4388,9 @@ async function pdfCalidad() {
     }
     if (conLotes && recs.length) {
       seccionPdf(d, 'Cada lote recibido');
-      tablaPdf(d, ['Día', 'Guía', 'Lote', 'Kilos', 'Nota', 'Estado', '% exp. est.', 'Buenos', 'J o más', '°Brix', 'T° pulpa', 'Defecto principal'],
-        recs.map(x => { const q = x.calidad, top = [...(q.defCal || []), ...(q.defCond || [])].sort((a, b) => b.p - a.p)[0], est = limpiaPdf(q.estado || ''); return [diaCorto(x._dia), (x.guias || []).join(', ') || '—', limpiaPdf(q.lote || x.numero || ''), fmtKg(x._kg, 0), q.nota != null ? fmtKg(q.nota, 1) : '—', /objet|rechaz/i.test(est) ? roja(est) : est, q.pctExpEst != null ? pf(q.pctExpEst) : '—', q.buenos != null ? pf(q.buenos) : '—', x._m.jmas != null ? pf(x._m.jmas) : '—', x._m.brix != null ? fmtKg(x._m.brix, 1) : '—', tReal(q.tPulpa) != null ? fmtKg(tReal(q.tPulpa), 1) : '—', top ? limpiaPdf(nomDef(top.k)) + ' ' + pf(top.p) : '—']; }),
-        { columnStyles: der([3, 4, 6, 7, 8, 9, 10]), styles: { font: 'helvetica', fontSize: 7, cellPadding: 2.2, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
+      tablaPdf(d, ['Día', 'Guía', 'Lote', 'Kilos', 'Nota', 'Estado', '% exp. est.', 'Buenos', 'J o mayor', '2J o mayor', '°Brix', 'T° pulpa', 'Defecto principal'],
+        recs.map(x => { const q = x.calidad, top = [...(q.defCal || []), ...(q.defCond || [])].sort((a, b) => b.p - a.p)[0], est = limpiaPdf(q.estado || ''); return [diaCorto(x._dia), (x.guias || []).join(', ') || '—', limpiaPdf(q.lote || x.numero || ''), fmtKg(x._kg, 0), q.nota != null ? fmtKg(q.nota, 1) : '—', /objet|rechaz/i.test(est) ? roja(est) : est, q.pctExpEst != null ? pf(q.pctExpEst) : '—', q.buenos != null ? pf(q.buenos) : '—', x._m.jmas != null ? pf(x._m.jmas) : '—', x._m.may ? pf(x._m.may['2J']) : '—', x._m.brix != null ? fmtKg(x._m.brix, 1) : '—', tReal(q.tPulpa) != null ? fmtKg(tReal(q.tPulpa), 1) : '—', top ? limpiaPdf(nomDef(top.k)) + ' ' + pf(top.p) : '—']; }),
+        { columnStyles: der([3, 4, 6, 7, 8, 9, 10, 11]), styles: { font: 'helvetica', fontSize: 7, cellPadding: 2.2, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
     }
     if (conInf) Object.keys(liqInf).filter(x => (!d1 || x >= d1) && (!d2 || x <= d2) && liqInf[x] && liqInf[x].texto).sort().forEach(x => { d.addPage(); d.__y = 46; seccionPdf(d, 'Informe del día · ' + diaSem(x)); notaPdf(d, 'Generado con IA el ' + new Date(liqInf[x].ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })); mdPdf(d, liqInf[x].texto); });
     mostrarPdf('pdfCal', archivoPdf(d, `calidad_cerezas_${p1 === p2 ? p1 : p1 + '_al_' + p2}.pdf`));
@@ -4397,10 +4414,10 @@ function avisarCalidad(x) {
 function datosParaIA(D) {
   const r1 = v => v == null || !isFinite(v) ? null : Math.round(v * 10) / 10, T = D.T;
   return {
-    temporada: { informes: D.recs.length, kilos_recibidos: Math.round(D.kgR), lotes_objetados: D.obj.length, nota: r1(T.nota), pct_exportable_estimado: r1(T.exp), pct_exportable_real_proceso: r1(T.real), frutos_buenos: r1(T.buenos), defectos_condicion: r1(T.cond), defectos_calidad: r1(T.cal), calibre_J_o_mayor: r1(T.jmas), brix: r1(T.brix), muy_firme_mas_firme: r1(T.firme), blanda_o_sensitiva: r1(T.blando), t_pulpa: r1(T.tp) },
+    temporada: { informes: D.recs.length, kilos_recibidos: Math.round(D.kgR), lotes_objetados: D.obj.length, nota: r1(T.nota), pct_exportable_estimado: r1(T.exp), pct_exportable_real_proceso: r1(T.real), frutos_buenos: r1(T.buenos), defectos_condicion: r1(T.cond), defectos_calidad: r1(T.cal), calibre_J_o_mayor: r1(T.jmas), calibre_o_mayor: D.calMay ? Object.fromEntries(D.umb.map(u => [u + '_o_mayor', r1(D.calMay[u])])) : null, brix: r1(T.brix), muy_firme_mas_firme: r1(T.firme), blanda_o_sensitiva: r1(T.blando), t_pulpa: r1(T.tp) },
     calibres_pct: Object.fromEntries(D.calD.map(c => [c.k, r1(c.p)])),
     defectos: D.defs.slice(0, 12).map(d => ({ defecto: d.k, tipo: d.t, promedio: r1(d.p), maximo: r1(d.max), lotes: d.n })),
-    por_dia_de_cosecha: D.porDia.filter(r => r.l.length || r.lp.length).map(r => ({ dia: r.dia, informes: r.l.length, kilos: Math.round(r.kg), calibres_pct: r.cal ? Object.fromEntries(Object.entries(r.cal).map(([k, v]) => [k, r1(v)])) : null, nota: r1(r.nota), exp_estimado: r1(r.exp), exp_real_proceso: r1(r.real), frutos_buenos: r1(r.buenos), defectos_condicion: r1(r.cond), calibre_J_o_mayor: r1(r.jmas), brix: r1(r.brix), blanda_o_sensitiva: r1(r.blando),
+    por_dia_de_cosecha: D.porDia.filter(r => r.l.length || r.lp.length).map(r => ({ dia: r.dia, informes: r.l.length, kilos: Math.round(r.kg), calibres_pct: r.cal ? Object.fromEntries(Object.entries(r.cal).map(([k, v]) => [k, r1(v)])) : null, nota: r1(r.nota), exp_estimado: r1(r.exp), exp_real_proceso: r1(r.real), frutos_buenos: r1(r.buenos), defectos_condicion: r1(r.cond), calibre_J_o_mayor: r1(r.jmas), calibre_o_mayor: r.may ? Object.fromEntries(D.umb.map(u => [u + '_o_mayor', r1(r.may[u])])) : null, brix: r1(r.brix), blanda_o_sensitiva: r1(r.blando),
       defectos: Object.fromEntries(Object.entries(r.def).map(([k, v]) => [k, r1(v)])), lluvia_mm: r1(r.lluvia), lluvia_3_dias_mm: r1(r.lluvia3), t_min: r1(r.clima.tmin), t_max: r1(r.clima.tmax),
       cosecha: { kilos: r.cos ? Math.round(r.cos.kg) : null, personas: r.cos ? r.cos.personas : null, kg_por_bandeja: r.kgBand ? Math.round(r.kgBand * 100) / 100 : null, sobrepesos: r.sobre, kg_por_hora: r1((liqRes[r.dia] || {}).kgHora) }, lotes_con_hidroenfriado: r.hidro })),
     lotes: D.recs.map(x => ({ dia_cosecha: x._dia, guia: (x.guias || []).join(','), lote: x.calidad.lote || x.numero || '', kilos: Math.round(x._kg), nota: x.calidad.nota, estado: x.calidad.estado || '', exp_estimado: x.calidad.pctExpEst, frutos_buenos: x.calidad.buenos, t_pulpa: tReal(x.calidad.tPulpa), hidroenfriado: x.calidad.hidro,
