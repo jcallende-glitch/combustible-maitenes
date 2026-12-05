@@ -378,8 +378,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div class="grid2" style="margin-top:4px">
         <div><label class="l">Desde</label><input type="date" id="repDesde"></div>
         <div><label class="l">Hasta</label><input type="date" id="repHasta"></div>
-        <div><label class="l">Cuadrilla o contratista</label><select id="repCua" onchange="pintarReporte()"><option value="*">Todas las cuadrillas</option></select></div>
-        <div><label class="l">Pesa (balanza y pesadora)</label><select id="repPesa" onchange="pintarReporte()"><option value="*">Todas las pesas</option></select></div>
+        <div><label class="l">Cuadrilla o contratista <span style="font-weight:400">(una o varias)</span></label><select id="repCua" multiple onchange="multiRep(this)"><option value="*" selected>Todas las cuadrillas</option></select></div>
+        <div><label class="l">Pesa: balanza y pesadora <span style="font-weight:400">(una o varias)</span></label><select id="repPesa" multiple onchange="multiRep(this)"><option value="*" selected>Todas las pesas</option></select></div>
         <div><label class="l">Cosechero</label><select id="repCos" onchange="pintarReporte()"><option value="*">Todos los cosecheros</option></select></div>
         <div><label class="l">Cuartel</label><select id="repCuartel" onchange="pintarReporte()"><option value="*">Todos los cuarteles</option></select></div>
         <div><label class="l">Especie o variedad</label><select id="repVar" onchange="pintarReporte()"><option value="*">Todas</option></select></div>
@@ -639,7 +639,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.56';
+const VERSION = '3.57';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2194,7 +2194,12 @@ async function cargarReporte() {
   pintarFiltrosRep(); pintarReporte();
 }
 function pintarFiltrosRep() {
-  const sel = (id, opts) => { const el = $(id), v = el.value; el.innerHTML = opts.map(([val, t]) => `<option value="${esc(val)}">${esc(t)}</option>`).join(''); el.value = opts.some(o => o[0] === v) ? v : '*'; };
+  const sel = (id, opts) => {
+    const el = $(id), prev = el.multiple ? [...el.selectedOptions].map(o => o.value) : [el.value]; el.innerHTML = opts.map(([val, t]) => `<option value="${esc(val)}">${esc(t)}</option>`).join('');
+    if (!el.multiple) { el.value = opts.some(o => o[0] === prev[0]) ? prev[0] : '*'; return; }
+    let alguna = false; [...el.options].forEach(o => { o.selected = o.value !== '*' && prev.includes(o.value); alguna = alguna || o.selected; }); if (!alguna) el.options[0].selected = true;
+    el.dataset.prev = [...el.selectedOptions].map(o => o.value).join('\n');
+  };
   const contratistas = [...new Set(cfgC.cuadrillas.filter(q => q.tipo === 'contratista' && q.contratista).map(q => q.contratista))].sort(cmpEs);
   const cuas = [...new Set([...cfgC.cuadrillas.map(q => q.nombre), ...rep.todas.map(p => p.cuadrilla).filter(Boolean)])].sort(cmpEs);
   sel('repCua', [['*', 'Todas las cuadrillas'], ...contratistas.map(k => ['k:' + k, 'Contratista: ' + k]), ...cuas.map(q => ['q:' + q, txtCua(q)]), ['__sin__', 'Sin cuadrilla']]);
@@ -2208,19 +2213,30 @@ function pintarFiltrosRep() {
 }
 // Cada pesa va con su celular (si las balanzas no tienen nombre propio, todas se llaman igual)
 const kPesa = p => p.dispositivo || p.balanza || p.pesador || 'sin balanza';
+// Cuadrilla y pesa admiten varias a la vez y se combinan entre sí (JC, 05-12-2026: "necesito 2 filtros al mismo tiempo")
+const valsRep = id => { const el = $(id); return el ? [...el.selectedOptions].map(o => o.value).filter(v => v !== '*') : []; };
+function multiRep(el) {
+  const sel = [...el.selectedOptions].map(o => o.value), prev = (el.dataset.prev || '*').split('\n');
+  // "Todas" y algunas no van juntas: si se acaba de marcar "Todas", quedan todas; si se marcó otra, se saca "Todas"
+  if (sel.includes('*') && sel.length > 1) { const todasNueva = !prev.includes('*'); [...el.options].forEach(o => { o.selected = todasNueva ? o.value === '*' : o.value !== '*' && sel.includes(o.value); }); }
+  if (![...el.selectedOptions].length) el.options[0].selected = true;
+  el.dataset.prev = [...el.selectedOptions].map(o => o.value).join('\n');
+  pintarReporte();
+}
+const cuaPasa = (cu, vals) => !vals.length || vals.some(fc => { const q = cuadrillaDe(cu) || {}; return fc === '__sin__' ? !(cu || '').trim() : fc.startsWith('k:') ? q.tipo === 'contratista' && q.contratista === fc.slice(2) : norm(cu) === norm(fc.slice(2)); });
 function filtrarRep(conAnuladas) {
-  const fc = $('repCua').value, fo = $('repCos').value, fu = $('repCuartel').value, fv = $('repVar').value, fp = ($('repPesa') || {}).value || '*';
+  const fcs = valsRep('repCua'), fo = $('repCos').value, fu = $('repCuartel').value, fv = $('repVar').value, fps = valsRep('repPesa');
   const co = fo.startsWith('c:') ? cosecheros.find(c => c.id === fo.slice(2)) : null;
   return rep.todas.filter(p => (conAnuladas || !p.anulada)
-    && (fc === '*' || (fc === '__sin__' ? !(p.cuadrilla || '').trim() : fc.startsWith('k:') ? ((cuadrillaDe(p.cuadrilla) || {}).contratista === fc.slice(2) && (cuadrillaDe(p.cuadrilla) || {}).tipo === 'contratista') : norm(p.cuadrilla) === norm(fc.slice(2))))
+    && cuaPasa(p.cuadrilla, fcs)
     && (fo === '*' || p.cosecheroId === fo.slice(2) || (co && !p.cosecheroId && co.codigo && p.cod === co.codigo))
     && (fu === '*' || p.cuartel === fu)
-    && (fp === '*' || kPesa(p) === fp.slice(2))
+    && (!fps.length || fps.includes('p:' + kPesa(p)))
     && (fv === '*' || (fv.startsWith('e:') ? p.especie === fv.slice(2) : p.variedad === fv.slice(2))));
 }
 function descFiltros() {
-  const t = id => { const el = $(id); return el.value === '*' ? '' : el.options[el.selectedIndex].text; };
-  return [rep.d1 === rep.d2 ? diaCorto(rep.d1) : `${diaCorto(rep.d1)} al ${diaCorto(rep.d2)}`, t('repCua'), t('repPesa').replace(/ · \d+ entregas$/, ''), t('repCos'), t('repCuartel'), t('repVar')].filter(Boolean).join(' · ');
+  const t = id => { const el = $(id); return [...el.selectedOptions].filter(o => o.value !== '*').map(o => o.text.replace(/ · \d+ entregas$/, '')).join(' + '); };
+  return [rep.d1 === rep.d2 ? diaCorto(rep.d1) : `${diaCorto(rep.d1)} al ${diaCorto(rep.d2)}`, t('repCua'), t('repPesa'), t('repCos'), t('repCuartel'), t('repVar')].filter(Boolean).join(' · ');
 }
 // Orden de la lista de cosecheros en Reportes y en el informe (pedido de JC, 03-12-2026)
 const ORDENES = { num: 'N° de cosechero', kgDesc: 'kilos, de más a menos', kgAsc: 'kilos, de menos a más', alfa: 'orden alfabético', contratista: 'contratista', tarjeta: 'N° de tarjeta', escalera: 'N° de escalera' };
@@ -2263,7 +2279,7 @@ function resumenRep(ps) {
   const sp = aj().sobrepeso || {}, castigoEn = sp.castigoEn == null ? 3 : Number(sp.castigoEn) || 0, castigoPct = sp.castigoPct == null ? 50 : Number(sp.castigoPct) || 0;
   const kg = ps.reduce((a, p) => a + p.neto, 0), dias = [...new Set(ps.map(p => p.dia))];
   const persDia = dias.reduce((a, d) => a + new Set(ps.filter(p => p.dia === d).map(llaveCos)).size, 0), prom = persDia ? kg / persDia : 0;
-  const sinFiltro = ['repCua', 'repPesa', 'repCos', 'repCuartel', 'repVar'].every(id => $(id).value === '*');
+  const sinFiltro = !valsRep('repCua').length && !valsRep('repPesa').length && ['repCos', 'repCuartel', 'repVar'].every(id => $(id).value === '*');
   let comp = null;
   if (rep.d1 === rep.d2 && ps.length && sinFiltro) {
     const min = rep.d1 === hoyIso() ? minutoDia(Date.now()) : minutoDia(Math.max(...ps.map(p => p.ts)));
@@ -2276,12 +2292,12 @@ function resumenRep(ps) {
     return Object.assign(b, { nom: [...new Set(de.map(p => p.balanza).filter(Boolean))].join(' / ') || 'Balanza', alias: cel && cel.alias || '', pes: [...new Set(de.map(p => p.pesador).filter(Boolean))].join(', '), pct: kg ? b.kg / kg * 100 : 0 }); }).sort((a, b) => b.kg - a.kg);
   bal.forEach(b => { b.k = bal.filter(x => x.nom === b.nom).length > 1 ? `${b.nom} · ${b.alias || b.pes || 'celular'}` : b.nom; });
   // Faltas por persona (respetan los filtros de cuadrilla y cosechero; con filtro de cuartel o variedad, solo quienes tienen kilos)
-  const fc = $('repCua').value, fo = $('repCos').value, soloConKilos = $('repCuartel').value !== '*' || $('repVar').value !== '*' || $('repPesa').value !== '*', conKilos = new Set(ps.map(llaveCos));
+  const fcs = valsRep('repCua'), fo = $('repCos').value, soloConKilos = $('repCuartel').value !== '*' || $('repVar').value !== '*' || valsRep('repPesa').length > 0, conKilos = new Set(ps.map(llaveCos));
   const pasa = (cid, cod) => {
     const c = cosecheros.find(x => x.id === cid) || (cod ? porCodigo(cod) : null), k = cid || (c && c.id) || cod;
     if (soloConKilos && !conKilos.has(k)) return false;
     if (fo !== '*' && !(c && 'c:' + c.id === fo)) return false;
-    if (fc !== '*') { const cu = c ? c.cuadrilla || '' : '', q = cuadrillaDe(cu) || {}; if (fc === '__sin__' ? cu.trim() : fc.startsWith('k:') ? !(q.tipo === 'contratista' && q.contratista === fc.slice(2)) : norm(cu) !== norm(fc.slice(2))) return false; }
+    if (fcs.length && !cuaPasa(c ? c.cuadrilla || '' : '', fcs)) return false;
     return true;
   };
   const F = new Map(), de = (cid, cod, nombre) => { const c = cosecheros.find(x => x.id === cid) || (cod ? porCodigo(cod) : null), k = cid || (c && c.id) || cod; if (!F.has(k)) F.set(k, { k, numero: c ? c.numero : '', nombre: c ? c.nombre : nombre || cod || '', cuadrilla: c ? c.cuadrilla || '' : '', sp: 0, tiempo: 0, huerto: 0, carro: 0, desb: 0, castigo: 0, rap: 0, spDia: {} }); return F.get(k); };
@@ -5832,7 +5848,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
