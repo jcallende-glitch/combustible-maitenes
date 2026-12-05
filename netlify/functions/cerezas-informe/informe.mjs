@@ -94,8 +94,44 @@ function aLaHora(porHora, min) {
   const h = Math.floor(min / 60), frac = (min % 60) / 60, a = porHora[String(h - 1)] || ultimoAntes(porHora, h - 1), b = porHora[String(h)] || a;
   if (!b && !a) return null;
   const A = a || { kg: 0, n: 0, personas: 0 }, B = b || A;
-  return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac };
+  return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac, n: (A.n || 0) + ((B.n || 0) - (A.n || 0)) * frac };
 }
+// ── 🔮 Estimación del cierre (JC, 05-12-2026: "según lo cosechado hasta ese momento, cuántos bins y kilos saldrían hasta las
+//    12:30, 13:30 y 14:00, como terminó la cosecha"; "debería considerar cómo baja la producción más tarde: algunos se van, otros se
+//    ponen más lentos; puede sacar estimaciones de días anteriores"). Ritmo de la última hora de cada celular (hasta su última
+//    subida: así se suma lo que pesó y todavía no sube) × lo que rindió, desde esta misma hora hasta cada hora, la última hora de
+//    cosecha en los días anteriores (hasta 7). Sin días anteriores, el mismo ritmo. El mismo cálculo está en cerezas.html y en el informe. ──
+const ESTIM_DEF = ['12:30', '13:30', '14:00'];
+const hm2min = s => { const m = /^(\d{1,2})(?:[:.h](\d{2}))?$/.exec(String(s == null ? '' : s).trim()); return m && Number(m[1]) < 24 && Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) : null; };
+const horasEstim = v => { const l = (Array.isArray(v) ? v : ESTIM_DEF).map(String).filter(s => hm2min(s) != null); return l.length ? l : ESTIM_DEF; };
+export function estimarCierre({ ps, ahora, minDe, aLa, subidas, horas, hist, llen }) {
+  const minA = minDe(ahora), obj = horas.map(h => ({ h, min: hm2min(h) })).filter(o => o.min != null && o.min > minA).sort((a, b) => a.min - b.min);
+  const ok = ps.filter(p => !p.anulada && p.ts && p.ts <= ahora); if (!ok.length || !obj.length) return null;
+  if (ahora - Math.min(...ok.map(p => p.ts)) < 20 * 60000) return { temprano: true };
+  const H1 = 3600000, porD = new Map(); ok.forEach(p => { const k = p.dispositivo || p.balanza || p.pesador || '?'; if (!porD.has(k)) porD.set(k, []); porD.get(k).push(p); });
+  let kgB = 0, nB = 0, rK = 0, rN = 0, pK = 0, pN = 0;
+  porD.forEach((l, k) => {
+    const kgD = l.reduce((a, p) => a + (Number(p.neto) || 0), 0), ult = Math.max(...l.map(p => p.ts)), ini = Math.min(...l.map(p => p.ts)), sub = Number(subidas && subidas.get(k)) || 0;
+    // Si ese celular partió hace menos de una hora, la ventana parte un llenado de bandeja antes de su primera entrega
+    const hasta = Math.min(ahora, Math.max(ult, sub)), w0 = hasta - H1 < ini ? ini - (llen > 0 ? llen : 25) * 60000 : hasta - H1, hs = Math.max(hasta - w0, 15 * 60000) / H1;
+    const w = l.filter(p => p.ts > hasta - H1), rk = w.reduce((a, p) => a + (Number(p.neto) || 0), 0) / hs, rn = w.length / hs, falta = (ahora - hasta) / H1;
+    kgB += kgD; nB += l.length; rK += rk; rN += rn; pK += rk * falta; pN += rn * falta;
+  });
+  const cero = { kg: 0, n: 0 };
+  const H = (hist || []).filter(h => h && h.porHora).sort((a, b) => a.dia < b.dia ? 1 : -1).map(h => {
+    const a = aLa(h.porHora, minA), b = aLa(h.porHora, minA - 60) || cero; if (!a) return null; const rk = a.kg - b.kg, rn = (a.n || 0) - (b.n || 0); if (!(rk > 0) || !(rn > 0)) return null;
+    return { dia: h.dia, f: obj.map(o => { const t = aLa(h.porHora, o.min) || a; return { k: Math.max(0, t.kg - a.kg) / rk, n: Math.max(0, (t.n || 0) - (a.n || 0)) / rn }; }) };
+  }).filter(Boolean).slice(0, 7);
+  const prom = l => l.reduce((x, y) => x + y, 0) / l.length, kA = kgB + pK, nA = nB + pN;
+  const filas = obj.map((o, i) => { const hrs = (o.min - minA) / 60, mk = H.length ? prom(H.map(h => h.f[i].k)) : hrs, mn = H.length ? prom(H.map(h => h.f[i].n)) : hrs;
+    return { h: o.h, min: o.min, kg: kA + rK * mk, n: Math.round(nA + rN * mn), kgLin: kA + rK * hrs, nLin: Math.round(nA + rN * hrs), factor: hrs ? mk / hrs : 1 }; });
+  return { filas, rK, rN, pK, pN, kgB, nB, nHist: H.length, dias: H.map(h => h.dia) };
+}
+// Lo que se sabe de cada celular: hasta su última subida (o hasta que se vio en línea sin nada pendiente)
+function subidasDe(celulares, dia, diaDe) {
+  const m = new Map(); (celulares || []).forEach(c => { if (!c || !c.id) return; const hoy = t => t && diaDe(Number(t)) === dia ? Number(t) : 0; m.set(c.id, Math.max(hoy(c.ultimaSubida), Number(c.pendientes) ? 0 : hoy(c.visto))); }); return m;
+}
+const txtRitmo = f => { const d = (1 - f) * 100; return Math.abs(d) < 1 ? 'se mantuvo' : (d > 0 ? 'bajó ' : 'subió ') + Math.round(Math.abs(d)) + ' %'; };
 function ultimoAntes(porHora, h) { for (let k = h; k >= 0; k--) if (porHora[String(k)]) return porHora[String(k)]; return null; }
 // Llenado de bandeja y kg por hora cosechada del día (mismo cálculo que el informe y Reportes), para el tablero de la temporada
 function metricasTiempo(ps, pausa = 60) {
@@ -357,6 +393,11 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   // 9 bins completos y un bin con 10 bandejas, para tener claro que no se nos queden bins ni bandejas en el huerto al terminar")
   const bpb = (v => v >= 1 && v <= 100 ? Math.round(v) : 24)(Number(aj.bandejasPorBin)), binsC = Math.floor(ps.length / bpb), bandS = ps.length % bpb;
   const txtBins = `${binsC} ${binsC === 1 ? 'bin completo' : 'bins completos'}${bandS ? ` y 1 con ${bandS} ${bandS === 1 ? 'bandeja' : 'bandejas'}` : ''} (${ps.length} bandejas, bins de ${bpb})`;
+  // 🔮 Estimación del cierre (solo en los informes de hoy, antes de la última hora)
+  const E = !cierre && dia === diaChile(ahora) && ps.length ? estimarCierre({ ps, ahora, minDe: minutoChile, aLa: aLaHora, subidas: subidasDe(ex.celulares, dia, diaChile), horas: horasEstim(aj.estimHoras), hist: (ex.historial || []).filter(h => h && h.porHora && h.dia < dia), llen: llenado }) : null;
+  const EF = E && E.filas ? E.filas : null, binsE = n => { const c = Math.floor(n / bpb), r = n % bpb; return r ? `${c} bins + ${r} band.` : `${c} bins`; }, kg0 = v => kg(v, 0);
+  const txtEstim = EF ? EF.map(f => `${f.h} ≈ ${kg0(f.kg)} kg (${binsE(f.n)})`).join(' · ') : '';
+  const notaEstim = EF ? `ritmo de la última hora ${kg0(E.rK)} kg/h${E.nHist ? `; en ${E.nHist} ${E.nHist === 1 ? 'día anterior' : 'días anteriores'}, desde esta hora hasta las ${EF[EF.length - 1].h} el ritmo ${txtRitmo(EF[EF.length - 1].factor)} (sin bajar serían ${kg0(EF[EF.length - 1].kgLin)} kg)` : '; sin días anteriores, se supone el mismo ritmo'}${E.pK >= 1 ? `; incluye ≈ ${kg0(E.pK)} kg pesados y aún no subidos` : ''}` : '';
   const KPIS = [['Kilos cosechados', kg(totKg) + ' kg'], ['Promedio por persona', ps.length ? kg(prom, 1) + ' kg' : '—'], ['Llenado de bandeja', llenado != null ? fmtMinI(llenado) + ' min' : '—'], ['Kg por bandeja', ps.length ? kg(kgBandeja, 2) + ' kg' : '—'], ['Kg por hora cosechada', kgHora != null ? kg(kgHora, 1) + ' kg' : '—']];
   const txtKpis = `${kg(totKg)} kg cosechados · ${kg(prom, 1)} kg por persona · llenado de bandeja ${llenado != null ? fmtMinI(llenado) + ' min' : '—'} · ${kg(kgBandeja, 2)} kg por bandeja · ${fKgh(kgHora)} kg por hora cosechada`;
   const faltas = [...fal.entries()].map(([k, f]) => Object.assign({ k, castigo: castigoEn > 0 && castigoPct > 0 && f.sp >= castigoEn }, f)).sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre));
@@ -390,6 +431,13 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
   });
   pdf.y -= 22; pdf.texto(pdf.m, pdf.y, `${ps.length} entregas · ${cos.length} cosecheros · ${celulares} ${celulares === 1 ? 'celular' : 'celulares'} · llenado de bandeja = minutos entre entregas de cada persona (no cuenta pausas de más de ${pausa} min)`, { size: 7.5, color: [0.35, 0.35, 0.35], max: 523 });
   if (ps.length) { pdf.y -= 14; pdf.texto(pdf.m, pdf.y, 'Bins: ' + txtBins, { size: 10, bold: true }); }
+  if (EF) {
+    pdf.y -= 14; pdf.texto(pdf.m, pdf.y, 'Estimación:', { size: 9.5, bold: true });
+    EF.forEach((f, i) => { if (i) pdf.y -= 12; pdf.texto(pdf.m + 64, pdf.y, `hasta las ${f.h}${i === EF.length - 1 ? ' (término)' : ''}: ~ ${kg0(f.kg)} kg · ${binsE(f.n)} (${f.n} bandejas)`, { size: 9.5, bold: i === EF.length - 1, max: 455 }); });
+    const pal = notaEstim.replace(/≈/g, '~').split(' '), lin = [''];
+    pal.forEach(w => { if ((lin[lin.length - 1] + ' ' + w).length > 140) lin.push(w); else lin[lin.length - 1] = (lin[lin.length - 1] + ' ' + w).trim(); });
+    lin.forEach((l, i) => { pdf.y -= 10; pdf.texto(pdf.m, pdf.y, i ? l : l.charAt(0).toUpperCase() + l.slice(1), { size: 7.5, color: [0.35, 0.35, 0.35], max: 523 }); });
+  }
   if (cels.length) {
     pdf.y -= 15; pdf.texto(pdf.m, pdf.y, `Última subida de cada celular (informe de las ${hhmm}):`, { size: 9, bold: true });
     cels.forEach(c => { pdf.y -= 11.5; pdf.texto(pdf.m + 8, pdf.y, lineaCel(c), { size: 8.5, bold: !c.sub || c.pend > 0, color: !c.sub || c.pend > 0 || c.min > 30 ? [0.7, 0.1, 0.1] : [0.15, 0.15, 0.15], max: 515 }); });
@@ -458,7 +506,7 @@ export function armarInforme({ dia, pesadas, por, alias, motivo, ahora = Date.no
 <div style="color:#666;font-size:13px;margin-bottom:12px">Registro acumulado hasta las ${esc(hhmm)} (todo lo subido a la app por los celulares). Generado por ${esc(envia)}.</div>
 ${cels.length ? `<div style="font-size:13px;margin-bottom:12px"><b>📱 Última subida de cada celular:</b><br>${cels.map(c => `<span style="color:${!c.sub || c.pend > 0 || c.min > 30 ? '#b01c1c' : '#222'}">${esc(lineaCel(c))}</span>`).join('<br>')}</div>` : ''}
 <table style="border-collapse:separate;border-spacing:6px 0;margin:0 -6px 6px"><tr>${KPIS.map(([t, v]) => `<td style="background:#f3efeb;border-radius:8px;padding:8px 12px;vertical-align:top"><div style="font-size:11px;color:#666">${esc(t)}</div><div style="font-size:17px;font-weight:bold">${esc(v)}</div></td>`).join('')}</tr></table>
-${ps.length ? `<div style="font-size:15px;font-weight:bold;margin:2px 0 4px">📦 Bins: ${esc(txtBins)}</div>` : ''}<div style="font-size:12px;color:#666;margin-bottom:14px">${ps.length} entregas · ${cos.length} cosecheros · ${celulares} ${celulares === 1 ? 'celular' : 'celulares'} · llenado de bandeja = minutos entre entregas de cada persona (sin pausas de más de ${pausa} min)</div>
+${ps.length ? `<div style="font-size:15px;font-weight:bold;margin:2px 0 4px">📦 Bins: ${esc(txtBins)}</div>` : ''}${EF ? `<div style="font-size:14px;font-weight:bold;margin:2px 0 0">🔮 Estimación: ${esc(txtEstim)}</div><div style="font-size:12px;color:#666;margin-bottom:4px">${esc(notaEstim.charAt(0).toUpperCase() + notaEstim.slice(1))}</div>` : ''}<div style="font-size:12px;color:#666;margin-bottom:14px">${ps.length} entregas · ${cos.length} cosecheros · ${celulares} ${celulares === 1 ? 'celular' : 'celulares'} · llenado de bandeja = minutos entre entregas de cada persona (sin pausas de más de ${pausa} min)</div>
 ${ps.length ? `<div style="background:#f7f3ef;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:14px"><b>Promedio por persona: ${esc(kg(prom, 1))} kg</b> <span style="color:#666;font-size:12px">(${cos.length} personas)</span><br><span style="color:${difHist == null ? '#666' : difHist >= 0 ? '#1a7a33' : '#b01c1c'}">${esc(txtComp)}</span><br>
 <b>Por balanza:</b> ${bal.map(b => `${esc(b.balanza)} ${esc(kg(b.kg, 1))} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}<br>
 <b style="color:${nF ? '#b01c1c' : '#1a7a33'}">${esc(txtFaltas)}</b></div>
@@ -468,11 +516,11 @@ ${rapidas.length ? `<b>Entregas a menos de ${esc(X)} min de la anterior (${rapid
 ${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">${conObs.filter(p => p.anulada).length} anuladas, ${conObs.filter(p => p.obs && !p.anulada).length} corregidas y ${conObs.filter(p => p.aviso).length} antes de tiempo: el detalle está al final del PDF.</div>` : ''}
 <b>Kilos por cosechero</b> <span style="color:#666;font-size:12px">(ordenado por ${esc(ORDENES[orden])})</span>${tablaH(['>N°', 'Nombre y apellido', 'Cuadrilla', '>Entregas', '>Kilos netos', '>Kg/hora', 'Faltas'], conGrupos(cos, c => filaH([{ n: c.numero || '' }, c.nombre + (datoOrden(c) ? ' · ' + datoOrden(c) : ''), c.cuadrilla || '', { n: c.n }, { n: kg(c.kg) }, { n: fKgh(c.kgh) }, marcaDe(llave(c.ps[0]))]), t => `<tr><td colspan="7" style="background:#f6f2ee;padding:4px 6px;font-weight:bold">${esc(t)}</td></tr>`).concat([filaH(['', 'Total', '', { n: ps.length }, { n: kg(totKg) }, { n: fKgh(kgHora) }, nF ? String(nF) : ''], true)]))}${nF ? `<div style="color:#666;font-size:12px;margin:-10px 0 14px">Faltas: ${esc(LEYENDA)}</div>` : ''}` : '<p>Todavía no hay pesadas subidas a la app este día.</p>'}
 <div style="color:#666;font-size:12px;border-top:1px solid #ddd;padding-top:8px">Adjuntos: <b>PDF</b> con el detalle de cada entrega de cada cosechero y <b>CSV</b> de respaldo (se abre en Excel). Si alguna vez se perdieran registros, ese CSV se puede volver a subir en Cerezas → Configuración → Respaldos → "Subir respaldo de un celular", sin duplicar nada.<br>Cada correo trae todo el día hasta esa hora: el último del día es el completo.</div></div>`;
-  const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${txtKpis}${ps.length ? '\nBins: ' + txtBins : ''}\n${ps.length} entregas · ${cos.length} cosecheros\n` + (cels.length ? 'Última subida de cada celular:\n' + cels.map(lineaCel).join('\n') + '\n' : '') + (ps.length ? `Promedio por persona: ${kg(prom, 1)} kg · ${txtComp}\nPor balanza: ${bal.map(b => `${b.balanza} ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}\n${txtFaltas}\n` : '') + '\n' + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg${marcaDe(llave(c.ps[0])) ? ' · faltas ' + marcaDe(llave(c.ps[0])) : ''}`).join('\n');
+  const texto = `Cerezas ${fecha}${cierre ? ' (cierre del día)' : ''} - acumulado hasta las ${hhmm}\n${txtKpis}${ps.length ? '\nBins: ' + txtBins : ''}${EF ? '\nEstimación: ' + txtEstim + ' (' + notaEstim + ')' : ''}\n${ps.length} entregas · ${cos.length} cosecheros\n` + (cels.length ? 'Última subida de cada celular:\n' + cels.map(lineaCel).join('\n') + '\n' : '') + (ps.length ? `Promedio por persona: ${kg(prom, 1)} kg · ${txtComp}\nPor balanza: ${bal.map(b => `${b.balanza} ${kg(b.kg, 1)} kg (${totKg ? (b.kg / totKg * 100).toLocaleString('es-CL', { maximumFractionDigits: 1 }) : 0}%)`).join(' · ')}\n${txtFaltas}\n` : '') + '\n' + cos.map(c => `${etiqueta(c)}: ${c.n} entregas, ${kg(c.kg)} kg${marcaDe(llave(c.ps[0])) ? ' · faltas ' + marcaDe(llave(c.ps[0])) : ''}`).join('\n');
 
   // WhatsApp (texto corto)
   const [, mes, d] = dia.split('-');
-  let wsp = `🍒 Cerezas ${d}-${mes}${cierre ? ' · cierre del día' : ' · ' + hhmm}\n${kg(totKg)} kg cosechados · ${ps.length} entregas · ${cos.length} cosecheros` + (ps.length ? `\n📊 ${kg(prom, 1)} kg por persona · llenado de bandeja ${llenado != null ? fmtMinI(llenado) + ' min' : '—'} · ${kg(kgBandeja, 2)} kg por bandeja · ${fKgh(kgHora)} kg por hora cosechada\n📦 Bins: ${txtBins}` : '');
+  let wsp = `🍒 Cerezas ${d}-${mes}${cierre ? ' · cierre del día' : ' · ' + hhmm}\n${kg(totKg)} kg cosechados · ${ps.length} entregas · ${cos.length} cosecheros` + (ps.length ? `\n📊 ${kg(prom, 1)} kg por persona · llenado de bandeja ${llenado != null ? fmtMinI(llenado) + ' min' : '—'} · ${kg(kgBandeja, 2)} kg por bandeja · ${fKgh(kgHora)} kg por hora cosechada\n📦 Bins: ${txtBins}` : '') + (EF ? `\n🔮 Estimado: ${txtEstim}${E.nHist ? ` (bajando como en ${E.nHist} ${E.nHist === 1 ? 'día anterior' : 'días anteriores'})` : ''}` : '');
   if (cels.length) wsp += '\n📱 ' + cels.map(c => `${c.pesador || c.nombre}: ${c.sub ? `subió ${horaChile(c.sub)} (${txtMin(c.min)} antes)` : 'no ha subido hoy'}${c.pend ? `, ${c.pend} por subir` : ''}`).join(' · ');
   if (ps.length) {
     wsp += `\n👤 Promedio por persona: ${kg(prom, 1)} kg` + (difHist != null ? ` (${pctTxt(difHist)} vs ${hist.length === 1 ? 'el día anterior' : 'días anteriores'} a esta hora)` : '');
@@ -485,7 +533,7 @@ ${conObs.length ? `<div style="font-size:13px;margin:-8px 0 12px;color:#8a5a00">
 
   const base = `cerezas_${dia}_${hhmm.replace(':', '')}`;
   return {
-    dia, n: ps.length, nTotal: todas.length, kg: totKg, cosecheros: cos.length, celulares, hhmm, prom: r2(prom), llenado: llenado == null ? null : r2(llenado), kgBandeja: r2(kgBandeja), kgHora: kgHora == null ? null : r2(kgHora), binsCompletos: binsC, bandejasSueltas: bandS, promHist: promHist == null ? null : r2(promHist), faltas: nF,
+    dia, n: ps.length, nTotal: todas.length, kg: totKg, estimacion: EF ? EF.map(f => ({ h: f.h, kg: r2(f.kg), bandejas: f.n })) : null, cosecheros: cos.length, celulares, hhmm, prom: r2(prom), llenado: llenado == null ? null : r2(llenado), kgBandeja: r2(kgBandeja), kgHora: kgHora == null ? null : r2(kgHora), binsCompletos: binsC, bandejasSueltas: bandS, promHist: promHist == null ? null : r2(promHist), faltas: nF,
     asunto: `🍒 Cerezas ${fecha}${cierre ? ' · cierre del día' : ' · hasta las ' + hhmm}: ${kg(totKg)} kg, ${ps.length} entregas`,
     html, texto, wsp, pdf: pdfBuf, nombrePdf: base + '.pdf', csv: Buffer.from(csv, 'utf8'), nombreCsv: base + '_respaldo.csv',
   };

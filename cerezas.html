@@ -637,7 +637,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.53';
+const VERSION = '3.54';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2158,7 +2158,7 @@ function aLaHoraRep(porHora, min) {
   const prevDe = h => { for (let k = h; k >= 0; k--) if (porHora[String(k)]) return porHora[String(k)]; return null; };
   const h = Math.floor(min / 60), frac = (min % 60) / 60, a = porHora[String(h - 1)] || prevDe(h - 1), b = porHora[String(h)] || a;
   if (!a && !b) return null; const A = a || { kg: 0, personas: 0 }, B = b || A;
-  return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac };
+  return { kg: A.kg + (B.kg - A.kg) * frac, personas: A.personas + (B.personas - A.personas) * frac, n: (A.n || 0) + ((B.n || 0) - (A.n || 0)) * frac };
 }
 const alertaMin = () => { const t = aj().tiempo || {}; return t.alertaMin == null ? 10 : Number(t.alertaMin) || 0; };
 function resumenRep(ps) {
@@ -2425,7 +2425,7 @@ function pintarTablero(recargar) {
   const abierto = !!(el.querySelector('details') || {}).open;
   el.innerHTML = celHtml + `<div class="fila" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><label class="nota" style="display:flex;align-items:center;gap:6px;margin:0">Temporada desde <input type="date" id="tabDesde" value="${esc((cfgC.ajustes || {}).inicioTemporada || '')}" max="${hoy}" onchange="guardarInicioTemp()" style="width:auto;padding:4px 6px"></label><span class="nota" style="margin:0">${(cfgC.ajustes || {}).inicioTemporada ? '' : 'automático: ' + esc(diaCorto(inicioTemporada()))}</span></div>
     <div class="tiles">
-      ${tile(`☀️ Hoy${hora_ ? ', hasta las ' + hora_ : ''}`, H.kg ? fmtKg(H.kg, 0) + ' kg' : '—', H.n ? `📦 <b>${esc(txtBins(H.n))}</b><br>${H.n} bandejas · ${H.personas} personas${H.kgHora ? ' · ' + fmtKg(H.kgHora, 1) + ' kg/hora' : ''}` : 'Todavía no hay pesadas subidas hoy', true)}
+      ${tile(`☀️ Hoy${hora_ ? ', hasta las ' + hora_ : ''}`, H.kg ? fmtKg(H.kg, 0) + ' kg' : '—', H.n ? `📦 <b>${esc(txtBins(H.n))}</b><br>${H.n} bandejas · ${H.personas} personas${H.kgHora ? ' · ' + fmtKg(H.kgHora, 1) + ' kg/hora' : ''}${(E => E && E.filas ? `<br>🔮 Estimado: ${E.filas.map((f, i) => `${i === E.filas.length - 1 ? '<b>' : ''}${esc(f.h)} ≈ ${fmtKg(f.kg, 0)} kg · ${esc(binsE(f.n))}${i === E.filas.length - 1 ? '</b>' : ''}`).join(' · ')}${E.nHist ? ` <span class="nota">(con cómo bajó el ritmo en ${E.nHist} ${E.nHist === 1 ? 'día anterior' : 'días anteriores'})</span>` : ''}` : '')(H.vivo ? estimHoy(pesadasDelDia(hoy).filter(p => !p.anulada), histTemporada(), H.llenado) : null)}` : 'Todavía no hay pesadas subidas hoy', true)}
       ${tile('Total temporada', fmtKg(tot, 0) + ' kg', `${conK.length} ${conK.length === 1 ? 'día' : 'días'} de cosecha`)}
       ${tile('Promedio por día', conK.length ? fmtKg(tot / conK.length, 0) + ' kg' : '—', mejor ? `mejor: ${esc(diaSem(mejor.dia))}, ${fmtKg(mejor.kg, 0)} kg` : '')}
       ${tile('Bins de la temporada', nB ? Math.floor(nB / bpb()) + ' bins' : '—', nB ? `${nB % bpb() ? 'y ' + (nB % bpb()) + ' bandejas · ' : ''}${fmtKg(nB, 0)} bandejas (${bpb()} por bin)` : '')}
@@ -2455,6 +2455,75 @@ function htmlGrafsPeriodo(ps) {
     ${grafCaja('Kilos por cuartel', svgBarrasH(cua.map(x => ({ k: x.k, v: x.kg, tip: `${x.k}\n${fmtKg(x.kg, 0)} kg${pct(x.kg)} · ${x.n} entregas` })), { titulo: 'Kilos por cuartel' }))}
     ${grafCaja('Kilos por balanza (pesador)', svgBarrasH(bal.map(x => ({ k: x.k, v: x.kg, tip: `${x.k}\n${fmtKg(x.kg, 0)} kg${pct(x.kg)} · ${x.n} entregas` })), { titulo: 'Kilos por balanza' }))}
   </div></details>`;
+}
+// ── 🔮 Estimación del cierre (JC, 05-12-2026: "según lo cosechado hasta ese momento, cuántos bins y kilos saldrían hasta las
+//    12:30, 13:30 y 14:00, como terminó la cosecha"; "debería considerar cómo baja la producción más tarde: algunos se van, otros se
+//    ponen más lentos; puede sacar estimaciones de días anteriores"). Ritmo de la última hora de cada celular (hasta su última
+//    subida: así se suma lo que pesó y todavía no sube) × lo que rindió, desde esta misma hora hasta cada hora, la última hora de
+//    cosecha en los días anteriores (hasta 7). Sin días anteriores, el mismo ritmo. El mismo cálculo está en cerezas.html y en el informe. ──
+const ESTIM_DEF = ['12:30', '13:30', '14:00'];
+const hm2min = s => { const m = /^(\d{1,2})(?:[:.h](\d{2}))?$/.exec(String(s == null ? '' : s).trim()); return m && Number(m[1]) < 24 && Number(m[2] || 0) < 60 ? Number(m[1]) * 60 + Number(m[2] || 0) : null; };
+const horasEstim = v => { const l = (Array.isArray(v) ? v : ESTIM_DEF).map(String).filter(s => hm2min(s) != null); return l.length ? l : ESTIM_DEF; };
+function estimarCierre({ ps, ahora, minDe, aLa, subidas, horas, hist, llen }) {
+  const minA = minDe(ahora), obj = horas.map(h => ({ h, min: hm2min(h) })).filter(o => o.min != null && o.min > minA).sort((a, b) => a.min - b.min);
+  const ok = ps.filter(p => !p.anulada && p.ts && p.ts <= ahora); if (!ok.length || !obj.length) return null;
+  if (ahora - Math.min(...ok.map(p => p.ts)) < 20 * 60000) return { temprano: true };
+  const H1 = 3600000, porD = new Map(); ok.forEach(p => { const k = p.dispositivo || p.balanza || p.pesador || '?'; if (!porD.has(k)) porD.set(k, []); porD.get(k).push(p); });
+  let kgB = 0, nB = 0, rK = 0, rN = 0, pK = 0, pN = 0;
+  porD.forEach((l, k) => {
+    const kgD = l.reduce((a, p) => a + (Number(p.neto) || 0), 0), ult = Math.max(...l.map(p => p.ts)), ini = Math.min(...l.map(p => p.ts)), sub = Number(subidas && subidas.get(k)) || 0;
+    // Si ese celular partió hace menos de una hora, la ventana parte un llenado de bandeja antes de su primera entrega
+    const hasta = Math.min(ahora, Math.max(ult, sub)), w0 = hasta - H1 < ini ? ini - (llen > 0 ? llen : 25) * 60000 : hasta - H1, hs = Math.max(hasta - w0, 15 * 60000) / H1;
+    const w = l.filter(p => p.ts > hasta - H1), rk = w.reduce((a, p) => a + (Number(p.neto) || 0), 0) / hs, rn = w.length / hs, falta = (ahora - hasta) / H1;
+    kgB += kgD; nB += l.length; rK += rk; rN += rn; pK += rk * falta; pN += rn * falta;
+  });
+  const cero = { kg: 0, n: 0 };
+  const H = (hist || []).filter(h => h && h.porHora).sort((a, b) => a.dia < b.dia ? 1 : -1).map(h => {
+    const a = aLa(h.porHora, minA), b = aLa(h.porHora, minA - 60) || cero; if (!a) return null; const rk = a.kg - b.kg, rn = (a.n || 0) - (b.n || 0); if (!(rk > 0) || !(rn > 0)) return null;
+    return { dia: h.dia, f: obj.map(o => { const t = aLa(h.porHora, o.min) || a; return { k: Math.max(0, t.kg - a.kg) / rk, n: Math.max(0, (t.n || 0) - (a.n || 0)) / rn }; }) };
+  }).filter(Boolean).slice(0, 7);
+  const prom = l => l.reduce((x, y) => x + y, 0) / l.length, kA = kgB + pK, nA = nB + pN;
+  const filas = obj.map((o, i) => { const hrs = (o.min - minA) / 60, mk = H.length ? prom(H.map(h => h.f[i].k)) : hrs, mn = H.length ? prom(H.map(h => h.f[i].n)) : hrs;
+    return { h: o.h, min: o.min, kg: kA + rK * mk, n: Math.round(nA + rN * mn), kgLin: kA + rK * hrs, nLin: Math.round(nA + rN * hrs), factor: hrs ? mk / hrs : 1 }; });
+  return { filas, rK, rN, pK, pN, kgB, nB, nHist: H.length, dias: H.map(h => h.dia) };
+}
+// Lo que se sabe de cada celular: hasta su última subida (o hasta que se vio en línea sin nada pendiente)
+function subidasDe(celulares, dia, diaDe) {
+  const m = new Map(); (celulares || []).forEach(c => { if (!c || !c.id) return; const hoy = t => t && diaDe(Number(t)) === dia ? Number(t) : 0; m.set(c.id, Math.max(hoy(c.ultimaSubida), Number(c.pendientes) ? 0 : hoy(c.visto))); }); return m;
+}
+const binsE = n => { const b = bpb(), c = Math.floor(n / b), r = n % b; return `${c} ${c === 1 ? 'bin' : 'bins'}${r ? ` + ${r} band.` : ''}`; };
+const txtRitmo = f => { const d = (1 - f) * 100; return Math.abs(d) < 1 ? 'se mantuvo' : (d > 0 ? 'bajó ' : 'subió ') + Math.round(Math.abs(d)) + ' %'; };
+// Para Reportes y el tablero: pesadas de hoy, subidas de cada celular y días anteriores (acumulado por hora)
+function estimHoy(ps, hist, llen) {
+  const hoy = hoyIso(); if (!ps.length || ps.some(p => p.dia !== hoy)) return null;
+  return estimarCierre({ ps, ahora: Date.now(), minDe: minutoDia, aLa: aLaHoraRep, subidas: subidasDe(celulares, hoy, hoyIsoDe), horas: horasEstim(aj().estimHoras), hist: (hist || []).filter(h => h && h.dia < hoy), llen });
+}
+const histTemporada = () => Object.values(liqRes || {}).filter(r => r && r.porHora && Number(r.kg) > 0);
+function htmlEstim(E) {
+  if (!E) return '';
+  if (E.temprano) return '<div class="nota" style="margin:0 0 8px">🔮 La estimación del cierre aparece después de 20 minutos de cosecha.</div>';
+  const u = E.filas[E.filas.length - 1];
+  return `<div style="background:#fff;border:1px solid var(--borde);border-radius:10px;padding:8px 10px;margin:0 0 8px"><div class="nota" style="margin:0">🔮 <b>Estimación</b> · ritmo de la última hora <b>${fmtKg(E.rK, 0)} kg/h</b> (${fmtKg(E.rN, 0)} bandejas/h)${E.nHist ? `, bajando como en ${E.nHist} ${E.nHist === 1 ? 'día anterior' : 'días anteriores'}` : ''}</div>
+    <div style="overflow-x:auto"><table style="margin-top:4px;width:100%"><thead><tr><th>Hasta las</th><th class="n">Kilos</th><th class="n">Bins</th><th class="n">Bandejas</th></tr></thead><tbody>
+    ${E.filas.map((f, i) => `<tr${i === E.filas.length - 1 ? ' style="font-weight:800"' : ''}><td>${esc(f.h)}${i === E.filas.length - 1 ? ' · término' : ''}</td><td class="n">≈ ${fmtKg(f.kg, 0)}</td><td class="n">${esc(binsE(f.n))}</td><td class="n">${fmtKg(f.n, 0)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="nota" style="margin:4px 0 0">${E.nHist ? `En los días anteriores, desde esta hora hasta las ${esc(u.h)} el ritmo ${txtRitmo(u.factor)} (gente que se va, cansancio); sin bajar serían ${fmtKg(u.kgLin, 0)} kg.` : 'Todavía no hay días anteriores para ver cómo baja el ritmo más tarde: se supone el mismo ritmo de la última hora.'}${E.pK >= 1 ? ` Incluye ≈ ${fmtKg(E.pK, 0)} kg que los celulares probablemente pesaron y todavía no suben.` : ''}${esAdmin() ? ' <a href="#" onclick="cambiarEstimHoras();return false">✏️ Horas</a>' : ''}</div></div>`;
+}
+function cambiarEstimHoras() {
+  if (!esAdmin()) return;
+  const v = prompt('¿A qué horas estimar los kilos y bins? (la última es el término de la cosecha)', horasEstim(aj().estimHoras).join(', ')); if (v == null) return;
+  const l = [...new Set(v.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean))];
+  const malas = l.filter(s => hm2min(s) == null); if (malas.length || !l.length) { toast('Escribe las horas así: 12:30, 13:30, 14:00'); return; }
+  const h = l.map(s => { const m = hm2min(s); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }).sort();
+  guardarCfg({ ajustes: Object.assign({}, cfgC.ajustes, { estimHoras: h }) }, 'Estimación a las ' + h.join(', ')); cfgC.ajustes.estimHoras = h;
+  try { pintarReporte(); } catch (e) {} try { pintarTablero(); } catch (e) {}
+}
+function estimPdf(d, E) {
+  if (!E || !E.filas) return; const u = E.filas[E.filas.length - 1];
+  d.setFont('helvetica', 'bold'); d.setFontSize(9.5); d.setTextColor(20);
+  d.text(d.splitTextToSize(`Estimación: ${E.filas.map(f => `${f.h} ~ ${fmtKg(f.kg, 0)} kg (${binsE(f.n)})`).join(' · ')}`, d.internal.pageSize.getWidth() - 72), 36, d.__y);
+  d.setFont('helvetica', 'normal'); d.setFontSize(7.5); d.setTextColor(110);
+  d.text(d.splitTextToSize(`Ritmo de la última hora ${fmtKg(E.rK, 0)} kg/h${E.nHist ? `; en ${E.nHist} ${E.nHist === 1 ? 'día anterior' : 'días anteriores'}, desde esta hora hasta las ${u.h} el ritmo ${txtRitmo(u.factor)} (sin bajar serían ${fmtKg(u.kgLin, 0)} kg)` : '; sin días anteriores, se supone el mismo ritmo'}${E.pK >= 1 ? `. Incluye ~${fmtKg(E.pK, 0)} kg pesados y aún no subidos` : ''}.`, d.internal.pageSize.getWidth() - 72), 36, d.__y + 11);
+  d.setTextColor(20); d.__y += 30;
 }
 function kpisRep(R) {
   return [[R.varios ? 'Kilos cosechados (período)' : 'Kilos cosechados', fmtKg(R.kg) + ' kg'], [R.varios ? 'Promedio por persona/día' : 'Promedio por persona', fmtKg(R.prom, 1) + ' kg'], ['Llenado de bandeja', R.llenado != null ? fmtMin(R.llenado) + ' min' : '—'], ['Kg por bandeja', fmtKg(R.kgBandeja) + ' kg'], ['Kg por hora cosechada', R.kgHora != null ? fmtKg(R.kgHora, 1) + ' kg' : '—']];
@@ -2504,7 +2573,7 @@ function pintarReporte() {
   const tabla = (cab, filas) => `<div style="overflow-x:auto;margin-top:8px"><table><thead><tr>${cab.map(c => `<th${c[0] === '>' ? ' class="n"' : ''}>${esc(c.replace(/^>/, ''))}</th>`).join('')}</tr></thead><tbody>${filas.join('')}</tbody></table></div>`;
   const R = ps.length ? resumenRep(ps) : null;
   $('repRes').innerHTML = `<div class="aviso ${ps.length ? 'verde' : 'amarillo'}" style="margin-bottom:6px"><b>${fmtKg(kg)} kg netos</b> · ${ps.length} entregas · ${g.length} cosecheros<br><span style="font-size:12px">${esc(descFiltros())}${anul ? ` · ${anul} anuladas no suman` : ''}${rep.sinApp ? ' · <b>sin señal: solo lo de este celular</b>' : ''}</span></div>`
-    + (R ? htmlKpis(R) : '') + (R ? htmlGrafsPeriodo(ps) : '') + htmlCelRep() + (R ? htmlResumenRep(R) : '')
+    + (R ? htmlKpis(R) : '') + (R && rep.d1 === rep.d2 && !rep.sinApp ? htmlEstim(estimHoy(ps, rep.hist, R.llenado)) : '') + (R ? htmlGrafsPeriodo(ps) : '') + htmlCelRep() + (R ? htmlResumenRep(R) : '')
     + (dias.length > 1 ? '<b>Por día</b>' + tabla(['Día', '>Entregas', '>Bins', '>Cosecheros', '>Kilos', '>Kg/hora'], dias.map(x => `<tr><td>${esc(diaSem(x.k))}</td><td class="n">${x.n}</td><td class="n">${esc(binsCorto(x.n))}</td><td class="n">${x.cos.size}</td><td class="n"><b>${fmtKg(x.kg)}</b></td><td class="n">${R ? fmtKgh(R.horas.dia(x.k).kgh) : '—'}</td></tr>`)) : '')
     + (cua.length ? '<div style="margin-top:10px"><b>Por cuartel</b></div>' + tabla(['Cuartel · variedad', '>Entregas', '>Kilos'], cua.map(x => `<tr><td>${esc(x.k)}</td><td class="n">${x.n}</td><td class="n"><b>${fmtKg(x.kg)}</b></td></tr>`)) : '')
     + (g.length ? `<div style="margin-top:10px"><b>Kilos por cosechero</b> <span class="nota">(ordenado por ${esc(ORDENES[orden])}; toca uno para ver solo el suyo)</span></div>` + tabla(['>N°', 'Cosechero', 'Cuadrilla', '>Entregas', '>Kilos', '>Kg/hora', '>Prom. entre', 'Faltas'],
@@ -2686,7 +2755,7 @@ function pdfResumen(J) {
   const orden = ordenRep(), ps = filtrarRep(), g = ordenarGrupos(agrupar(ps), orden), kg = ps.reduce((a, p) => a + p.neto, 0);
   if (!ps.length) { toast('No hay pesadas con estos filtros'); return null; }
   const d = nuevoPdf(J, 'Resumen de kilos', descFiltros() + ` · ${fmtKg(kg)} kg netos · ${ps.length} entregas · ${g.length} cosecheros · ordenado por ${ORDENES[orden]}`), R = resumenRep(ps);
-  kpisPdf(d, R); celularesPdf(d); resumenPdf(d, R);
+  kpisPdf(d, R); if (rep.d1 === rep.d2 && !rep.sinApp) estimPdf(d, estimHoy(ps, rep.hist, R.llenado)); celularesPdf(d); resumenPdf(d, R);
   const dias = sumar(ps, p => p.dia).sort((a, b) => a.k < b.k ? -1 : 1);
   if (dias.length > 1) { seccionPdf(d, 'Por día'); tablaPdf(d, ['Día', 'Entregas', 'Bins', 'Cosecheros', 'Kilos netos', 'Kg por hora'], dias.map(x => [diaSem(x.k), x.n, binsCorto(x.n), x.cos.size, fmtKg(x.kg), fmtKgh(R.horas.dia(x.k).kgh)]).concat([filaTotal(['Total', ps.length, binsCorto(ps.length), g.length, fmtKg(kg), fmtKgh(R.kgHora)])]), { columnStyles: der([1, 2, 3, 4, 5]) }); }
   seccionPdf(d, 'Por cuartel');
@@ -5655,7 +5724,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
