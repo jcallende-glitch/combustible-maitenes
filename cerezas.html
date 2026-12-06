@@ -647,7 +647,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.69';
+const VERSION = '3.70';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -4532,8 +4532,251 @@ function datosCalidad(d1, d2) {
   const dias = [...new Set(recs.map(x => x._dia).concat(procs.map(x => x._dia)))].sort();
   const porDia = dias.map(d => { const l = recs.filter(x => x._dia === d), lp = procs.filter(x => x._dia === d), c = liqClima.d[d] || {}, cos = cosechadoDia(d), dc = distL(l, 'calibres');
     return { dia: d, l, lp, kg: l.reduce((a, x) => a + x._kg, 0), cal: dc.W ? Object.fromEntries(dc.L.map(z => [z.k, z.p])) : null, may: dc.W ? oMayor(dc.L) : null, kgCal: l.filter(x => (x.calidad.calibres || []).length).reduce((a, x) => a + x._kg, 0), nota: wav(l, x => x.calidad.nota), exp: wav(l, x => x.calidad.pctExpEst), real: wav(lp, expReal), buenos: wav(l, x => x.calidad.buenos), cond: wav(l, x => x._m.defCond), jmas: wav(l, x => x._m.jmas), brix: wav(l, x => x._m.brix), tp: wav(l, x => tReal(x.calidad.tPulpa)),
-      blando: wav(l, x => blandoDe(x.calidad)), def: Object.fromEntries(topDef.map(n => [n, wav(l, x => defDe(x.calidad, n))])), lluvia: lluviaDe(d), lluvia3: lluvia3(d), clima: c, cos, kgBand: cos && cos.n ? cos.kg / cos.n : null, sobre: liqSobre[d] != null ? liqSobre[d] : null, hidro: l.filter(x => x.calidad.hidro === true).length }; });
-  return { todos, sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia, calMay: oMayor(calD), umb: umbralesCal(calD) };
+      blando: wav(l, x => blandoDe(x.calidad)), def: Object.fromEntries(topDef.map(n => [n, wav(l, x => defDe(x.calidad, n))])), lluvia: lluviaDe(d), lluvia3: lluvia3(d), clima: c, cos, kgBand: cos && cos.n ? cos.kg / cos.n : null, sobre: liqSobre[d] != null ? liqSobre[d] : null, hidro: l.filter(x => x.calidad.hidro === true).length,
+      firme: wav(l, x => x._m.firme), col: (z => z.W ? Object.fromEntries(z.L.map(y => [y.k, y.p])) : null)(distL(l, 'color')), defA: Object.fromEntries(defs.map(z => [z.k, wav(l, x => defDe(x.calidad, z.k))])),
+      tmax: c.tmax != null && isFinite(c.tmax) ? Number(c.tmax) : null, kgP: lp.reduce((a, x) => a + x._kg, 0),
+      diasProc: (v => v.length ? promL(v) : null)(lp.filter(x => x.fecha && x.fecha >= d).map(x => Math.round((Date.parse(x.fecha + 'T12:00:00') - Date.parse(d + 'T12:00:00')) / 864e5))) }; });
+  return { todos, sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia, calMay: oMayor(calD), umb: umbralesCal(calD), fn: { blandoDe, defDe, expReal } };
+}
+// ── 📈 Análisis objetivo de la calidad (JC, 06-12-2026: "mucho bla bla y poca conclusión comparativa… analizar cómo evoluciona
+//    día a día la firmeza, la curva de calibre, el color, los daños… los procesos: si tienen sentido con lo que se veía en el huerto
+//    y en las recepciones de esos días… deducir cómo estarán los siguientes procesos, extrapolar y estimar"; "los daños importantes
+//    que hacen bajar el % exportable, ir revisando si van a la baja o al alza"; "la app debe aprender los parámetros para saber
+//    dónde analizar, y qué está correcto y qué no"). Todo se calcula aquí, sin IA; la IA recibe estos números ya hechos.
+//    Rangos de referencia iniciales para Lapins (ajustables en ⚙️): °Brix 18 o más y color óptimo rojo caoba (riesgo de
+//    sobremadurez en caoba oscuro), según la ficha de variedades de Frutas de Chile; lo demás es un punto de partida. ──
+const COLOR_GRUPO_DEF = k => /negr|oscur/i.test(k) ? 'osc' : /caoba/i.test(k) ? 'obj' : 'cla';
+const grupoColor = k => ((cfgC.ajustes || {}).colorGrupo || {})[k] || COLOR_GRUPO_DEF(k);
+const TXT_GCOL = { cla: 'Claro (le falta color)', obj: 'Objetivo (rojo caoba a caoba)', osc: 'Oscuro (sobremaduro)' };
+const rangoDanoDef = n => /pudric|hongo|botrytis|moho|rhizopus/i.test(n) ? [0.5, 1.5] : /partid|raja|pitting|machuc|golpe/i.test(n) ? [3, 6] : [2, 5];
+const promL = l => l.length ? l.reduce((a, v) => a + v, 0) / l.length : null;
+const desvL = l => { if (l.length < 2) return 0; const m = promL(l); return Math.sqrt(l.reduce((a, v) => a + (v - m) ** 2, 0) / (l.length - 1)); };
+function corrL(xs, ys) {
+  const n = xs.length; if (n < 3) return null; const mx = promL(xs), my = promL(ys); let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; syy += (ys[i] - my) ** 2; }
+  return sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : null;
+}
+// La nota de la exportadora: la app aprende si más alta es mejor o peor, comparándola con el % exportable de cada lote
+function polNota(D) {
+  const l = D.recs.filter(x => x.calidad.nota != null && x.calidad.pctExpEst != null); if (l.length < 4) return 0;
+  const r = corrL(l.map(x => Number(x.calidad.nota)), l.map(x => Number(x.calidad.pctExpEst))); return r == null ? 0 : r > 0.3 ? 1 : r < -0.3 ? -1 : 0;
+}
+// Los indicadores que se siguen día a día. pol: 1 = más alto es mejor, -1 = más bajo es mejor, 0 = contexto.
+// b / m: desde dónde es bueno y desde dónde es malo (entre medio, alerta). ch: cambio mínimo que cuenta como "se movió".
+function metricasCal(D) {
+  const R = (cfgC.ajustes || {}).rangosCal || {}, L = [], ulD = D.porDia.filter(r => r.l.length).slice(-1)[0];
+  const add = (k, n, g, pol, b, m, f, o = {}) => { const u = R[k] || {}; L.push(Object.assign({ k, n, g, pol, f, u: '%', dec: 1, ch: 1.5, bDef: b, mDef: m, b: u.b != null ? Number(u.b) : b, m: u.m != null ? Number(u.m) : m }, o)); };
+  add('exp', '% exportable estimado', 'Exportable', 1, 85, 75, r => r.exp);
+  add('buenos', 'Frutos buenos', 'Exportable', 1, 85, 75, r => r.buenos);
+  add('cond', 'Defectos de condición', 'Exportable', -1, 5, 10, r => r.cond);
+  if (D.porDia.some(r => r.nota != null)) add('nota', 'Nota de la exportadora', 'Exportable', polNota(D), null, null, r => r.nota, { u: '', ch: 0.2 });
+  // Daños: los que más pesan en la temporada y los que aparecen fuerte en el último día
+  const imp = D.defs.filter((d, i) => i < 6 && d.p >= 0.2).map(d => d.k);
+  if (ulD) D.defs.forEach(d => { if (!imp.includes(d.k) && ((ulD.defA || {})[d.k] || 0) >= 1.5) imp.push(d.k); });
+  imp.forEach(n => { const [b, m] = rangoDanoDef(n), d = D.defs.find(x => x.k === n); add('d:' + n.toLowerCase(), n, 'Daños que bajan el exportable', -1, b, m, r => r.defA ? r.defA[n] : null, { ch: 0.5, dano: true, tipo: d.t, pTemp: d.p }); });
+  const RC = { J: [75, 55], '2J': [40, 20] };
+  D.umb.forEach(u => add('may:' + u, 'Calibre ' + txtMay(u), 'Calibre', 1, RC[u] ? RC[u][0] : null, RC[u] ? RC[u][1] : null, r => r.may ? r.may[u] : null, { cal: u }));
+  if (D.porDia.some(r => r.firme != null)) add('firme', 'Muy firme + firme', 'Firmeza', 1, 80, 65, r => r.firme);
+  if (D.porDia.some(r => r.blando != null)) add('blando', 'Blanda o sensitiva', 'Firmeza', -1, 5, 10, r => r.blando);
+  const colG = (r, g) => r.col ? Object.entries(r.col).filter(([k]) => grupoColor(k) === g).reduce((a, [, v]) => a + v, 0) : null;
+  if (D.colD.length) {
+    add('col:obj', 'Color ' + TXT_GCOL.obj.toLowerCase(), 'Color y madurez', 1, 70, 50, r => colG(r, 'obj'));
+    add('col:osc', 'Color ' + TXT_GCOL.osc.toLowerCase(), 'Color y madurez', -1, 10, 25, r => colG(r, 'osc'));
+    add('col:cla', 'Color ' + TXT_GCOL.cla.toLowerCase(), 'Color y madurez', -1, 15, 30, r => colG(r, 'cla'));
+  }
+  if (D.porDia.some(r => r.brix != null)) add('brix', '°Brix', 'Color y madurez', 1, 18, 16, r => r.brix, { u: '', ch: 0.4 });
+  if (D.porDia.some(r => r.tp != null)) add('tp', 'T° de pulpa en la recepción', 'Frío', -1, 12, 20, r => r.tp, { u: ' °C', ch: 1 });
+  add('lluvia3', 'Lluvia del día y 2 días antes', 'Huerto y clima', 0, null, null, r => r.lluvia3, { u: ' mm', ch: 2, ctx: true, sinTend: true });
+  add('tmax', 'T° máxima del día', 'Huerto y clima', 0, null, null, r => r.tmax, { u: '°', dec: 0, ch: 1.5, ctx: true });
+  add('kgBand', 'Kg por bandeja', 'Huerto y clima', 0, null, null, r => r.kgBand, { u: ' kg', dec: 2, ch: 0.05, ctx: true });
+  return L;
+}
+// Semáforo: 'b' bueno, 'a' alerta, 'm' malo (null si el indicador no tiene rango)
+const semafCal = (m, v) => v == null || !isFinite(v) || !m.pol || m.b == null || m.m == null || !isFinite(m.b) || !isFinite(m.m) ? null : m.pol > 0 ? (v >= m.b ? 'b' : v < m.m ? 'm' : 'a') : (v <= m.b ? 'b' : v > m.m ? 'm' : 'a');
+const vCal = (m, v) => v == null || !isFinite(v) ? '—' : m.u === '%' ? fmtPct(v) : fmtKg(v, m.dec) + m.u;
+const dCal = (m, d) => { if (d == null || !isFinite(d)) return ''; const dec = m.u === '%' ? 1 : (m.dec ?? 1), r = Math.round(Math.abs(d) * 10 ** dec) / 10 ** dec; return (r === 0 ? '±' : d > 0 ? '+' : '−') + (m.u === '%' ? fmtKg(r, 1) + ' pp' : fmtKg(r, dec) + m.u); };
+const lfCal = s => /^[A-ZÁÉÍÓÚÑ][a-záéíóúñ]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s;
+const TXT_JUI = { mejora: 'mejora', empeora: 'empeora', estable: 'estable', sube: 'sube', baja: 'baja' };
+const juicioCal = (m, d) => d == null || Math.abs(d) < m.ch ? 'estable' : !m.pol ? (d > 0 ? 'sube' : 'baja') : d * m.pol > 0 ? 'mejora' : 'empeora';
+const refCal = (m, largo) => m.b == null || m.m == null ? '' : largo ? (m.pol > 0 ? `bueno desde ${vCal(m, m.b)}, malo bajo ${vCal(m, m.m)}` : `bueno hasta ${vCal(m, m.b)}, malo sobre ${vCal(m, m.m)}`) : (m.pol > 0 ? '≥ ' : '≤ ') + vCal(m, m.b);
+function evolMet(m, P) {
+  const pts = P.map(r => ({ dia: r.dia, v: m.f(r), kg: r.kg })).filter(p => p.v != null && isFinite(p.v)); if (!pts.length) return null;
+  const n = pts.length, ult = pts[n - 1], ant = n > 1 ? pts[n - 2] : null, prev = pts.slice(Math.max(0, n - 4), n - 1);
+  const p3 = prev.length ? promL(prev.map(p => p.v)) : null, W = pts.reduce((a, p) => a + (p.kg || 1), 0), temp = pts.reduce((a, p) => a + p.v * (p.kg || 1), 0) / W;
+  // Tendencia: pendiente por día de calendario con los últimos 5 días con dato, y lo que daría el día siguiente si sigue igual
+  const ul = pts.slice(-5), x0 = Date.parse(ul[0].dia + 'T12:00:00'), xs = ul.map(p => Math.round((Date.parse(p.dia + 'T12:00:00') - x0) / 864e5));
+  let pend = null, proy = null;
+  if (ul.length >= 3) { const mx = promL(xs), my = promL(ul.map(p => p.v)); let sxy = 0, sxx = 0; ul.forEach((p, i) => { sxy += (xs[i] - mx) * (p.v - my); sxx += (xs[i] - mx) ** 2; });
+    if (sxx > 0) { pend = sxy / sxx; proy = my + pend * (xs[xs.length - 1] + 1 - mx); proy = m.u === '%' ? Math.min(100, Math.max(0, proy)) : Math.max(0, proy); } }
+  let racha = 0, sg = 0; for (let i = n - 1; i > 0; i--) { const dd = pts[i].v - pts[i - 1].v, s = Math.abs(dd) < m.ch / 2 ? 0 : Math.sign(dd); if (!s || (sg && s !== sg)) break; sg = s; racha++; }
+  const dAnt = ant ? ult.v - ant.v : null, dP3 = p3 != null && n > 2 ? ult.v - p3 : dAnt;
+  const mejor = m.pol ? pts.reduce((a, p) => !a || (m.pol > 0 ? p.v > a.v : p.v < a.v) ? p : a, null) : null, peor = m.pol ? pts.reduce((a, p) => !a || (m.pol > 0 ? p.v < a.v : p.v > a.v) ? p : a, null) : null;
+  return Object.assign({}, m, { pts, ult, ant, dAnt, p3, dP3, pend, proy, racha: racha * sg, juicio: juicioCal(m, dP3), temp, mejor, peor, est: semafCal(m, ult.v), estT: semafCal(m, temp), nMalo: pts.filter(p => semafCal(m, p.v) === 'm').length });
+}
+// Procesos: ¿calzan con lo estimado en la recepción y con lo que se vio en el huerto? Y pronóstico de los que faltan.
+function procVsRec(D, filas) {
+  const P = D.porDia, kgBT = promL(P.map(r => r.kgBand).filter(v => v != null)), mb = filas.find(f => f.k === 'blando'), dpT = promL(P.map(r => r.diasProc).filter(v => v != null));
+  const ctx = r => { const c = [];
+    if (r.lluvia3 >= 5) c.push({ t: `lluvia ${fmtKg(r.lluvia3, 1)} mm (día y 2 antes)`, mal: true });
+    if (r.tmax >= 30) c.push({ t: `${Math.round(r.tmax)}° de máxima`, mal: true });
+    if (mb && r.blando != null && mb.b != null && r.blando > mb.b) c.push({ t: `blanda o sensitiva ${fmtPct(r.blando)}`, mal: mb.m != null && r.blando > mb.m });
+    if (r.kgBand && kgBT && r.kgBand > kgBT + 0.08) c.push({ t: `bandejas más llenas (${fmtKg(r.kgBand, 2)} kg vs ${fmtKg(kgBT, 2)})`, mal: true });
+    if (r.sobre > 0) c.push({ t: `${r.sobre} ${r.sobre === 1 ? 'sobrepeso' : 'sobrepesos'}`, mal: r.sobre >= 3 });
+    if (r.tp != null && r.tp > 20) c.push({ t: `pulpa a ${fmtKg(r.tp, 1)} °C${r.l.length && !r.hidro ? ' sin hidroenfriado' : ''}`, mal: true });
+    if (r.diasProc != null && dpT != null && r.diasProc >= Math.max(4, dpT + 1.5)) c.push({ t: `${Math.round(r.diasProc)} días hasta el proceso (lo normal ${fmtKg(dpT, 0)})`, mal: true });
+    const td = Object.entries(r.defA || {}).filter(([, v]) => v != null).sort((a, b) => b[1] - a[1])[0]; if (td && td[1] >= 1) c.push({ t: `${td[0]} ${fmtPct(td[1])} en recepción`, mal: td[1] >= 3 });
+    return c; };
+  const pares = P.filter(r => r.exp != null && r.real != null).map(r => ({ r, dia: r.dia, est: r.exp, real: r.real, dif: r.real - r.exp, kg: r.kg, kgP: r.kgP, ctx: ctx(r) }));
+  const n = pares.length, difs = pares.map(p => p.dif), sesgo = n ? promL(difs) : null, sd = n > 1 ? desvL(difs) : null, mn = n ? Math.min(...difs) : null, mx = n ? Math.max(...difs) : null;
+  pares.forEach((p, i) => { if (n >= 3) { const o = difs.filter((_, j) => j !== i), mo = promL(o); p.vsOtros = p.dif - mo; p.raro = Math.abs(p.vsOtros) > Math.max(4, 2 * desvL(o)); } else p.raro = Math.abs(p.dif) > 8; });
+  const cor = n >= 3 ? corrL(pares.map(p => p.est), pares.map(p => p.real)) : null, cl = v => Math.min(100, Math.max(0, v));
+  const pend = P.filter(r => r.l.length && r.exp != null && r.real == null).map(r => {
+    const o = { r, dia: r.dia, est: r.exp, kg: r.kg, ctx: ctx(r), pred: null }; if (!n) return o;
+    o.pred = cl(r.exp + sesgo); o.lo = cl(n >= 2 ? r.exp + mn : r.exp + sesgo - 3); o.hi = cl(n >= 2 ? r.exp + mx : r.exp + sesgo + 3); o.kgExp = r.kg * o.pred / 100; return o; });
+  return { pares, n, sesgo, sd, mn, mx, cor, pend };
+}
+// Qué separa a los lotes objetados por la exportadora de los aprobados (así la app "aprende" dónde pone el límite)
+function objVsApr(D, filas) {
+  const ob = D.recs.filter(x => /objet|rechaz/i.test(x.calidad.estado || '')), ap = D.recs.filter(x => (x.calidad.estado || '').trim() && !/objet|rechaz/i.test(x.calidad.estado));
+  if (!ob.length || !ap.length) return null;
+  const F = D.fn, lm = [['% exportable estimado', x => x.calidad.pctExpEst, 1], ['Frutos buenos', x => x.calidad.buenos, 1], ['Defectos de condición', x => x._m.defCond, -1], ['Muy firme + firme', x => x._m.firme, 1], ['Blanda o sensitiva', x => F.blandoDe(x.calidad), -1], ['Calibre J o mayor', x => x._m.jmas, 1], ['°Brix', x => x._m.brix, 1, ''], ['T° de pulpa', x => tReal(x.calidad.tPulpa), -1, ' °C'], ...filas.filter(f => f.dano).map(f => [f.n, x => F.defDe(x.calidad, f.n), -1])];
+  const media = (l, f) => { const v = l.map(f).filter(v => v != null && isFinite(v)); return v.length ? promL(v) : null; };
+  const rows = lm.map(([n, f, pol, u = '%']) => { const a = media(ob, f), b = media(ap, f); if (a == null || b == null) return null; return { n, ob: a, ap: b, d: a - b, pol, u, dec: 1, peso: Math.abs(a - b) / Math.max(1, Math.abs(b)) }; }).filter(Boolean);
+  return { nOb: ob.length, nAp: ap.length, rows, sep: rows.filter(r => r.d * r.pol < 0 && Math.abs(r.d) >= (r.u === '%' ? 1.5 : 0.5)).sort((a, b) => b.peso - a.peso) };
+}
+function analisisCalidad(D) {
+  const P = D.porDia.filter(r => r.l.length), filas = metricasCal(D).map(m => evolMet(m, P)).filter(Boolean);
+  const A = { dias: P.map(r => r.dia), filas, proc: procVsRec(D, filas), objApr: objVsApr(D, filas) };
+  A.hechos = hechosCal(A); return A;
+}
+// "Lo que dicen los números": frases cortas, todas comparativas y con cifras
+function hechosCal(A) {
+  const H = [], F = k => A.filas.find(f => f.k === k), dl = d => diaSem(d), EST = { b: 'bien', a: 'en alerta', m: 'mal' };
+  const rach = f => Math.abs(f.racha) >= 2 ? ` · lleva ${Math.abs(f.racha)} días ${f.racha > 0 ? 'subiendo' : 'bajando'}` : '';
+  const vs = f => [f.ant ? `${dCal(f, f.dAnt)} vs el ${dl(f.ant.dia)}` : '', f.pts.length > 2 && f.p3 != null ? `${dCal(f, f.dP3)} vs el promedio de los ${Math.min(3, f.pts.length - 1)} días anteriores` : ''].filter(Boolean).join(' y ');
+  const e = F('exp');
+  if (e) H.push(`**% exportable estimado: ${vCal(e, e.ult.v)}** en lo cosechado el ${dl(e.ult.dia)}${vs(e) ? ': ' + vs(e) : ''}${rach(e)}. ${e.est ? `Está ${EST[e.est]} (${refCal(e, true)}).` : ''} Temporada: ${vCal(e, e.temp)}.`);
+  // Qué está bien y qué no en el último día
+  const conR = A.filas.filter(f => f.est && f.ult.dia === A.dias[A.dias.length - 1]), malos = conR.filter(f => f.est === 'm'), alerta = conR.filter(f => f.est === 'a'), bien = conR.filter(f => f.est === 'b');
+  if (conR.length) H.push(`**Último día (${dl(A.dias[A.dias.length - 1])})** · ${malos.length ? `mal: ${malos.map(f => `${lfCal(f.n)} ${vCal(f, f.ult.v)} (${f.pol > 0 ? 'mín.' : 'máx.'} ${vCal(f, f.m)})`).join(', ')}` : 'nada fuera de rango'}${alerta.length ? ` · en alerta: ${alerta.map(f => `${lfCal(f.n)} ${vCal(f, f.ult.v)}`).join(', ')}` : ''}${bien.length ? ` · bien: ${bien.map(f => lfCal(f.n)).join(', ')}` : ''}.`);
+  // Daños
+  const dn = A.filas.filter(f => f.dano).sort((a, b) => b.pTemp - a.pTemp);
+  if (dn.length) {
+    const p = dn[0], mov = dn.filter(f => f.juicio !== 'estable'), quietos = dn.filter(f => f.juicio === 'estable'), nuevo = dn.filter(f => f.pTemp < 0.5 && f.ult.v >= 1.5 && f.ult.dia === A.dias[A.dias.length - 1]);
+    const tj = f => f.juicio === 'empeora' ? 'al alza' : 'a la baja';
+    H.push(`**El daño que más baja el exportable es ${lfCal(p.n)}** (${vCal(p, p.pTemp)} promedio de la temporada; peor día ${dl(p.peor.dia)} con ${vCal(p, p.peor.v)}). Último día: ${vCal(p, p.ult.v)}${p.pts.length > 1 ? ` (${dCal(p, p.dP3)} vs días anteriores)` : ''} → ${p.juicio === 'estable' ? 'estable' : tj(p)}${p.pend != null && Math.abs(p.pend) >= p.ch / 2 ? `, ${dCal(p, p.pend)} por día` : ''}.`);
+    const otros = mov.filter(f => f !== p && !nuevo.includes(f)).slice(0, 4);
+    if (otros.length) H.push(`**Daños que se movieron:** ${otros.map(f => `${lfCal(f.n)} ${tj(f)} (${vCal(f, f.ult.v)}, ${dCal(f, f.dP3)})`).join(' · ')}${quietos.filter(f => f !== p).length ? `. Estables: ${quietos.filter(f => f !== p).map(f => lfCal(f.n)).join(', ')}` : ''}.`);
+    nuevo.forEach(f => H.push(`**Apareció ${lfCal(f.n)}:** ${vCal(f, f.ult.v)} el ${dl(f.ult.dia)}, cuando en la temporada promediaba ${vCal(f, f.pTemp)}.`));
+  }
+  // Calibre
+  const cs = A.filas.filter(f => f.cal && (f.cal === 'J' || f.cal === '2J' || f.cal === '3J'));
+  if (cs.length && cs[0].pts.length > 1) { const s = cs.reduce((a, f) => a + Math.sign(f.dP3 || 0) * (Math.abs(f.dP3 || 0) >= f.ch ? 1 : 0), 0);
+    H.push(`**Calibre:** ${cs.map(f => `${txtMay(f.cal)} ${vCal(f, f.ult.v)} (${dCal(f, f.dP3)})`).join(', ')} vs los días anteriores → ${s > 0 ? 'viene más grande' : s < 0 ? 'viene más chica' : 'estable'}${cs[0].pend != null && Math.abs(cs[0].pend) >= cs[0].ch / 2 ? ` (${txtMay(cs[0].cal)} ${dCal(cs[0], cs[0].pend)} por día)` : ''}.`); }
+  // Firmeza
+  const fi = F('firme'), bl = F('blando');
+  if ((fi || bl) && (fi || bl).pts.length > 1) { const s = (fi && fi.juicio !== 'estable' ? (fi.juicio === 'mejora' ? 1 : -1) : 0) + (bl && bl.juicio !== 'estable' ? (bl.juicio === 'mejora' ? 1 : -1) : 0);
+    H.push(`**Firmeza:** ${[fi && `muy firme + firme ${vCal(fi, fi.ult.v)} (${dCal(fi, fi.dP3)})`, bl && `blanda o sensitiva ${vCal(bl, bl.ult.v)} (${dCal(bl, bl.dP3)})`].filter(Boolean).join(', ')} → ${s > 0 ? 'se está afirmando' : s < 0 ? 'se está ablandando' : 'estable'}.`); }
+  // Color y °Brix
+  const co = F('col:obj'), cd = F('col:osc'), cc = F('col:cla'), bx = F('brix');
+  if ((co || bx) && (co || bx).pts.length > 1) { const mad = (cd && cd.juicio === 'empeora') || (cc && cc.juicio === 'mejora') ? 'viene más madura (más oscura)' : (cc && cc.juicio === 'empeora') || (cd && cd.juicio === 'mejora') ? 'viene más clara (le falta color)' : 'estable';
+    H.push(`**Color y madurez:** ${[co && `color objetivo ${vCal(co, co.ult.v)} (${dCal(co, co.dP3)})`, cd && cd.ult.v >= 1 && `oscuro ${vCal(cd, cd.ult.v)} (${dCal(cd, cd.dP3)})`, cc && cc.ult.v >= 1 && `claro ${vCal(cc, cc.ult.v)} (${dCal(cc, cc.dP3)})`, bx && `°Brix ${vCal(bx, bx.ult.v)} (${dCal(bx, bx.dP3)})`].filter(Boolean).join(', ')} → ${mad}.`); }
+  // Procesos
+  const pr = A.proc;
+  if (pr.n) {
+    H.push(`**Procesos vs recepción:** ${pr.n} ${pr.n === 1 ? 'día de cosecha con proceso' : 'días de cosecha con proceso'}; el exportable real sale ${Math.abs(pr.sesgo) < 1 ? 'parecido al' : `en promedio ${fmtKg(Math.abs(pr.sesgo), 1)} pp ${pr.sesgo < 0 ? 'bajo' : 'sobre'} el`} estimado de la recepción${pr.n > 1 ? ` (de ${dCal({ u: '%' }, pr.mn)} a ${dCal({ u: '%' }, pr.mx)})` : ''}${pr.cor != null ? (pr.cor >= 0.5 ? '. El orden calza: los días con peor recepción también salieron peor en el proceso' : pr.cor < 0.2 ? '. Ojo: el orden no calza, la recepción no está anticipando bien qué días salen peor' : '') : ''}.`);
+    pr.pares.filter(p => p.raro).forEach(p => H.push(`**No calza el ${dl(p.dia)}:** recepción ${fmtPct(p.est)} → proceso ${fmtPct(p.real)} (${dCal({ u: '%' }, p.dif)}${p.vsOtros != null ? `, ${fmtKg(Math.abs(p.vsOtros), 1)} pp ${p.vsOtros < 0 ? 'peor' : 'mejor'} que lo normal` : ''}). ${p.ctx.length ? 'Ese día: ' + p.ctx.map(c => c.t).join(', ') + '.' : 'Sin nada raro en el huerto ni en la recepción: revisar el proceso.'}`));
+  } else if (A.dias.length) H.push('**Procesos:** todavía no hay procesos con % exportable para compararlos con las recepciones.');
+  if (pr.pend.length) {
+    const pp = pr.pend.slice(-5);
+    if (pr.n) { const kg = pr.pend.reduce((a, p) => a + (p.kgExp || 0), 0);
+      H.push(`**Lo que deberían dar los procesos que faltan** (estimado de recepción ${pr.sesgo < 0 ? '−' : '+'} ${fmtKg(Math.abs(pr.sesgo), 1)} pp, lo que se ha visto hasta ahora): ${pp.map(p => `${dl(p.dia)} ≈ ${fmtPct(p.pred)} (${fmtPct(p.lo)}–${fmtPct(p.hi)})`).join(' · ')}${pr.pend.length > 1 ? ` · en total ≈ ${fmtKg(kg, 0)} kg exportables de ${fmtKg(pr.pend.reduce((a, p) => a + p.kg, 0), 0)} kg recibidos` : ` · ≈ ${fmtKg(kg, 0)} kg exportables`}.${pp.some(p => p.ctx.some(c => c.mal)) ? ` Con riesgo de salir peor: ${pp.filter(p => p.ctx.some(c => c.mal)).map(p => `${dl(p.dia)} (${p.ctx.filter(c => c.mal).slice(0, 2).map(c => c.t).join(', ')})`).join('; ')}.` : ''}`);
+    } else H.push(`**Procesos que faltan (${pr.pend.length}):** sin procesos anteriores para calibrar; por ahora se espera cerca del estimado de la recepción (${pp.map(p => `${dl(p.dia)} ${fmtPct(p.est)}`).join(' · ')}).`);
+  }
+  // Si sigue la tendencia
+  const py = ['exp', ...(dn.length ? [dn[0].k] : []), 'may:2J', 'firme', 'blando'].map(F).filter(f => f && f.proy != null && f.pend != null && Math.abs(f.pend) >= f.ch / 2 && f.pts.length >= 3);
+  if (py.length) H.push(`**Si sigue la tendencia** de los últimos días, la próxima cosecha vendría con: ${py.map(f => `${lfCal(f.n).replace(/^calibre /, '')} ≈ ${vCal(f, f.proy)}`).join(', ')}. Es una extrapolación simple: sirve de alerta, no de dato.`);
+  // Objetados
+  const oa = A.objApr;
+  if (oa && oa.sep.length) H.push(`**La exportadora objetó ${oa.nOb} de ${oa.nOb + oa.nAp} lotes.** Lo que más los separa de los aprobados: ${oa.sep.slice(0, 3).map(r => `${lfCal(r.n)} ${vCal(r, r.ob)} vs ${vCal(r, r.ap)}`).join(', ')}.`);
+  return H;
+}
+const mdHecho = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+function htmlHechosCal(A) {
+  if (!A.hechos.length) return '';
+  return `<div class="tile" style="margin:8px 0;border-color:#C9B48A"><b>📌 Lo que dicen los números</b> <span class="nota">(calculado por la app, sin IA)</span>
+    <ul style="margin:6px 0 0;padding-left:18px;font-size:13.5px;line-height:1.45">${A.hechos.map(h => `<li style="margin-bottom:4px">${mdHecho(h)}</li>`).join('')}</ul>
+    <div class="nota" style="margin:4px 0 0">pp = puntos porcentuales. Bien, alerta y mal según los <a href="#" onclick="abrirRangosCal();return false">⚙️ rangos de referencia</a>.</div></div>`;
+}
+const COL_SEM = { b: 'background:#E6F4EB', a: 'background:#FEF3DC', m: 'background:#FDECEA;color:#9B1C1C;font-weight:700' };
+const COL_JUI = { mejora: 'color:var(--verde);font-weight:600', empeora: 'color:var(--rojo);font-weight:700', estable: 'color:var(--acero)', sube: 'color:var(--acero)', baja: 'color:var(--acero)' };
+const flechaCal = f => f.pend == null ? '' : Math.abs(f.pend) < f.ch / 4 ? '→' : f.pend > 0 ? '↗' : '↘';
+const tendCal = f => f.sinTend ? '' : f.pend == null ? (f.pts.length < 3 ? 'faltan días' : '') : `${flechaCal(f)} ${dCal(f, f.pend)}/día${Math.abs(f.racha) >= 2 ? ` · ${Math.abs(f.racha)} días seguidos` : ''}`;
+function htmlEvolCal(A) {
+  if (!A.dias.length) return '';
+  const dc = A.dias.slice(-4), grupos = [...new Set(A.filas.map(f => f.g))], nc = dc.length + 5, ab = $('cqEvol') ? $('cqEvol').open : true;
+  return `<details id="cqEvol" class="cqN" style="margin-top:8px"${ab ? ' open' : ''}><summary class="nota" style="cursor:pointer"><b>📈 Cómo viene día a día</b> (qué mejora, qué empeora y qué está bien o mal)</summary>
+    <div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th style="position:sticky;left:0;background:#fff">Indicador</th>${dc.map(d => `<th class="n">${esc(diaSem(d))}</th>`).join('')}<th class="n">vs día anterior</th><th class="n">vs 3 días antes</th><th>Tendencia</th><th>Bueno</th></tr></thead><tbody>
+    ${grupos.map(g => `<tr><td colspan="${nc}" style="background:#F6F2EE;font-weight:700"><span style="position:sticky;left:4px">${esc(g)}</span></td></tr>` + A.filas.filter(f => f.g === g).map(f => `<tr><td style="position:sticky;left:0;background:#fff;min-width:118px;max-width:150px">${esc(f.n)}${f.dano ? `<div class="nota" style="margin:0">${esc(f.tipo || '')} · ${vCal(f, f.pTemp)} en la temporada</div>` : ''}${f.pts.length > 1 && !f.sinTend ? `<div style="font-size:11.5px;${COL_JUI[f.juicio]}">${f.juicio === 'estable' ? '→' : f.dP3 > 0 ? '↗' : '↘'} ${TXT_JUI[f.juicio]}${f.juicio !== 'estable' ? ' ' + dCal(f, f.dP3) : ''}</div>` : ''}</td>${dc.map(d => { const p = f.pts.find(x => x.dia === d), s = p ? semafCal(f, p.v) : null; return `<td class="n" style="${s ? COL_SEM[s] : ''}">${p ? vCal(f, p.v) : '—'}</td>`; }).join('')}<td class="n" style="${COL_JUI[juicioCal(f, f.dAnt)]}">${dCal(f, f.dAnt)}</td><td class="n" style="${COL_JUI[f.juicio]}">${f.pts.length > 2 ? dCal(f, f.dP3) : ''}</td><td style="white-space:nowrap;${COL_JUI[f.juicio]}">${tendCal(f)}</td><td class="nota" style="white-space:nowrap">${esc(refCal(f))}</td></tr>`).join('')).join('')}
+    </tbody></table></div>
+    <div class="nota" style="margin:4px 0 0">Cada columna es un día de cosecha (lo recibido de ese día, ponderado por kilos). Verde = bien, amarillo = alerta, rojo = mal según los rangos de referencia. "vs 3 días antes" compara con el promedio de los 3 días anteriores; la tendencia es la pendiente de los últimos 5 días. pp = puntos porcentuales.</div>
+    <button class="btn chico" style="margin-top:6px" onclick="abrirRangosCal()">⚙️ Rangos de referencia</button></details>`;
+}
+function htmlProcCal(A) {
+  const pr = A.proc; if (!pr.n && !pr.pend.length) return '';
+  const ab = $('cqProc') ? $('cqProc').open : true, ctxH = c => '<span class="nota">Ese día: </span>' + (c.length ? c.map(x => x.mal ? `<b style="color:var(--rojo)">${esc(x.t)}</b>` : esc(x.t)).join(' · ') : '<span class="nota">nada fuera de lo normal en el huerto ni en la recepción</span>');
+  return `<details id="cqProc" class="cqN" style="margin-top:8px"${ab ? ' open' : ''}><summary class="nota" style="cursor:pointer"><b>🔮 Procesos: real vs recepción y pronóstico</b></summary>
+    <div style="margin-top:6px"><table style="width:100%;table-layout:fixed"><thead><tr><th style="width:24%">Día de cosecha</th><th class="n" style="width:17%">Kg recibidos</th><th class="n" style="width:18%">% exp. recepción</th><th class="n" style="width:21%">% exp. proceso</th><th class="n">Dife&shy;rencia</th></tr></thead><tbody>
+    ${pr.n ? `<tr><td colspan="5" style="background:#F6F2EE;font-weight:700">Con proceso</td></tr>` + pr.pares.map(p => `<tr><td style="white-space:nowrap;border-bottom:none">${esc(diaSem(p.dia))}</td><td class="n" style="border-bottom:none">${fmtKg(p.kg, 0)}</td><td class="n" style="border-bottom:none">${fmtPct(p.est)}</td><td class="n" style="border-bottom:none"><b>${fmtPct(p.real)}</b></td><td class="n" style="border-bottom:none;${p.raro ? 'color:var(--rojo);font-weight:700' : ''}">${dCal({ u: '%' }, p.dif)}${p.raro ? '<div style="font-size:11px">no calza</div>' : ''}</td></tr><tr><td colspan="5" style="font-size:12px;padding-top:0">${ctxH(p.ctx)}</td></tr>`).join('') : ''}
+    ${pr.pend.length ? `<tr><td colspan="5" style="background:#F6F2EE;font-weight:700">Faltan: lo que deberían dar <span class="nota" style="font-weight:400">(% y kg exportables)</span></td></tr>` + pr.pend.map(p => `<tr><td style="white-space:nowrap;border-bottom:none">${esc(diaSem(p.dia))}</td><td class="n" style="border-bottom:none">${fmtKg(p.kg, 0)}</td><td class="n" style="border-bottom:none">${fmtPct(p.est)}</td><td class="n" style="border-bottom:none">${p.pred != null ? `<i>≈ ${fmtPct(p.pred)}</i><div class="nota" style="margin:0;white-space:nowrap">${fmtPct(p.lo)}–${fmtPct(p.hi)}</div>` : '—'}</td><td class="n" style="border-bottom:none">${p.kgExp != null ? `<i>≈ ${fmtKg(p.kgExp, 0)} kg</i>` : ''}</td></tr><tr><td colspan="5" style="font-size:12px;padding-top:0">${ctxH(p.ctx)}</td></tr>`).join('') : ''}
+    </tbody></table></div>
+    <div class="nota" style="margin:4px 0 0">${pr.n ? `Diferencia típica proceso − recepción: ${dCal({ u: '%' }, pr.sesgo)}${pr.n > 1 ? ` (de ${dCal({ u: '%' }, pr.mn)} a ${dCal({ u: '%' }, pr.mx)})` : ''}. El pronóstico suma esa diferencia al estimado de la recepción; el rango usa la mejor y la peor diferencia vista. "No calza" = se aleja mucho de lo que pasa en los otros días.` : 'Cuando lleguen los primeros procesos, la app aprende cuánto se aleja el proceso de la recepción y pronostica los que faltan.'}</div></details>`;
+}
+function htmlObjCal(A) {
+  const oa = A.objApr; if (!oa) return ''; const ab = $('cqObj') ? $('cqObj').open : false;
+  return `<details id="cqObj" class="cqN" style="margin-top:8px"${ab ? ' open' : ''}><summary class="nota" style="cursor:pointer"><b>🚩 Qué separa los lotes objetados de los aprobados</b> (${oa.nOb} objetados, ${oa.nAp} aprobados)</summary>
+    <div style="overflow-x:auto;margin-top:6px"><table><thead><tr><th>Indicador</th><th class="n">Objetados</th><th class="n">Aprobados</th><th class="n">Diferencia</th></tr></thead><tbody>
+    ${oa.rows.slice().sort((a, b) => b.peso - a.peso).map(r => { const s = oa.sep.includes(r); return `<tr${s ? ' style="font-weight:700"' : ''}><td>${esc(r.n)}</td><td class="n"${s ? ' style="color:var(--rojo)"' : ''}>${vCal(r, r.ob)}</td><td class="n">${vCal(r, r.ap)}</td><td class="n">${dCal(r, r.d)}</td></tr>`; }).join('')}
+    </tbody></table></div><div class="nota" style="margin:4px 0 0">Promedio de los lotes de cada grupo. En negrita, lo que más los separa: ahí parece estar el límite de la exportadora. Úsalo para ajustar los ⚙️ rangos de referencia.</div></details>`;
+}
+// ⚙️ Rangos de referencia: desde dónde es bueno y desde dónde es malo cada indicador (y qué colores cuentan como objetivo)
+function abrirRangosCal() {
+  const D = datosCalidad(), A = analisisCalidad(D), M = metricasCal(D).filter(m => m.pol && !m.ctx), cats = D.colD.map(c => c.k), fv = v => v == null ? '' : String(v).replace('.', ',');
+  abrirHoja(`<h3>⚙️ Rangos de referencia</h3>
+    <div class="nota">Con estos rangos la app marca cada día en verde (bien), amarillo (alerta) o rojo (mal). Los iniciales son un punto de partida para Lapins (°Brix 18 o más y color rojo caoba, según la ficha de Frutas de Chile; calibre J = 28 mm o más). Ajústalos con lo que pide tu exportadora y con la tabla de lotes objetados.</div>
+    ${M.map(m => { const f = A.filas.find(x => x.k === m.k); return `<div style="border-top:1px solid var(--borde);margin-top:10px;padding-top:8px"><b>${esc(m.n)}</b> <span class="nota">· ${m.pol > 0 ? 'más alto es mejor' : 'más bajo es mejor'}${m.u === '%' ? ' · en %' : ''}</span>
+      ${f ? `<div class="nota" style="margin:2px 0 0">Tu temporada: ${vCal(f, f.temp)}${f.mejor && f.pts.length > 1 ? ` · mejor día ${esc(diaSem(f.mejor.dia))} ${vCal(f, f.mejor.v)} · peor ${esc(diaSem(f.peor.dia))} ${vCal(f, f.peor.v)}` : ''}</div>` : ''}
+      <div class="grid2"><div><label class="l">Bueno ${m.pol > 0 ? 'desde' : 'hasta'}</label><input type="text" inputmode="decimal" data-rk="${esc(m.k)}" data-rt="b" data-def="${m.bDef ?? ''}" value="${fv(m.b)}" placeholder="sin rango"></div><div><label class="l">Malo ${m.pol > 0 ? 'bajo' : 'sobre'}</label><input type="text" inputmode="decimal" data-rk="${esc(m.k)}" data-rt="m" data-def="${m.mDef ?? ''}" value="${fv(m.m)}" placeholder="sin rango"></div></div></div>`; }).join('')}
+    ${cats.length ? `<div style="border-top:1px solid var(--borde);margin-top:10px;padding-top:8px"><b>Colores</b><div class="nota">A qué grupo pertenece cada color de los informes.</div>${cats.map((k, i) => `<div class="fila" style="justify-content:space-between;gap:8px;margin-top:6px"><span>${esc(k)}</span><select data-col="${i}" style="max-width:60%">${['cla', 'obj', 'osc'].map(g => `<option value="${g}"${grupoColor(k) === g ? ' selected' : ''}>${TXT_GCOL[g]}</option>`).join('')}</select></div>`).join('')}</div>` : ''}
+    <div class="fila" style="margin-top:14px;flex-wrap:wrap"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn" onclick="guardarRangosCal(true)">Volver a los iniciales</button><button class="btn pri" onclick="guardarRangosCal()">Guardar</button></div>`);
+  abrirRangosCal._cats = cats;
+}
+function guardarRangosCal(reset) {
+  const R = {}, G = {}, num = s => { const t = String(s || '').trim().replace(',', '.'); return t === '' ? null : Number(t); };
+  if (!reset) {
+    let mal = '';
+    document.querySelectorAll('[data-rk]').forEach(i => { const v = num(i.value), def = i.dataset.def === '' ? null : Number(i.dataset.def); if (v != null && !isFinite(v)) mal = 'Revisa los números'; if (v === def || (v == null && def == null) || (v != null && !isFinite(v))) return; (R[i.dataset.rk] || (R[i.dataset.rk] = {}))[i.dataset.rt] = v; });
+    const M = metricasCal(datosCalidad()).filter(m => m.pol && !m.ctx);
+    M.forEach(m => { const o = R[m.k] || {}, b = 'b' in o ? o.b : m.bDef, x = 'm' in o ? o.m : m.mDef; if ((b == null) !== (x == null)) mal = `${m.n}: completa los dos valores o deja los dos vacíos`; else if (b != null && (m.pol > 0 ? b < x : b > x)) mal = `${m.n}: "bueno" tiene que ser ${m.pol > 0 ? 'mayor o igual' : 'menor o igual'} que "malo"`; });
+    if (mal) { toast(mal); return; }
+    const cats = abrirRangosCal._cats || []; document.querySelectorAll('[data-col]').forEach(s => { const k = cats[+s.dataset.col]; if (k && s.value !== COLOR_GRUPO_DEF(k)) G[k] = s.value; });
+  }
+  cfgC.ajustes = Object.assign({}, cfgC.ajustes, { rangosCal: R, colorGrupo: G }); cerrarHoja();
+  guardarCfg({ ajustes: cfgC.ajustes }, reset ? 'Rangos iniciales' : 'Rangos guardados'); pintarCalidadLiq();
+}
+// Lo mismo, en forma compacta para la IA
+function analisisParaIA(A) {
+  const r1 = v => v == null || !isFinite(v) ? null : Math.round(v * 10) / 10, dd = new Set(A.dias.slice(-10)), pr = A.proc, EST = { b: 'bien', a: 'alerta', m: 'mal' };
+  return {
+    hechos_calculados: A.hechos.map(h => h.replace(/\*\*/g, '')),
+    evolucion: A.filas.map(f => ({ indicador: f.n, grupo: f.g, mas_alto_es: f.pol > 0 ? 'mejor' : f.pol < 0 ? 'peor' : 'contexto', rango_referencia: f.b != null && f.m != null ? (f.pol > 0 ? { bueno_desde: f.b, malo_bajo: f.m } : { bueno_hasta: f.b, malo_sobre: f.m }) : null,
+      por_dia: Object.fromEntries(f.pts.filter(p => dd.has(p.dia)).map(p => [p.dia, r1(p.v)])), ultimo: r1(f.ult.v), estado_ultimo: EST[f.est] || null, vs_dia_anterior: r1(f.dAnt), vs_promedio_3_dias_previos: r1(f.dP3),
+      tendencia_por_dia: r1(f.pend), dias_seguidos_misma_direccion: f.racha, lectura: f.juicio, promedio_temporada: r1(f.temp), dias_en_mal: f.nMalo || 0, proyeccion_proxima_cosecha: r1(f.proy) })),
+    procesos_vs_recepcion: { dias: pr.pares.map(p => ({ dia: p.dia, exp_estimado_recepcion: r1(p.est), exp_real_proceso: r1(p.real), diferencia_pp: r1(p.dif), no_calza: !!p.raro, contexto_del_dia: p.ctx.map(c => c.t) })),
+      diferencia_promedio_pp: r1(pr.sesgo), desviacion_pp: r1(pr.sd), diferencia_minima_pp: r1(pr.mn), diferencia_maxima_pp: r1(pr.mx), correlacion_recepcion_proceso: pr.cor == null ? null : Math.round(pr.cor * 100) / 100 },
+    pronostico_procesos_pendientes: pr.pend.map(p => ({ dia: p.dia, kilos_recibidos: Math.round(p.kg), exp_estimado_recepcion: r1(p.est), exp_esperado_proceso: r1(p.pred), rango: p.pred != null ? [r1(p.lo), r1(p.hi)] : null, kilos_exportables_esperados: p.kgExp != null ? Math.round(p.kgExp) : null, contexto_del_dia: p.ctx.map(c => c.t) })),
+    objetados_vs_aprobados: A.objApr ? { objetados: A.objApr.nOb, aprobados: A.objApr.nAp, indicadores: A.objApr.rows.map(r => ({ indicador: r.n, promedio_objetados: r1(r.ob), promedio_aprobados: r1(r.ap) })) } : null
+  };
 }
 // Sobrepesos de cada día de cosecha con recepción (una consulta por día, una vez por sesión)
 function cargarSobreDias(dias) {
@@ -4545,7 +4788,7 @@ function cargarSobreDias(dias) {
   });
 }
 const hashTxt = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h.toString(36); };
-const firmaConcl = D => hashTxt(D.recs.map(x => x.id + ':' + (x.calidadTs || x.ts || 0) + ':' + x._dia).sort().join('|') + '#' + D.procs.length);
+const firmaConcl = D => 'p2.' + hashTxt(D.recs.map(x => x.id + ':' + (x.calidadTs || x.ts || 0) + ':' + x._dia).sort().join('|') + '#' + D.procs.length + '#' + JSON.stringify([(cfgC.ajustes || {}).rangosCal || {}, (cfgC.ajustes || {}).colorGrupo || {}]));
 function mdSimple(t) {
   return String(t || '').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
     const h = /^#{1,4}\s*(.+)$/.exec(l), li = /^[-*•]\s+(.+)$/.exec(l), f = s => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
@@ -4558,20 +4801,21 @@ function pintarCalidadLiq() {
   const D = datosCalidad(), { sinQ, recs, procs, T, obj, kgR, calD, colD, firD, defs, topDef, dias, porDia, calMay, umb } = D;
   const btnLeer = sinQ.length ? `<button class="btn chico" style="margin-top:8px" onclick="leerCalidadGuardadas()">🔬 Leer la calidad de ${sinQ.length} ${sinQ.length === 1 ? 'documento guardado' : 'documentos guardados'}</button>` : '';
   if (!recs.length && !procs.length) { el.innerHTML = `<div class="nota">Cuando subas los informes de calidad de recepción (y los resultados de proceso), aquí aparecen la nota, el % exportable estimado y real, los calibres, el color, la firmeza, los °Brix y los defectos, día a día y de toda la temporada, con conclusiones de la IA.</div>${btnLeer}`; return; }
-  cargarSobreDias(dias);
-  const xl = d => d.slice(8, 10) + '-' + d.slice(5, 7), pf = v => fmtPct(v), abierto = [...el.querySelectorAll('details')].map(x => x.open);
+  cargarSobreDias(dias); const A = analisisCalidad(D);
+  const xl = d => d.slice(8, 10) + '-' + d.slice(5, 7), pf = v => fmtPct(v), abierto = [...el.querySelectorAll('details:not(.cqN)')].map(x => x.open);
   const tipD = r => `${diaSem(r.dia)} · ${r.l.length} ${r.l.length === 1 ? 'recepción' : 'recepciones'}${r.kg ? ', ' + fmtKg(r.kg, 0) + ' kg' : ''}` + (r.nota != null ? `\nNota ${fmtKg(r.nota, 1)}` : '') + (r.exp != null ? ` · ${pf(r.exp)} exp. estimado` : '') + (r.real != null ? `\nExportable real (proceso): ${pf(r.real)}` : '') + (r.buenos != null ? `\nFrutos buenos ${pf(r.buenos)} · defectos de condición ${pf(r.cond)}` : '')
     + Object.entries(r.def).filter(([, v]) => v != null).map(([k, v]) => `\n${k}: ${pf(v)}`).join('') + (r.blando != null ? `\nBlanda o sensitiva: ${pf(r.blando)}` : '') + (r.may ? '\n' + umb.map(u => `${txtMay(u)} ${pf(r.may[u])}`).join(' · ') : r.jmas != null ? `\nCalibre J o mayor ${pf(r.jmas)}` : '') + (r.brix != null ? ` · ${fmtKg(r.brix, 1)} °Brix` : '') + (txtClima(r.clima) ? `\nClima: ${txtClima(r.clima)}` : '') + (r.lluvia3 ? ` · lluvia 3 días: ${fmtKg(r.lluvia3, 1)} mm` : '');
   const serie = f => porDia.map(r => ({ x: xl(r.dia), v: f(r), tip: tipD(r) })), hayS = f => porDia.some(r => f(r) != null);
   const tile = (t, v, s) => `<div class="tile"><div class="t">${t}</div><div class="v">${v}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`;
   const g = (t, tipo, f, o, nota) => hayS(f) ? grafCaja(t, svgGraf(tipo, serie(f), Object.assign({ alto: 130 }, o)), nota) : '';
-  const firma = firmaConcl(D), viejas = liqConcl && liqConcl.firma !== firma;
+  const firma = firmaConcl(D), viejas = liqConcl && liqConcl.firma !== firma, formatoViejo = liqConcl && !String(liqConcl.firma || '').startsWith('p2.');
+  if (formatoViejo && matPin && !liqConclGenerando && !pintarCalidadLiq._auto) { pintarCalidadLiq._auto = 1; programarConclusiones(); }
   const concl = `<div class="tile" style="margin:8px 0;border-color:#9DB7D5">
     <div class="fila" style="justify-content:space-between;align-items:center;gap:6px"><b>🤖 Conclusiones</b><button class="btn chico" onclick="generarConclusiones()"${liqConclGenerando ? ' disabled' : ''}>${liqConclGenerando ? '⏳ Analizando…' : liqConcl ? '🔄 Actualizar' : '🤖 Sacar conclusiones'}</button></div>
-    ${liqConcl && liqConcl.texto ? `<div class="nota" style="margin:2px 0 4px">Con ${liqConcl.n} ${liqConcl.n === 1 ? 'informe' : 'informes'} · ${new Date(liqConcl.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${viejas ? ' · <b style="color:var(--rojo)">hay informes nuevos: aprieta 🔄</b>' : ''}</div><div style="font-size:14px;line-height:1.45">${mdSimple(liqConcl.texto)}</div><div class="nota" style="margin:6px 0 0">Las escribe la IA con los números de abajo; tómalas como una guía para revisar en terreno.</div>`
-      : `<div class="nota" style="margin:4px 0 0">La IA revisa todos los informes, el clima y la cosecha de cada día, y escribe qué está pasando, las posibles causas y qué hacer. Se actualizan solas cada vez que subes un informe nuevo.</div>`}</div>`;
+    ${liqConcl && liqConcl.texto ? `<div class="nota" style="margin:2px 0 4px">Con ${liqConcl.n} ${liqConcl.n === 1 ? 'informe' : 'informes'} · ${new Date(liqConcl.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${formatoViejo ? ' · <b style="color:var(--rojo)">hay un formato nuevo, más comparativo: aprieta 🔄</b>' : viejas ? ' · <b style="color:var(--rojo)">hay datos nuevos: aprieta 🔄</b>' : ''}</div><div style="font-size:14px;line-height:1.45">${mdSimple(liqConcl.texto)}</div><div class="nota" style="margin:6px 0 0">Las escribe la IA con los números de abajo; tómalas como una guía para revisar en terreno.</div>`
+      : `<div class="nota" style="margin:4px 0 0">La IA parte de los números de abajo (cómo viene día a día, los daños, los procesos vs la recepción) y escribe solo conclusiones comparativas, las causas probables y qué hacer en la próxima cosecha. Se actualizan solas cada vez que subes un informe nuevo.</div>`}</div>`;
   const aj_ = (cfgC.ajustes || {}).calidadAviso || {};
-  el.innerHTML = `${concl}<div class="nota" style="margin:0">${recs.length} ${recs.length === 1 ? 'informe de recepción' : 'informes de recepción'} con calidad (${fmtKg(kgR, 0)} kg)${procs.length ? ` · ${procs.length} ${procs.length === 1 ? 'proceso' : 'procesos'}` : ''}. Los promedios se ponderan por los kilos de cada lote.</div>
+  el.innerHTML = `${concl}${htmlHechosCal(A)}${htmlEvolCal(A)}${htmlProcCal(A)}${htmlObjCal(A)}<div class="nota" style="margin:10px 0 0">${recs.length} ${recs.length === 1 ? 'informe de recepción' : 'informes de recepción'} con calidad (${fmtKg(kgR, 0)} kg)${procs.length ? ` · ${procs.length} ${procs.length === 1 ? 'proceso' : 'procesos'}` : ''}. Los promedios se ponderan por los kilos de cada lote.</div>
     <div class="tiles">
       ${tile('Nota promedio', T.nota != null ? fmtKg(T.nota, 1) : '—', obj.length ? `<b style="color:var(--rojo)">${obj.length} de ${recs.length} lotes objetados</b>` : `${recs.length} lotes`)}
       ${tile('% exportable estimado', T.exp != null ? pf(T.exp) : '—', 'en la recepción')}
@@ -4678,7 +4922,7 @@ function opcionesPdfCalidad() {
   const D = datosCalidad(); if (!D.recs.length && !D.procs.length) { toast('Todavía no hay informes de calidad'); return; }
   cargarInformesDia(); const nInf = Object.keys(liqInf).length, hayC = !!(liqConcl && liqConcl.texto), ck = 'display:flex;gap:8px;align-items:center;margin-top:10px';
   abrirHoja(`<h3>📄 Informe PDF de calidad</h3>
-    <div class="nota">Con el resumen, las conclusiones de la IA, los kilos día a día, la curva de calibres de cada día, todos los gráficos y las tablas.</div>
+    <div class="nota">Con el resumen, lo que dicen los números, cómo viene día a día, los procesos vs la recepción y su pronóstico, las conclusiones de la IA, los kilos día a día, la curva de calibres de cada día, todos los gráficos y las tablas.</div>
     <div class="grid2"><div><label class="l">Desde</label><input id="pcD1" type="date" value="${D.dias[0] || ''}"></div><div><label class="l">Hasta</label><input id="pcD2" type="date" value="${D.dias[D.dias.length - 1] || ''}"></div></div>
     <label class="nota" style="${ck}"><input type="checkbox" id="pcConcl"${hayC ? ' checked' : ' disabled'}> Conclusiones de la IA${hayC ? '' : ' (todavía no hay: apriétalas en la pantalla)'}</label>
     <label class="nota" style="${ck}"><input type="checkbox" id="pcLotes" checked> Tabla de cada lote</label>
@@ -4710,6 +4954,31 @@ async function pdfCalidad() {
       seccionPdf(d, 'Conclusiones de la IA');
       notaPdf(d, `Con ${liqConcl.n} ${liqConcl.n === 1 ? 'informe' : 'informes'} · ${new Date(liqConcl.ts).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}${liqConcl.firma !== firmaConcl(datosCalidad()) ? ' · hay informes nuevos después de estas conclusiones' : ''}${d1 > (datosCalidad().dias[0] || '') || (d2 && d2 < (datosCalidad().dias.slice(-1)[0] || '')) ? ' · son de toda la temporada, no solo de estas fechas' : ''}. Las escribe la IA con los números de este informe; tómalas como una guía para revisar en terreno.`);
       mdPdf(d, liqConcl.texto);
+    }
+    // Lo que dicen los números, cómo viene día a día, procesos vs recepción y objetados (calculado por la app, sin IA)
+    const A = analisisCalidad(D), pdfT = s => String(s).replace(/≈/g, '~').replace(/→/g, '->').replace(/↗/g, '(sube)').replace(/↘/g, '(baja)');
+    if (A.hechos.length) { espacioPdf(d, 120); seccionPdf(d, 'Lo que dicen los números (calculado por la app, sin IA)'); mdPdf(d, A.hechos.map(h => '- ' + pdfT(h)).join('\n')); }
+    if (A.dias.length) {
+      const dcP = A.dias.slice(-5), FS = { b: [230, 244, 235], a: [254, 243, 220], m: [253, 236, 234] }, FJ = { mejora: [45, 125, 70], empeora: [176, 28, 28] }, jc = j => FJ[j] ? { textColor: FJ[j], fontStyle: j === 'empeora' ? 'bold' : 'normal' } : {}, body = [];
+      [...new Set(A.filas.map(f => f.g))].forEach(g => { body.push(filaGrupo(limpiaPdf(g), dcP.length + 5)); A.filas.filter(f => f.g === g).forEach(f => body.push([limpiaPdf(f.n),
+        ...dcP.map(x => { const p = f.pts.find(y => y.dia === x), s = p ? semafCal(f, p.v) : null; return { content: p ? limpiaPdf(vCal(f, p.v)) : '-', styles: s ? Object.assign({ fillColor: FS[s] }, s === 'm' ? { textColor: [155, 28, 28], fontStyle: 'bold' } : {}) : {} }; }),
+        { content: limpiaPdf(dCal(f, f.dAnt)), styles: jc(juicioCal(f, f.dAnt)) }, { content: f.pts.length > 2 ? limpiaPdf(dCal(f, f.dP3)) : '', styles: jc(f.juicio) }, { content: limpiaPdf(pdfT(tendCal(f))), styles: jc(f.juicio) }, limpiaPdf(refCal(f))])); });
+      espacioPdf(d, 160); seccionPdf(d, 'Cómo viene día a día');
+      tablaPdf(d, ['Indicador', ...dcP.map(x => diaSem(x)), 'vs día ant.', 'vs 3 días antes', 'Tendencia', 'Bueno'].map(limpiaPdf), body, { columnStyles: der(Array.from({ length: dcP.length + 2 }, (_, i) => i + 1)), styles: { font: 'helvetica', fontSize: 7.2, cellPadding: 2.2, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
+      notaPdf(d, 'Cada columna es un día de cosecha (lo recibido de ese día). Verde = bien, amarillo = alerta, rojo = mal según los rangos de referencia. "vs 3 días antes" compara con el promedio de los 3 días anteriores; la tendencia es la pendiente de los últimos 5 días; pp = puntos porcentuales.');
+    }
+    const pr = A.proc;
+    if (pr.n || pr.pend.length) {
+      const body = [], dfx = v => limpiaPdf(dCal({ u: '%' }, v)), cx = c => limpiaPdf(c.map(x => x.t).join(', '));
+      if (pr.n) { body.push(filaGrupo('Con proceso', 6)); pr.pares.forEach(p => body.push([diaSem(p.dia), fmtKg(p.kg, 0), pf(p.est), { content: pf(p.real), styles: { fontStyle: 'bold' } }, p.raro ? roja(dfx(p.dif) + ' no calza') : dfx(p.dif), cx(p.ctx) || 'nada fuera de lo normal'])); }
+      if (pr.pend.length) { body.push(filaGrupo('Faltan: lo que deberían dar', 6)); pr.pend.forEach(p => body.push([diaSem(p.dia), fmtKg(p.kg, 0), pf(p.est), p.pred != null ? `~${pf(p.pred)} (${pf(p.lo)} a ${pf(p.hi)})` : '-', p.kgExp != null ? `~${fmtKg(p.kgExp, 0)} kg exp.` : '', cx(p.ctx)])); }
+      espacioPdf(d, 120); seccionPdf(d, 'Procesos: real vs recepción y pronóstico');
+      tablaPdf(d, ['Día de cosecha', 'Kg recibidos', '% exp. recepción', '% exp. proceso', 'Diferencia', 'Ese día en el huerto y la recepción'].map(limpiaPdf), body, { columnStyles: Object.assign(der([1, 2, 3, 4]), { 5: { cellWidth: 175 } }), styles: { font: 'helvetica', fontSize: 7.5, cellPadding: 2.4, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
+      notaPdf(d, pr.n ? `Diferencia típica proceso - recepción: ${dfx(pr.sesgo)}${pr.n > 1 ? ` (de ${dfx(pr.mn)} a ${dfx(pr.mx)})` : ''}. El pronóstico suma esa diferencia al estimado de la recepción; el rango usa la mejor y la peor diferencia vista.` : 'Todavía no hay procesos para calibrar el pronóstico.');
+    }
+    if (A.objApr) {
+      const oa = A.objApr; seccionPdf(d, `Qué separa los lotes objetados (${oa.nOb}) de los aprobados (${oa.nAp})`);
+      tablaPdf(d, ['Indicador', 'Objetados', 'Aprobados', 'Diferencia'], oa.rows.slice().sort((a, b) => b.peso - a.peso).map(r => { const s = oa.sep.includes(r); return [s ? { content: limpiaPdf(r.n), styles: { fontStyle: 'bold' } } : limpiaPdf(r.n), s ? roja(limpiaPdf(vCal(r, r.ob))) : limpiaPdf(vCal(r, r.ob)), limpiaPdf(vCal(r, r.ap)), limpiaPdf(dCal(r, r.d))]; }), { columnStyles: der([1, 2, 3]) });
     }
     // Kilos día a día (suma de guías, recepciones y procesos de cada día contra lo cosechado)
     const LD = diasLiq().filter(r => (!d1 || r.dia >= d1) && (!d2 || r.dia <= d2) && ((r.cos && r.cos.kg > 0) || r.docs.some(x => !x.anulado))).reverse();
@@ -4774,16 +5043,17 @@ function avisarCalidad(x) {
   try { fetch(`https://api.callmebot.com/whatsapp.php?phone=${WA_PHONE}&text=${encodeURIComponent(msg)}&apikey=${WA_KEY}`, { mode: 'no-cors' }).catch(() => {}); } catch (e) {}
 }
 // 🤖 Conclusiones con IA (JC, 05-12-2026: "las conclusiones se pueden ir sacando y mejorando con cada informe")
-function datosParaIA(D) {
+function datosParaIA(D, conAnalisis = true) {
   const r1 = v => v == null || !isFinite(v) ? null : Math.round(v * 10) / 10, T = D.T;
   return {
+    analisis: conAnalisis ? analisisParaIA(analisisCalidad(D)) : undefined,
     temporada: { informes: D.recs.length, kilos_recibidos: Math.round(D.kgR), lotes_objetados: D.obj.length, nota: r1(T.nota), pct_exportable_estimado: r1(T.exp), pct_exportable_real_proceso: r1(T.real), frutos_buenos: r1(T.buenos), defectos_condicion: r1(T.cond), defectos_calidad: r1(T.cal), calibre_J_o_mayor: r1(T.jmas), calibre_o_mayor: D.calMay ? Object.fromEntries(D.umb.map(u => [u + '_o_mayor', r1(D.calMay[u])])) : null, brix: r1(T.brix), muy_firme_mas_firme: r1(T.firme), blanda_o_sensitiva: r1(T.blando), t_pulpa: r1(T.tp) },
     calibres_pct: Object.fromEntries(D.calD.map(c => [c.k, r1(c.p)])),
     defectos: D.defs.slice(0, 12).map(d => ({ defecto: d.k, tipo: d.t, promedio: r1(d.p), maximo: r1(d.max), lotes: d.n })),
     por_dia_de_cosecha: D.porDia.filter(r => r.l.length || r.lp.length).map(r => ({ dia: r.dia, informes: r.l.length, kilos: Math.round(r.kg), calibres_pct: r.cal ? Object.fromEntries(Object.entries(r.cal).map(([k, v]) => [k, r1(v)])) : null, nota: r1(r.nota), exp_estimado: r1(r.exp), exp_real_proceso: r1(r.real), frutos_buenos: r1(r.buenos), defectos_condicion: r1(r.cond), calibre_J_o_mayor: r1(r.jmas), calibre_o_mayor: r.may ? Object.fromEntries(D.umb.map(u => [u + '_o_mayor', r1(r.may[u])])) : null, brix: r1(r.brix), blanda_o_sensitiva: r1(r.blando),
       defectos: Object.fromEntries(Object.entries(r.def).map(([k, v]) => [k, r1(v)])), lluvia_mm: r1(r.lluvia), lluvia_3_dias_mm: r1(r.lluvia3), t_min: r1(r.clima.tmin), t_max: r1(r.clima.tmax),
       cosecha: { kilos: r.cos ? Math.round(r.cos.kg) : null, personas: r.cos ? r.cos.personas : null, kg_por_bandeja: r.kgBand ? Math.round(r.kgBand * 100) / 100 : null, sobrepesos: r.sobre, kg_por_hora: r1((liqRes[r.dia] || {}).kgHora) }, lotes_con_hidroenfriado: r.hidro })),
-    lotes: D.recs.map(x => ({ dia_cosecha: x._dia, guia: (x.guias || []).join(','), lote: x.calidad.lote || x.numero || '', kilos: Math.round(x._kg), nota: x.calidad.nota, estado: x.calidad.estado || '', exp_estimado: x.calidad.pctExpEst, frutos_buenos: x.calidad.buenos, t_pulpa: tReal(x.calidad.tPulpa), hidroenfriado: x.calidad.hidro,
+    lotes: D.recs.slice(-60).map(x => ({ dia_cosecha: x._dia, guia: (x.guias || []).join(','), lote: x.calidad.lote || x.numero || '', kilos: Math.round(x._kg), nota: x.calidad.nota, estado: x.calidad.estado || '', exp_estimado: x.calidad.pctExpEst, frutos_buenos: x.calidad.buenos, t_pulpa: tReal(x.calidad.tPulpa), hidroenfriado: x.calidad.hidro,
       defectos: [...(x.calidad.defCal || []), ...(x.calidad.defCond || [])].filter(d => d.p > 0).map(d => nomDef(d.k) + ' ' + d.p + '%').join(', ') }))
   };
 }
@@ -4974,7 +5244,8 @@ function datosDiaIA(dia) {
     guias_despacho: docs.filter(x => x.tipo === 'despacho').map(x => ({ numero: x.numero, kilos: x.kilos, bandejas: x.bandejas, bins: x.bins, destino: x.destino, fecha_guia: x.fecha })),
     recepciones: docs.filter(x => x.tipo === 'recepcion').map(x => ({ numero: x.numero, guias: x.guias, kilos: x.kilos, fecha: x.fecha, planta: x.destino, calidad: cal(x.calidad) })),
     procesos: docs.filter(x => x.tipo === 'proceso').map(x => ({ numero: x.numero, guias: gEf(x), recepciones_o_lotes: (x._recs || []).map(r => r.numero), kilos: x.kilos, exportable: x.exportable, pct_exportable: x.pctExp, comercial: x.comercial, desecho: x.desecho, cajas: x.cajas, calibres: x.calibres || null, calidad: cal(x.calidad) })),
-    dias_anteriores: ant, dias_siguientes: sig, temporada: datosParaIA(DC).temporada };
+    dias_anteriores: ant, dias_siguientes: sig, temporada: datosParaIA(DC, false).temporada,
+    analisis_hasta_este_dia: (DD => DD.recs.length ? analisisParaIA(analisisCalidad(DD)) : null)(datosCalidad(null, dia)) };
 }
 const firmaDia = D => hashTxt(JSON.stringify([D.cosecha && D.cosecha.kilos, D.guias_despacho, D.recepciones.map(x => [x.numero, x.kilos, x.calidad && x.calidad.nota]), D.procesos.map(x => [x.numero, x.kilos, x.pct_exportable])]));
 function htmlInformeDia(r) {
@@ -6229,7 +6500,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,

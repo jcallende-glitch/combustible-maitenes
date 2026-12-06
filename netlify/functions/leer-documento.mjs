@@ -412,36 +412,48 @@ const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de 
 Responde llamando a la herramienta registrar_guia_materiales.`;
 
 // Conclusiones de calidad de la temporada (JC, 05-12-2026: "las conclusiones se pueden ir sacando y mejorando con cada informe")
-const PROMPT_CONCLUSIONES = `Eres asesor de calidad de cerezas de exportación en Chile. Te paso, en JSON, los datos de la temporada de un huerto (Agrícola Los Pastores, Lapins, Bulnes, Ñuble): los informes de calidad de recepción de la exportadora por lote, agrupados por día de cosecha, el clima de cada día (lluvia del día y de los 2 días anteriores, temperaturas) y datos de la cosecha (kilos, kg por bandeja, sobrepesos, personas, kg por hora cosechada), más el % exportable real de los procesos si los hay.
-Escribe en español de Chile, breve y concreto, con estas secciones (títulos con ###):
-### Qué está pasando
-### Posibles causas
-### Qué hacer
-### Qué vigilar en los próximos informes
-Reglas:
-- Usa solo los datos entregados y cita las cifras y los días (ej. "partidura 15,6 % en la fruta del 03-12").
-- Si hay pocos lotes, dilo y no saques conclusiones firmes; distingue una tendencia de un solo lote.
-- Relaciona los defectos con sus causas probables sin afirmar lo que los datos no muestran: partidura con lluvia, humedad o riego antes de cosechar; machucones con manejo, bandejas sobrellenas o sobrepesos; fruta blanda, sensitiva y pudriciones con temperatura de cosecha, tiempo hasta el frío y falta de hidroenfriado; calibre con carga y riego.
-- Las temperaturas nulas son "no medidas".
-- Máximo unas 280 palabras. Viñetas cortas (líneas que empiezan con "- "). Sin tablas.`;
+const PROMPT_CONCLUSIONES = `Eres asesor de calidad de cerezas de exportación en Chile (Agrícola Los Pastores, Lapins, Bulnes, Ñuble). Te paso en JSON los datos de la temporada: informes de calidad de recepción por día de cosecha, procesos, clima y cosecha. En "analisis" la app ya calculó, con fórmulas: la evolución de cada indicador día a día con su rango de referencia (bien / alerta / mal), la diferencia vs el día anterior y vs el promedio de los 3 días previos, la tendencia por día y una proyección simple; los daños que más bajan el exportable; el proceso real vs el estimado de la recepción de cada día (y qué días no calzan, con lo que pasó ese día en el huerto); el pronóstico de los procesos que faltan; y qué separa los lotes objetados de los aprobados. Esos números son correctos: úsalos, no los recalcules ni los contradigas.
+
+El dueño ya ve esas tablas y las frases de "hechos_calculados". No las repitas: tu trabajo es CONCLUIR comparando y decir qué hacer. Reglas:
+- Cada viñeta compara (vs día anterior, vs días previos, vs rango de referencia o vs tendencia) y lleva cifras con su fecha (dd-mm). Prohibido: definiciones, frases generales, recomendaciones de manual, describir sin comparar.
+- Lo que está bien y estable no se menciona (o va en una sola línea al final de su sección).
+- Para las causas cruza con la lluvia, la T° máxima, el llenado de bandeja, los sobrepesos, el ritmo de cosecha, la T° de pulpa, el hidroenfriado y los días hasta el proceso. Escribe "probable" solo si los números del mismo día lo apoyan; si no, "sin causa clara en los datos". Las temperaturas nulas son "no medidas".
+- Si un rango de referencia parece mal puesto para este huerto (por ejemplo, días en "mal" sin lotes objetados, o lotes objetados con valores en "bien"), dilo en una línea: así se aprende dónde está el límite real.
+- Si hay pocos días o pocos lotes, dilo y no saques conclusiones firmes. "pp" = puntos porcentuales.
+
+Formato (markdown, solo estos títulos, viñetas cortas que empiezan con "- ", máximo unas 280 palabras en total):
+### Lo más importante
+1 o 2 viñetas: lo que más está moviendo el % exportable ahora y hacia dónde va.
+### Cómo viene la fruta
+2 a 4 viñetas: daños principales al alza o a la baja, calibre, firmeza, color y °Brix, siempre comparando días.
+### Para la próxima cosecha
+2 o 3 acciones concretas, cada una amarrada al número que la justifica.
+### Procesos: ¿calzan con la recepción y el huerto?
+1 a 3 viñetas: diferencia típica, qué días no calzan y por qué probablemente. Si no hay procesos, una línea.
+### Lo que deberían dar los procesos que faltan
+1 o 2 viñetas con el % y los kilos exportables esperados (con rango) y el riesgo principal. Si no faltan procesos, omite la sección.`;
 
 // Informe detallado de UN día de cosecha (JC, 05-12-2026: "cuando está todo lo del día, apretar un botón para generar un informe
 // con IA bien detallado con todos los datos del día y conclusiones según lo que ve hacia adelante y atrás")
-const PROMPT_INFORME_DIA = `Eres asesor de cosecha y calidad de cerezas de exportación en Chile. Te paso en JSON todos los datos de UN día de cosecha de un huerto (Agrícola Los Pastores, Lapins, Bulnes, Ñuble): la cosecha (kilos, bandejas, personas, kg por persona, kg por hora cosechada, llenado de bandeja, bins, sobrepesos), las guías de despacho y su cuadratura con lo cosechado, las recepciones en la planta con su informe de calidad, los procesos, el clima y, como contexto, los días anteriores y siguientes y los promedios de la temporada.
-Escribe un informe detallado de ese día en español de Chile, con estas secciones (títulos con ###):
-### Resumen del día
-### Cosecha
-### Despacho y cuadratura
-### Recepción y calidad
-### Proceso
-### Comparación con los días anteriores y siguientes
-### Conclusiones y recomendaciones
-Reglas:
-- Usa solo los datos entregados y cita las cifras. Si falta un documento o un dato, dilo en su sección.
-- Compara con la temporada y con los días vecinos: qué mejoró, qué empeoró y qué tendencia se ve.
-- Relaciona causas probables sin afirmar lo que los datos no muestran (partidura con lluvia o humedad; machucones con manejo, bandejas sobrellenas o sobrepesos; fruta blanda y pudriciones con temperatura, tiempo hasta el frío e hidroenfriado). Las temperaturas nulas son "no medidas".
-- Termina con recomendaciones concretas para los próximos días de cosecha.
-- Viñetas cortas (líneas que empiezan con "- "). Sin tablas. Máximo unas 550 palabras.`;
+const PROMPT_INFORME_DIA = `Eres asesor de cosecha y calidad de cerezas de exportación en Chile (Agrícola Los Pastores, Lapins, Bulnes, Ñuble). Te paso en JSON los datos de UN día de cosecha: la cosecha (kilos, bandejas, personas, kg por persona y por hora, llenado de bandeja, bins, sobrepesos), las guías y su cuadratura con lo cosechado, las recepciones con su calidad, los procesos, el clima, los días vecinos y, en "analisis_hasta_este_dia", lo que la app ya calculó con fórmulas hasta ese día: la evolución de cada indicador con su rango de referencia (bien / alerta / mal), la diferencia vs el día anterior y vs el promedio de los 3 días previos, la tendencia, los daños que más bajan el exportable, el proceso real vs el estimado de la recepción y el pronóstico de los procesos que faltan. Esos números son correctos: úsalos, no los recalcules ni los contradigas.
+
+El dueño quiere conclusiones comparativas, no una descripción. Reglas:
+- Cada viñeta compara (vs día anterior, vs días previos, vs rango de referencia o vs tendencia) y lleva cifras con su fecha (dd-mm). Prohibido: definiciones, frases generales, recomendaciones de manual, repetir datos sin comparar.
+- Lo que está bien y estable no se menciona (o va en una sola línea).
+- Para las causas cruza con la lluvia, la T° máxima, el llenado de bandeja, los sobrepesos, el ritmo de cosecha, la T° de pulpa, el hidroenfriado y los días hasta el proceso. Escribe "probable" solo si los números lo apoyan; si no, "sin causa clara en los datos". Las temperaturas nulas son "no medidas".
+- Si falta un documento o la cuadratura no cuadra, dilo en una línea. "pp" = puntos porcentuales.
+
+Formato (markdown, solo estos títulos, viñetas cortas que empiezan con "- ", máximo unas 320 palabras en total):
+### El día en una línea
+Una sola frase: cómo salió este día comparado con los anteriores y el dato que más importa.
+### Qué cambió respecto a los días anteriores
+3 a 5 viñetas: % exportable, daños principales (al alza o a la baja), calibre, firmeza, color y °Brix, cada una con su cifra, su comparación y si está bien, en alerta o mal.
+### Recepción → proceso
+Si hay proceso: ¿calza con lo estimado en la recepción y con lo que se vio en el huerto ese día? Si no hay: qué debería dar (% y kilos exportables, con rango) y el riesgo principal.
+### Cosecha y despacho
+1 o 2 viñetas solo con lo que salió de lo normal (kg por persona, llenado, sobrepesos, cuadratura). Si todo normal, una línea.
+### Qué hacer en la próxima cosecha
+2 o 3 acciones concretas, cada una amarrada al número que la justifica.`;
 
 export const config = { path: '/api/leer-documento' };
 
@@ -454,7 +466,7 @@ export default async function handler(request) {
   const { usuario, pin, imagenes } = body || {};
   if (!(await pinValido(usuario, pin, env, body && (body.modo === 'materiales' || body.modo === 'fruta' || body.modo === 'conclusiones')))) return json({ error: 'No autorizado' }, 401);
   if (body.modo === 'conclusiones') {
-    const datos = JSON.stringify(body.datos || {}); if (datos.length < 20) return json({ error: 'Faltan los datos' }, 400); if (datos.length > 60000) return json({ error: 'Demasiados datos' }, 413);
+    const datos = JSON.stringify(body.datos || {}); if (datos.length < 20) return json({ error: 'Faltan los datos' }, 400); if (datos.length > 150000) return json({ error: 'Demasiados datos' }, 413);
     let rc;
     try {
       rc = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
