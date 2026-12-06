@@ -450,7 +450,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <div id="liqCalidad"></div>
     </div>
     <div class="card">
-      <h2><span>📋 Documentos</span></h2>
+      <h2><span>📋 Documentos</span><button class="btn chico" style="flex:none" onclick="borrarVariosLiq()">🗑️ Borrar varios</button></h2>
       <div id="liqDocsLista"></div>
     </div>
   </section>
@@ -645,7 +645,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.65';
+const VERSION = '3.66';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -5413,6 +5413,32 @@ function verRepetidosLiq() {
       + `<div class="fila" style="margin-top:12px"><button class="btn rojo" onclick="borrarRepetidosLiq()">🗑️ Dejar uno de cada (borrar ${n})</button></div>` : '<div class="vacio">No hay documentos repetidos.</div>'}
     <div class="fila" style="margin-top:10px"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>`);
 }
+// Borrar todas las recepciones y/o procesos (o guías registradas en Liquidación) para volver a subirlos (JC, 06-12-2026:
+// "tal vez es mejor borrarlos todos y los vuelvo a subir ordenados"). Las salidas de Materiales no se tocan.
+function borrarVariosLiq() {
+  if (!esAdmin()) return; const act = t => liqDocs.filter(x => x.tipo === t), ck = 'display:flex;gap:10px;align-items:center;padding:9px 4px;border-bottom:1px solid var(--borde);font-size:15px';
+  abrirHoja(`<h3>🗑️ Borrar varios documentos</h3>
+    <div class="nota">Para volver a subirlos ordenados. Se borran con su foto o PDF y su calidad. No se puede deshacer. Las guías que vienen de 📦 Materiales no se tocan.</div>
+    <label style="${ck}"><input type="checkbox" class="bvT" value="recepcion" checked style="width:20px;height:20px;margin:0"> 🏭 Recepciones en planta (${act('recepcion').length})</label>
+    <label style="${ck}"><input type="checkbox" class="bvT" value="proceso" checked style="width:20px;height:20px;margin:0"> 📦 Resultados de proceso (${act('proceso').length})</label>
+    <label style="${ck}"><input type="checkbox" class="bvT" value="despacho" style="width:20px;height:20px;margin:0"> 🚚 Guías de despacho registradas en Liquidación (${act('despacho').length})</label>
+    <label class="l">Para confirmar, escribe BORRAR</label><input id="bvOk" autocomplete="off" autocapitalize="characters" placeholder="BORRAR">
+    <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn rojo" onclick="confirmarBorrarVarios()">🗑️ Borrar</button></div>`);
+}
+async function confirmarBorrarVarios() {
+  if (!esAdmin()) return;
+  if (($('bvOk').value || '').trim().toUpperCase() !== 'BORRAR') { toast('Escribe BORRAR para confirmar'); return; }
+  const tipos = [...document.querySelectorAll('.bvT:checked')].map(x => x.value); if (!tipos.length) { toast('Marca qué borrar'); return; }
+  const L = liqDocs.filter(x => tipos.includes(x.tipo)); if (!L.length) { cerrarHoja(); toast('No hay documentos de ese tipo'); return; }
+  cerrarHoja();
+  for (let i = 0; i < L.length; i += 200) {
+    const lote = writeBatch(db);
+    L.slice(i, i + 200).forEach(x => { lote.delete(doc(db, 'cerezas_liquidacion', x.id)); if (x.foto || x.pdf) lote.delete(doc(db, 'cerezas_liquidacion_fotos', x.id)); });
+    if (!(await escribir(lote.commit(), ''))) { pintarLiquidacion(); return; }
+  }
+  const ids = new Set(L.map(x => x.id)); liqDocs = liqDocs.filter(x => !ids.has(x.id)); pintarLiquidacion();
+  toast(`🗑️ ${L.length} ${L.length === 1 ? 'documento borrado' : 'documentos borrados'}`);
+}
 async function borrarRepUno(id) { if (await borrarLiq(id)) setTimeout(verRepetidosLiq, 150); }
 async function borrarRepetidosLiq() {
   const borrar = repetidosLiq().flatMap(l => { const q = elQueQueda(l); return l.filter(x => x !== q); }); if (!borrar.length) return;
@@ -5504,7 +5530,10 @@ async function excelLiquidacion() {
     const wb = XLSX.utils.book_new(); let ac = 0, ad = 0;
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(dias.slice().reverse().map(r => { const c = r.cos ? r.cos.kg : 0; ac += c; ad += r.desp; const cl = r.clima || {};
       return { Día: r.dia, Personas: r.cos ? r.cos.personas : null, 'Kilos cosechados': r.cos ? Math.round(c * 100) / 100 : null, 'Kg por persona': r.cos && r.cos.personas ? Math.round(c / r.cos.personas * 10) / 10 : null, Guías: r.nDesp, Bins: r.bins || null, 'Bandejas pesadas': r.cos ? r.cos.n : null, 'Bandejas en guías': r.band || null, 'Bandejas en campo (bin incompleto)': r.saldoBand != null ? r.saldoBand : null, 'Cuadran bandejas': r.cuadraB ? (r.cuadraB.ok ? 'sí' : r.cuadraB.mal ? 'no' : '') : '', 'Kilos despachados': r.desp || null, Cuadra: r.cuadra ? (r.cuadra.ok ? 'sí' : r.cuadra.mal ? 'no' : '') : '', 'Dif. guías vs cosechado %': r.cos && r.nDesp && !r.faltan ? Math.round((r.desp - r.cos.kg) / r.cos.kg * 1000) / 10 : null, 'Guías sin kilos': r.faltan || null, 'Kilos recibidos': r.rec || null, 'Kilos procesados': r.proc || null, 'Kilos exportables': r.exp || null, '% exportable': r.proc ? Math.round(r.exp / r.proc * 1000) / 10 : null, 'Acum. cosechado': Math.round(ac), 'Acum. despachado': Math.round(ad), 'T° mín': cl.tmin ?? null, 'T° máx': cl.tmax ?? null, 'Lluvia mm': cl.lluvia ?? null, 'Viento máx km/h': cl.viento ?? null }; })), 'Día a día');
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(todosLiq().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '')).map(x => ({ Fecha: x.fecha, 'Fruta cosechada el': x.tipo === 'despacho' ? diaDespacho(x) : '', Tipo: LIQ_TIPOS[x.tipo].t + (x.virtual ? ' (Materiales)' : ''), 'N°': x.numero || '', Guías: (x.guias || []).join(', '), 'Destino / planta': x.destino || '', RUT: x.rut || '', Variedad: x.variedad || '', Kilos: x.kilos, Bandejas: x.bandejas, Bins: x.bins, Exportable: x.exportable, '% exportable': x.pctExp, Comercial: x.comercial, Desecho: x.desecho, Cajas: x.cajas, Calibres: x.calibres || '', Observaciones: x.obs || '', Anulado: x.anulado ? 'sí' : '', Registró: x.por || '' }))), 'Documentos');
+    // Para revisar la trazabilidad: en qué día de cosecha cuenta cada documento (o por qué quedó sin vincular), lote y repetidos
+    const cuenta = new Map(); dias.forEach(r => r.docs.forEach(d => { const f = (r.frac || {})[d.id]; if (!cuenta.has(d.id)) cuenta.set(d.id, []); cuenta.get(d.id).push(r.dia + (f != null && f < 1 ? ` (${Math.round(f * 100)} %)` : '')); }));
+    const REP = idsRepetidos();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(todosLiq().sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '')).map(x => ({ Fecha: x.fecha, 'Cuenta en el día de cosecha': x.anulado ? '' : (cuenta.get(x.id) || []).join(' + ') || ('SIN VINCULAR: ' + porQueSinVinc(x)), 'Fruta cosechada el': x.tipo === 'despacho' ? diaDespacho(x) : '', Tipo: LIQ_TIPOS[x.tipo].t + (x.virtual ? ' (Materiales)' : ''), 'N°': x.numero || '', Guías: (x.guias || []).join(', '), 'Guías que sigue': x.tipo === 'proceso' ? gEf(x).join(', ') : '', 'Recepción/lote que procesa': (x.recs || []).join(', '), 'Lote (calidad)': (x.calidad && x.calidad.lote) || '', 'Movido a mano al': x.diaLiq || '', Repetido: REP.has(x.id) ? 'sí' : '', 'Destino / planta': x.destino || '', RUT: x.rut || '', Variedad: x.variedad || '', Kilos: x.kilos, Bandejas: x.bandejas, Bins: x.bins, Exportable: x.exportable, '% exportable': x.pctExp, Comercial: x.comercial, Desecho: x.desecho, Cajas: x.cajas, Calibres: x.calibres || '', Observaciones: x.obs || '', Anulado: x.anulado ? 'sí' : '', Registró: x.por || '' }))), 'Documentos');
     XLSX.writeFile(wb, `liquidacion-temporada_${hoyIso()}.xlsx`); toast('Excel listo');
   } catch (e) { toast('No se pudo armar el Excel: ' + e.message); }
 }
@@ -6084,7 +6113,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
