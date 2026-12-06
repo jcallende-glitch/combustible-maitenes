@@ -359,6 +359,7 @@ const HERRAMIENTA_FRUTA = {
       rut_destinatario: { type: 'string' },
       planta: { type: 'string', description: 'Planta, packing o exportadora que recibe o procesa' },
       guias: { type: 'array', items: { type: 'string' }, description: 'N° de las guías de despacho que menciona (en una guía, su propio folio)' },
+      lotes_recepcion: { type: 'array', items: { type: 'string' }, description: 'En un resultado de proceso: N° de los lotes o recepciones que se procesaron (tal como figuran)' },
       especie: { type: 'string' },
       variedad: { type: 'string' },
       kilos: { type: 'number', description: 'Kilos netos de fruta: despachados (guía), recibidos (recepción) o procesados (proceso). No incluir el peso de los envases si se distingue.' },
@@ -400,7 +401,7 @@ const PROMPT_FRUTA = `Lee este documento chileno de la fruta de un huerto de cer
 - Anota en "guias" los números de guía de despacho que aparecen. En una guía, su propio folio.
 - Si es un informe de calidad de recepción (ej. "Informe calidad recepción" de la exportadora), en numero_documento va el N° de lote y la guía va en guias. Llena calidad y calibres_detalle con TODOS los valores, también los que están en 0 %: nota, estado (ej. OBJETADO), % exportable estimado, temperaturas, hidroenfriado, calibres, color, firmeza, °Brix por color, cada defecto de calidad y de condición con su %, y el estado general (frutos buenos, defectos de condición y de calidad).
 - Los calibres y la firmeza de ese informe vienen solo en gráficos de barras: lee el número escrito sobre cada barra, en orden (deben sumar cerca de 100 %). Si trae páginas con fotos de defectos, anota sus títulos en fotos_defectos. Corrige los caracteres mal codificados (ej. "FRIGOR?FICO ?UBLE ORG?NICO" = "Frigorífico Ñuble Orgánico").
-- En un resultado de proceso, si trae calibres con kilos, cajas o %, llénalos en calibres_detalle.
+- En un resultado de proceso, si trae calibres con kilos, cajas o %, llénalos en calibres_detalle. Anota en lotes_recepcion los N° de lote o de recepción que se procesaron y en guias las guías de despacho si aparecen; en numero_documento va el N° del proceso.
 - Los porcentajes van como número (70,1 % = 70.1). Escribe los números sin puntos de miles (1.250 kg = 1250). No inventes datos: si algo no se lee, déjalo vacío.`;
 const PROMPT_MATERIALES = `Lee este documento chileno (normalmente una guía de despacho) de un huerto de cerezas y registra los MATERIALES o ENVASES que se trasladan: bins, bandejas, arneses de cosecha, capachos, cajas, pallets, escaleras, etc.
 - Registra emisor y destinatario con su RUT tal como figuran, el N° (folio) y la fecha.
