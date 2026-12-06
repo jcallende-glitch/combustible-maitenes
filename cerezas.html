@@ -480,6 +480,8 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <h2><span>💲 Valor por kilo</span><button class="btn chico" onclick="editarTarifa()">＋ Valor</button></h2>
       <div id="listaTar"></div>
       <div class="fila" style="margin-top:8px"><button class="btn chico" onclick="historialTarifas()">🕘 Historial de cambios</button></div>
+      <h3 style="margin:14px 0 4px;display:flex;justify-content:space-between;align-items:center"><span>🚌 Transporte por día trabajado</span><button class="btn chico" onclick="editarTransporte()">＋ Transporte</button></h3>
+      <div id="listaTr"></div>
       <div class="nota" style="margin-top:6px">Solo lo ven los administradores; los montos no se guardan en las pesadas. Si hay varios valores que aplican a una pesada, manda el más específico: primero cuadrilla, luego contratista, luego todos; y variedad, luego especie, luego toda la fruta. Cada cambio queda en el historial.</div>
     </div>
     <div class="card">
@@ -645,7 +647,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.67';
+const VERSION = '3.68';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -905,7 +907,7 @@ function suscribir() {
     if (pesadas.length !== antes) { guardarLocal(); pintarPesadas(); pintarFlujo(); setTimeout(() => latido(), 0); }
   }, e => console.warn('cerezas_pesadas_borradas', e)));
   subs.push(onSnapshot(doc(db, 'config', 'cerezas_envio'), s => { envio = s.exists() ? s.data() : {}; pintarEnvio(); }, e => console.warn('cerezas_envio', e)));
-  if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_tarifas'), s => { tarifas = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarTarifas(); }, e => console.warn('cerezas_tarifas', e)));
+  if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_tarifas'), s => { tarifas = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarTarifas(); pintarTransporte(); }, e => console.warn('cerezas_tarifas', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_cosecheros_pago'), s => { pagoC = {}; s.docs.forEach(d => { pagoC[d.id] = d.data(); }); }, e => console.warn('pago', e)));
   if (esAdmin()) subs.push(onSnapshot(collection(db, 'cerezas_celulares'), s => { celulares = s.docs.map(d => Object.assign({ id: d.id }, d.data())); pintarCelulares(); }, e => console.warn('cerezas_celulares', e)));
   if (esAdmin()) subs.push(onSnapshot(doc(db, 'config', 'pines_cerezas'), s => { pinesC = s.exists() ? s.data() : {}; pintarPesadores(); }, e => console.warn('pines_cerezas', e)));
@@ -2750,8 +2752,59 @@ const pesos = v => v == null || !isFinite(v) ? '—' : '$' + Math.round(v).toLoc
 const fechaHora = t => new Date(t).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 function lineasTar(enTs) {
   const m = new Map();
-  tarifas.filter(t => enTs == null || t.desde <= enTs).sort((a, b) => a.desde - b.desde || a.ts - b.ts).forEach(t => m.set(claveTar(t), t));
+  tarifas.filter(t => t.concepto !== 'transporte' && (enTs == null || t.desde <= enTs)).sort((a, b) => a.desde - b.desde || a.ts - b.ts).forEach(t => m.set(claveTar(t), t));
   return [...m.values()];
+}
+// ── 🚌 Transporte por día trabajado (JC, 06-12-2026: "el valor a pagar, en algunos casos incluye transporte como ítem aparte por
+//    día trabajado"; "para los cosecheros"; "solo algunas cuadrillas"). Monto $ por persona por cada día que entregó fruta, por
+//    cuadrilla o contratista (o todos). Va en cerezas_tarifas con concepto 'transporte' { quienTipo, quienValor, monto (null =
+//    quitado), desde (inicio del día desde el que rige), ts, por, anterior }. A un contratista se le suma al total de su gente. ──
+const claveTr = t => `${t.quienTipo}:${t.quienValor || ''}`;
+function lineasTr(enTs) {
+  const m = new Map();
+  tarifas.filter(t => t.concepto === 'transporte' && (enTs == null || t.desde <= enTs)).sort((a, b) => a.desde - b.desde || a.ts - b.ts).forEach(t => m.set(claveTr(t), t));
+  return [...m.values()];
+}
+function transpDe(p) {
+  const q = cuadrillaDe(p.cuadrilla); let mejor = null;
+  lineasTr(p.ts).forEach(t => {
+    if (!(t.monto > 0)) return;
+    if (t.quienTipo === 'cuadrilla' && norm(t.quienValor) !== norm(p.cuadrilla)) return;
+    if (t.quienTipo === 'contratista' && !(q && q.tipo === 'contratista' && norm(q.contratista) === norm(t.quienValor))) return;
+    if (!mejor || PUNT_Q[t.quienTipo] > PUNT_Q[mejor.quienTipo]) mejor = t;
+  });
+  return mejor;
+}
+function pintarTransporte() {
+  if (!$('listaTr')) return;
+  const l = lineasTr().filter(t => t.monto > 0).sort((a, b) => PUNT_Q[a.quienTipo] - PUNT_Q[b.quienTipo] || cmpEs(txtQuien(a), txtQuien(b)));
+  $('listaTr').innerHTML = l.length ? l.map(t => `<div class="item" data-k="${esc(claveTr(t))}" onclick="editarTransporte(this.dataset.k)"><div style="min-width:0"><div class="t">🚌 ${esc(txtQuien(t))}: ${pesos(t.monto)} por persona por día trabajado</div><div class="s">rige desde el ${esc(diaCorto(hoyIsoDe(t.desde)))} · ${esc(t.por || '')}</div></div><span class="d">›</span></div>`).join('')
+    : '<div class="nota" style="margin:0">Sin transporte. Agrégalo solo a las cuadrillas que lo tienen.</div>';
+}
+function editarTransporte(clave) {
+  if (!esAdmin()) return;
+  const t = clave ? lineasTr().find(x => claveTr(x) === clave) : null;
+  const contratistas = [...new Set(cfgC.cuadrillas.filter(q => q.tipo === 'contratista' && q.contratista).map(q => q.contratista))].sort(cmpEs);
+  const opQ = [...cuadrillasActivas().map(q => ['cuadrilla:' + q.nombre, txtCua(q.nombre)]), ...contratistas.map(k => ['contratista:' + k, 'Contratista ' + k + ' (todas sus cuadrillas)']), ['todos:', 'Todos los cosecheros']];
+  const vq = t ? claveTr(t) : opQ[0] ? opQ[0][0] : 'todos:';
+  abrirHoja(`<h3>🚌 ${t ? 'Cambiar transporte' : 'Transporte por día trabajado'}</h3>
+    <div class="nota">Se paga aparte del valor por kilo: un monto por cada persona por cada día que entregó fruta.</div>
+    <label class="l">Para</label><select id="trQ"${t ? ' disabled' : ''}>${opQ.map(([v, x]) => `<option value="${esc(v)}"${v === vq ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>
+    <label class="l">Monto por persona por día trabajado ($)</label><input id="trM" type="number" inputmode="numeric" step="1" min="0" value="${t ? esc(t.monto) : ''}" placeholder="ej. 2000">
+    <label class="l">Rige desde el día</label><input id="trD" type="date" value="${hoyIso()}" max="${hoyIso()}">
+    <div class="nota" style="margin-top:4px">Si eliges un día pasado, se aplica también a esos días.${t ? ` Hoy: ${pesos(t.monto)} desde el ${esc(diaCorto(hoyIsoDe(t.desde)))}.` : ''}</div>
+    <div class="fila" style="margin-top:14px">${t ? `<button class="btn rojo" data-k="${esc(clave)}" onclick="guardarTransporte(this.dataset.k, true)">Quitar</button>` : ''}<button class="btn" onclick="cerrarHoja()">Cancelar</button><button class="btn pri" onclick="guardarTransporte()">Guardar</button></div>`);
+}
+async function guardarTransporte(clave, quitar) {
+  if (!esAdmin()) return;
+  const [qt, ...qv] = $('trQ').value.split(':'), base = { concepto: 'transporte', quienTipo: qt, quienValor: qv.join(':') };
+  const monto = quitar ? null : num($('trM').value); if (!quitar && !(monto > 0)) { toast('Escribe el monto por día'); return; }
+  const dia = quitar ? hoyIso() : ($('trD').value || hoyIso()), desde = new Date(dia + 'T00:00:00').getTime();
+  const actual = lineasTr().find(x => claveTr(x) === claveTr(base));
+  if (quitar && !confirm(`¿Quitar el transporte de ${txtQuien(base)} desde hoy?`)) return;
+  cerrarHoja();
+  await escribir(setDoc(doc(collection(db, 'cerezas_tarifas')), Object.assign(base, { monto, desde, ts: Date.now(), por: sesion.nombre, anterior: actual ? actual.monto : null })),
+    quitar ? 'Transporte quitado' : `🚌 Transporte guardado: ${pesos(monto)} por persona por día · ${txtQuien(base)}`);
 }
 function precioDe(p) {
   const q = cuadrillaDe(p.cuadrilla); let mejor = null;
@@ -2809,7 +2862,7 @@ function historialTarifas() {
   const l = tarifas.slice().sort((a, b) => b.ts - a.ts);
   abrirHoja(`<h3>🕘 Historial de valores por kilo</h3>
     <div style="overflow-x:auto;max-height:60vh"><table><thead><tr><th>Cambio</th><th>Para · fruta</th><th class="n">Antes</th><th class="n">Ahora</th><th>Rige desde</th></tr></thead><tbody>
-    ${l.map(t => `<tr><td style="white-space:nowrap">${fechaHora(t.ts)}<div class="nota">${esc(t.por || '')}</div></td><td>${esc(txtQuien(t))} · ${esc(txtFruta(t))}</td><td class="n">${t.anterior == null ? '—' : pesos(t.anterior)}</td><td class="n"><b>${t.precio == null ? 'quitado' : pesos(t.precio)}</b></td><td style="white-space:nowrap">${fechaHora(t.desde)}${t.retroactivo ? '<div class="nota">retroactivo</div>' : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="nota">Sin cambios todavía.</td></tr>'}
+    ${l.map(t => `<tr><td style="white-space:nowrap">${fechaHora(t.ts)}<div class="nota">${esc(t.por || '')}</div></td><td>${esc(txtQuien(t))} · ${t.concepto === 'transporte' ? '🚌 transporte por día' : esc(txtFruta(t))}</td><td class="n">${t.anterior == null ? '—' : pesos(t.anterior)}</td><td class="n"><b>${(t.concepto === 'transporte' ? t.monto : t.precio) == null ? 'quitado' : pesos(t.concepto === 'transporte' ? t.monto : t.precio) + (t.concepto === 'transporte' ? '/día' : '')}</b></td><td style="white-space:nowrap">${fechaHora(t.desde)}${t.retroactivo ? '<div class="nota">retroactivo</div>' : ''}</td></tr>`).join('') || '<tr><td colspan="5" class="nota">Sin cambios todavía.</td></tr>'}
     </tbody></table></div>
     <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>`);
 }
@@ -2824,30 +2877,42 @@ function calcPago(ps) {
     else { const k = llaveCos(p); if (!pers.has(k)) { const c = cosecheros.find(y => y.id === p.cosecheroId) || porCodigo(p.cod), pg = c ? pagoC[c.id] || {} : {}; pers.set(k, { k, numero: (c && c.numero) || p.numero, nombre: (c && c.nombre) || p.nombre, rut: c && c.rut ? formatoRut(c.rut) : '', cuadrilla: p.cuadrilla || '', banco: pg.banco || '', cuenta: pg.cuenta || '', kg: 0, monto: 0, n: 0, precios: new Map() }); } sumaA(pers.get(k), p, t); }
   });
   const precios = x => [...x.precios.keys()].sort((a, b) => a - b).map(v => pesos(v)).join(' / ');
+  // Transporte: por cada persona y día con entregas (la primera pesada del día decide la cuadrilla y el monto vigente)
+  const primera = new Map(); ps.slice().sort((a, b) => a.ts - b.ts).forEach(p => { const k = llaveCos(p) + '|' + p.dia; if (!primera.has(k)) primera.set(k, p); });
+  let trTotal = 0;
+  primera.forEach(p => {
+    const t = transpDe(p); if (!t) return; const q = cuadrillaDe(p.cuadrilla); trTotal += t.monto;
+    if (q && q.tipo === 'contratista') { const k = q.contratista || q.nombre; if (!contr.has(k)) contr.set(k, { k, cuas: new Set([q.nombre]), pers: new Set([llaveCos(p)]), kg: 0, monto: 0, n: 0, precios: new Map() }); const x = contr.get(k); x.tr = (x.tr || 0) + t.monto; x.trDias = (x.trDias || 0) + 1; }
+    else { const k = llaveCos(p); if (!pers.has(k)) { const c = cosecheros.find(y => y.id === p.cosecheroId) || porCodigo(p.cod), pg = c ? pagoC[c.id] || {} : {}; pers.set(k, { k, numero: (c && c.numero) || p.numero, nombre: (c && c.nombre) || p.nombre, rut: c && c.rut ? formatoRut(c.rut) : '', cuadrilla: p.cuadrilla || '', banco: pg.banco || '', cuenta: pg.cuenta || '', kg: 0, monto: 0, n: 0, precios: new Map() }); }
+      const x = pers.get(k); x.tr = (x.tr || 0) + t.monto; x.trDias = (x.trDias || 0) + 1; }
+  });
+  const todosX = [...contr.values(), ...pers.values()], kilosT = todosX.reduce((a, x) => a + Math.round(x.monto), 0);
   return { contr: [...contr.values()].sort((a, b) => cmpEs(a.k, b.k)), pers: [...pers.values()].sort((a, b) => (Number(a.numero) || 1e9) - (Number(b.numero) || 1e9) || cmpEs(a.nombre, b.nombre)), sinValor, precios,
-    total: [...contr.values(), ...pers.values()].reduce((a, x) => a + Math.round(x.monto), 0), kgSin: sinValor.reduce((a, p) => a + p.neto, 0) };
+    kilosT, trTotal, hayTr: trTotal > 0, total: kilosT + Math.round(trTotal), kgSin: sinValor.reduce((a, p) => a + p.neto, 0) };
 }
 function verPago() {
   if (!esAdmin()) return;
   if (!rep.listo) { toast('Primero aprieta "Ver reporte"'); return; }
   const r = calcPago(filtrarRep()), fila = cs => `<tr>${cs.map((c, i) => `<td${i >= cs.length - 3 ? ' class="n"' : ''}>${c}</td>`).join('')}</tr>`;
-  $('pagoRes').innerHTML = `<div class="aviso ${r.sinValor.length ? 'amarillo' : 'verde'}" style="margin:10px 0 6px"><b>Total a pagar: ${pesos(r.total)}</b> · ${esc(descFiltros())}${r.sinValor.length ? `<br>⚠️ ${r.sinValor.length} pesadas (${fmtKg(r.kgSin)} kg) sin valor por kilo: agrégalo en Configuración → Valor por kilo.` : ''}</div>`
-    + (r.contr.length ? `<b>Contratistas</b><div style="overflow-x:auto"><table><thead><tr><th>Contratista</th><th>Cuadrillas</th><th class="n">$/kg</th><th class="n">Kilos</th><th class="n">Monto</th></tr></thead><tbody>${r.contr.map(x => fila([esc(x.k), esc([...x.cuas].join(', ')) + ` <span class="nota">(${x.pers.size} personas)</span>`, r.precios(x), fmtKg(x.kg), '<b>' + pesos(x.monto) + '</b>'])).join('')}</tbody></table></div>` : '')
-    + (r.pers.length ? `<div style="margin-top:10px"><b>Cosecheros (pago directo)</b></div><div style="overflow-x:auto"><table><thead><tr><th>N°</th><th>Cosechero</th><th>Banco · cuenta</th><th class="n">$/kg</th><th class="n">Kilos</th><th class="n">Monto</th></tr></thead><tbody>${r.pers.map(x => fila([x.numero ? '#' + x.numero : '', esc(x.nombre), esc([x.banco, x.cuenta].filter(Boolean).join(' · ')) || '<span style="color:var(--rojo)">sin datos</span>', r.precios(x), fmtKg(x.kg), '<b>' + pesos(x.monto) + '</b>'])).join('')}</tbody></table></div>` : '');
+  $('pagoRes').innerHTML = `<div class="aviso ${r.sinValor.length ? 'amarillo' : 'verde'}" style="margin:10px 0 6px"><b>Total a pagar: ${pesos(r.total)}</b>${r.hayTr ? ` <span class="nota">(kilos ${pesos(r.kilosT)} + 🚌 transporte ${pesos(r.trTotal)})</span>` : ''} · ${esc(descFiltros())}${r.sinValor.length ? `<br>⚠️ ${r.sinValor.length} pesadas (${fmtKg(r.kgSin)} kg) sin valor por kilo: agrégalo en Configuración → Valor por kilo.` : ''}</div>`
+    + (r.contr.length ? `<b>Contratistas</b><div style="overflow-x:auto"><table><thead><tr><th>Contratista</th><th>Cuadrillas</th><th class="n">$/kg</th><th class="n">Kilos</th>${r.hayTr ? '<th class="n">Por kilos</th><th class="n">🚌 Transporte</th>' : ''}<th class="n">Monto</th></tr></thead><tbody>${r.contr.map(x => fila([esc(x.k), esc([...x.cuas].join(', ')) + ` <span class="nota">(${x.pers.size} personas)</span>`, r.precios(x), fmtKg(x.kg), ...(r.hayTr ? [pesos(x.monto), x.tr ? `${pesos(x.tr)}<div class="nota" style="margin:0">${x.trDias} persona-días</div>` : '—'] : []), '<b>' + pesos(x.monto + (x.tr || 0)) + '</b>'])).join('')}</tbody></table></div>` : '')
+    + (r.pers.length ? `<div style="margin-top:10px"><b>Cosecheros (pago directo)</b></div><div style="overflow-x:auto"><table><thead><tr><th>N°</th><th>Cosechero</th><th>Banco · cuenta</th><th class="n">$/kg</th><th class="n">Kilos</th>${r.hayTr ? '<th class="n">Por kilos</th><th class="n">🚌 Transporte</th>' : ''}<th class="n">Monto</th></tr></thead><tbody>${r.pers.map(x => fila([x.numero ? '#' + x.numero : '', esc(x.nombre), esc([x.banco, x.cuenta].filter(Boolean).join(' · ')) || '<span style="color:var(--rojo)">sin datos</span>', r.precios(x), fmtKg(x.kg), ...(r.hayTr ? [pesos(x.monto), x.tr ? `${pesos(x.tr)}<div class="nota" style="margin:0">${x.trDias} ${x.trDias === 1 ? 'día' : 'días'}</div>` : '—'] : []), '<b>' + pesos(x.monto + (x.tr || 0)) + '</b>'])).join('')}</tbody></table></div>` : '');
 }
 function pdfPago(J) {
   const ps = filtrarRep(), r = calcPago(ps);
   if (!ps.length) { toast('No hay pesadas con estos filtros'); return null; }
-  const d = nuevoPdf(J, 'Pago por kilos', descFiltros() + ` · total a pagar ${pesos(r.total)}` + (r.sinValor.length ? ` · ${r.sinValor.length} pesadas (${fmtKg(r.kgSin)} kg) sin valor por kilo` : ''));
+  const d = nuevoPdf(J, r.hayTr ? 'Pago por kilos y transporte' : 'Pago por kilos', descFiltros() + ` · total a pagar ${pesos(r.total)}` + (r.hayTr ? ` (kilos ${pesos(r.kilosT)} + transporte ${pesos(r.trTotal)})` : '') + (r.sinValor.length ? ` · ${r.sinValor.length} pesadas (${fmtKg(r.kgSin)} kg) sin valor por kilo` : ''));
   if (r.contr.length) {
     seccionPdf(d, 'Contratistas (se paga el total de su cuadrilla)');
-    tablaPdf(d, ['Contratista', 'Cuadrillas', 'Personas', 'Entregas', '$/kg', 'Kilos netos', 'Monto'], r.contr.map(x => [x.k, [...x.cuas].join(', '), x.pers.size, x.n, r.precios(x), fmtKg(x.kg), pesos(x.monto)])
-      .concat([filaTotal(['Total contratistas', '', '', '', '', fmtKg(r.contr.reduce((a, x) => a + x.kg, 0)), pesos(r.contr.reduce((a, x) => a + Math.round(x.monto), 0))])]), { columnStyles: der([2, 3, 4, 5, 6]) });
+    const tr = r.hayTr, sT = l => l.reduce((a, x) => a + (x.tr || 0), 0);
+    tablaPdf(d, ['Contratista', 'Cuadrillas', 'Personas', 'Entregas', '$/kg', 'Kilos netos', ...(tr ? ['Por kilos', 'Transporte'] : []), 'Monto'], r.contr.map(x => [x.k, [...x.cuas].join(', '), x.pers.size, x.n, r.precios(x), fmtKg(x.kg), ...(tr ? [pesos(x.monto), x.tr ? `${pesos(x.tr)} (${x.trDias} pers.-días)` : '—'] : []), pesos(x.monto + (x.tr || 0))])
+      .concat([filaTotal(['Total contratistas', '', '', '', '', fmtKg(r.contr.reduce((a, x) => a + x.kg, 0)), ...(tr ? [pesos(r.contr.reduce((a, x) => a + Math.round(x.monto), 0)), pesos(sT(r.contr))] : []), pesos(r.contr.reduce((a, x) => a + Math.round(x.monto) + (x.tr || 0), 0))])]), { columnStyles: der(tr ? [2, 3, 4, 5, 6, 7, 8] : [2, 3, 4, 5, 6]) });
   }
   if (r.pers.length) {
     seccionPdf(d, 'Cosecheros (pago directo)');
-    tablaPdf(d, ['N°', 'Nombre y apellido', 'RUT', 'Banco', 'N° de cuenta', '$/kg', 'Kilos netos', 'Monto'], r.pers.map(x => [x.numero || '', x.nombre, x.rut, x.banco, x.cuenta, r.precios(x), fmtKg(x.kg), pesos(x.monto)])
-      .concat([filaTotal(['', 'Total cosecheros', '', '', '', '', fmtKg(r.pers.reduce((a, x) => a + x.kg, 0)), pesos(r.pers.reduce((a, x) => a + Math.round(x.monto), 0))])]), { columnStyles: der([0, 5, 6, 7]) });
+    const tr = r.hayTr;
+    tablaPdf(d, ['N°', 'Nombre y apellido', 'RUT', 'Banco', 'N° de cuenta', '$/kg', 'Kilos netos', ...(tr ? ['Por kilos', 'Transporte'] : []), 'Monto'], r.pers.map(x => [x.numero || '', x.nombre, x.rut, x.banco, x.cuenta, r.precios(x), fmtKg(x.kg), ...(tr ? [pesos(x.monto), x.tr ? `${pesos(x.tr)} (${x.trDias} ${x.trDias === 1 ? 'día' : 'días'})` : '—'] : []), pesos(x.monto + (x.tr || 0))])
+      .concat([filaTotal(['', 'Total cosecheros', '', '', '', '', fmtKg(r.pers.reduce((a, x) => a + x.kg, 0)), ...(tr ? [pesos(r.pers.reduce((a, x) => a + Math.round(x.monto), 0)), pesos(r.pers.reduce((a, x) => a + (x.tr || 0), 0))] : []), pesos(r.pers.reduce((a, x) => a + Math.round(x.monto) + (x.tr || 0), 0))])]), { columnStyles: der(tr ? [0, 5, 6, 7, 8, 9] : [0, 5, 6, 7]), styles: { font: 'helvetica', fontSize: tr ? 7.2 : 8, cellPadding: 2.4, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
   }
   seccionPdf(d, `Total a pagar: ${pesos(r.total)}`);
   return archivoPdf(d, `cerezas-pago_${sufijo()}.pdf`);
@@ -6158,7 +6223,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
