@@ -370,6 +370,12 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
   <!-- ═══════════════ REPORTES ═══════════════ -->
   <section class="vista" id="v-reportes">
     <div class="card">
+      <h2><span>🤖 Retroalimentación Claude</span></h2>
+      <div class="nota" style="margin-top:0">Un archivo con toda la temporada (cosecha día a día, cuadrillas, pesadoras, cuarteles, cosecheros, liquidación, calidad, recepción vs proceso, materiales y valores) para mandárselo a Claude y sacar conclusiones. No lleva RUT, cuentas bancarias ni PIN. Sácalo con internet.</div>
+      <div class="fila" style="margin-top:8px"><button class="btn pri" id="bRetroClaude" onclick="retroClaude()">🤖 Retroalimentación Claude</button></div>
+      <div id="retroEstado" class="nota" style="margin-top:6px;display:none"></div>
+    </div>
+    <div class="card">
       <h2><span>📈 Tablero de la temporada</span><button class="btn chico" onclick="pintarTablero(true)">🔄 Actualizar</button></h2>
       <div id="repTablero" class="nota">Cargando…</div>
     </div>
@@ -656,7 +662,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, getDocsFromServer, getDocFromServer, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.74';
+const VERSION = '3.75';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -6346,6 +6352,121 @@ async function subirRespaldoCel(f) {
   } catch (e) { toast('No se pudo subir el respaldo: ' + e.message); }
 }
 
+// ── 🤖 Retroalimentación Claude (v3.75, JC, 08-12-2026: "¿no puedes hacer un informe que yo lo saque y tenga toda la info que
+//    tú necesitas?"; "se puede llamar retroalimentación Claude o similar"). Un archivo de texto con toda la temporada, para
+//    mandárselo a Claude y sacar conclusiones: cosecha día a día, cuadrillas, pesadoras, cuarteles, cosecheros, liquidación y
+//    trazabilidad, calidad (evolución, recepción vs proceso, pronóstico) y materiales. Sin RUT, cuentas bancarias ni PIN. ──
+let infClaude = null, infClaudeArmando = false;
+async function retroClaude() {
+  if (!esAdmin() || infClaudeArmando) return;
+  const b = $('bRetroClaude'), est = $('retroEstado'), paso = t => { if (est) { est.style.display = ''; est.innerHTML = t; } };
+  if (infClaude && Date.now() - infClaude.ts < 600000) { await compartirArchivo(infClaude.f); return; }
+  if (!navigator.onLine) { toast('Se necesita internet para armar el informe con todo lo de la app'); return; }
+  infClaudeArmando = true; if (b) { b.disabled = true; b.textContent = 'Armando…'; }
+  try {
+    const ini = inicioTemporada(), hoy = hoyIso();
+    paso('Leyendo las pesadas de la temporada…');
+    const [sP, sS, sL, sM, sC] = await Promise.all([
+      conTimeout(getDocsFromServer(query(collection(db, 'cerezas_pesadas'), where('dia', '>=', ini))), 240000),
+      conTimeout(getDocsFromServer(query(collection(db, 'cerezas_sobrepesos'), where('dia', '>=', ini))), 60000),
+      conTimeout(getDocsFromServer(collection(db, 'cerezas_liquidacion')), 60000),
+      conTimeout(getDocsFromServer(collection(db, 'cerezas_materiales')), 60000),
+      conTimeout(getDocFromServer(doc(db, 'config', 'cerezas_conclusiones')), 30000).catch(() => null)]);
+    paso('Leyendo liquidación, clima y calidad…');
+    liqDocs = sL.docs.map(d => Object.assign({ id: d.id }, d.data())); movMat = sM.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    if (sC && sC.exists()) liqConcl = sC.data();
+    await Promise.all([cargarResumenesLiq(), Date.now() - (liqClima.ts || 0) > 3600000 ? cargarClimaLiq() : null]);
+    const sob = sS.docs.map(d => d.data()).filter(x => x.tipo !== 'perdon');
+    const sobDia = {}; sob.forEach(x => { sobDia[x.dia] = (sobDia[x.dia] || 0) + 1; }); Object.keys(sobDia).forEach(d => { liqSobre[d] = sobDia[d]; });
+    const ps = sP.docs.map(d => Object.assign({ id: d.id }, d.data(), { neto: Number(d.data().neto) || 0 })).filter(p => !p.anulada).sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    const nAnul = sP.size - ps.length;
+    // Minutos entre entregas de cada persona en el día (para llenado y kg por hora)
+    const pausa = Number((aj().tiempo || {}).maxMin) || 60, ultE = new Map(), X = alertaMin();
+    ps.forEach(p => { const k = llaveCos(p) + '|' + p.dia, a = ultE.get(k); p._gap = a ? (p.ts - a.ts) / 60000 : null; p._rapida = !!(a && X > 0 && p._gap < X); ultE.set(k, p); });
+    const H = horasRep(ps), fH = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'America/Santiago' });
+    const hm = ts => ts ? fH.format(new Date(ts)) : '', hora = ts => Number(hm(ts).slice(0, 2));
+    const n = (v, d = 1) => v == null || !isFinite(v) ? '' : String(Math.round(v * 10 ** d) / 10 ** d), T = (cab, filas) => [cab.join('\t'), ...filas.map(f => f.map(v => v == null ? '' : String(v).replace(/[\t\n]+/g, ' ')).join('\t'))].join('\n');
+    const grupo = (l, f) => { const m = new Map(); l.forEach(x => { const k = f(x); if (!m.has(k)) m.set(k, []); m.get(k).push(x); }); return m; };
+    const prom = l => l.length ? l.reduce((a, b) => a + b, 0) / l.length : null, gapsOk = l => l.map(p => p._gap).filter(v => v != null && v >= 0 && v <= pausa);
+    const cuaInfo = nm => (cfgC.cuadrillas || []).find(c => c.nombre === nm) || {};
+    const out = [];
+    out.push(`RETROALIMENTACIÓN CLAUDE · Cerezas Los Maitenes (Agrícola Los Pastores, Lapins)`,
+      `Generado: ${diaCorto(hoy)} ${hm(Date.now())} por ${sesion ? sesion.nombre : ''} · app ${VERSION} · temporada desde ${ini}`,
+      `Sin RUT, cuentas bancarias ni PIN. Tablas separadas por tabulaciones; decimales con punto; kilos netos; horas de Chile.`,
+      `Pesadas válidas: ${ps.length} (${nAnul} anuladas no cuentan) · ${n(ps.reduce((a, p) => a + p.neto, 0), 1)} kg · ${new Set(ps.map(p => p.dia)).size} días.`, '',
+      '## 0. Cómo leer este archivo',
+      'Contexto: huerto de cerezas Lapins de Agrícola Los Pastores (Parcela 14-B, Bulnes, Ñuble, Chile), 4 cuarteles. Exportadora Subsole (planta Frigorífico Ñuble). Cosechan cuadrillas de cosecheros pagados por kilo; cada entrega es una bandeja pesada en balanzas Bluetooth por una pesadora; 24 bandejas = 1 bin. La fruta sale con guía de despacho, la exportadora la recibe (recepción, con informe de calidad de una muestra y % exportable estimado) y después la procesa (proceso/packing: % exportable real y calibres de lo exportado).',
+      'Definiciones: kg = kilos netos. Llenado de bandeja = minutos promedio entre dos entregas de la misma persona (sin pausas de más de la pausa máx.). Horas cosechando = entregas × llenado de cada persona; kg por hora = kilos ÷ esas horas. "Entregas a menos de X min" = entregas muy seguidas de la misma persona. Calibre "J o mayor" = J + 2J + 3J… (J = 28 mm o más). pp = puntos porcentuales. "Cambio" en recepción vs proceso = proceso − recepción. Día de cosecha = día en que se cosechó la fruta (las recepciones y procesos se asignan al día de la guía o del lote que siguen).',
+      'Para qué: sacar conclusiones comparando días (productividad, kilos de punta a punta, calidad, qué hacer en la próxima cosecha y qué esperar de los procesos que faltan).', '');
+    // 1) Configuración
+    const A0 = aj();
+    out.push('## 1. Configuración',
+      `Cuarteles: ${(cfgC.cuarteles || []).map(c => `${c.nombre} (${c.variedad || ''}${c.activo === false ? ', inactivo' : ''})`).join('; ')}`,
+      `Envases: ${(cfgC.envases || []).map(e => `${e.nombre} tara ${n(e.tara, 3)} kg, neto ${e.min ?? ''}–${e.max ?? ''} kg${e.activo === false ? ' (inactivo)' : ''}`).join('; ')}`,
+      `Bandejas por bin: ${bpb()} · tolerancia cuadratura kilos ±${tolLiq()} % · tiempo mínimo entre bandejas: ${(A0.tiempo || {}).activo ? 'activo' : 'apagado'} · marca "a menos de" ${X} min · pausa máx. para promedios ${pausa} min`,
+      `Sobrepeso: avisos escalonados; ${(A0.sobrepeso || {}).bloqueaEn ? 'bloquea desde el n° ' + (A0.sobrepeso || {}).bloqueaEn : 'no bloquea'}; castigo de tiempo desde el ${(A0.sobrepeso || {}).castigoEn || '-'}° (+${(A0.sobrepeso || {}).castigoPct || 0} %)`,
+      'Cuadrillas:', T(['cuadrilla', 'tipo', 'contratista', 'activa', 'rango_numeros'], (cfgC.cuadrillas || []).map(c => [c.nombre, c.tipo, c.contratista || '', c.activa === false ? 'no' : 'sí', c.desde ? `${c.desde}-${c.hasta}` : ''])), '');
+    // 2) Cosecha día a día
+    const porDia = grupo(ps, p => p.dia), dias = [...porDia.keys()].sort();
+    out.push('## 2. Cosecha día a día', T(['dia', 'kg', 'entregas_bandejas', 'bins_completos', 'bandejas_sueltas', 'personas', 'kg_por_persona', 'horas_cosechando', 'kg_por_hora', 'llenado_min_por_bandeja', 'kg_por_bandeja', 'primera', 'ultima', 'sobrepesos', 'entregas_a_menos_de_X_min', 'cuarteles', 'tmin', 'tmax', 'lluvia_mm', 'viento_max'],
+      dias.map(d => { const l = porDia.get(d), kg = l.reduce((a, p) => a + p.neto, 0), per = new Set(l.map(llaveCos)).size, h = H.dia(d), c = liqClima.d[d] || {};
+        return [d, n(kg), l.length, Math.floor(l.length / bpb()), l.length % bpb(), per, n(kg / per), n(h.h), n(h.kgh), n(prom(gapsOk(l))), n(kg / l.length, 2), hm(l[0].ts), hm(l[l.length - 1].ts), sobDia[d] || 0, l.filter(p => p._rapida).length, [...new Set(l.map(p => p.cuartel || ''))].join('+'), c.tmin, c.tmax, c.lluvia, c.viento]; })), '');
+    // 3) Kilos por hora del reloj
+    const horas = [...new Set(ps.map(p => hora(p.ts)))].sort((a, b) => a - b);
+    out.push('## 3. Kilos por hora del reloj (cada columna = kilos entregados en esa hora; personas distintas que entregaron)', T(['dia', ...horas.map(h => String(h).padStart(2, '0') + 'h_kg'), ...horas.map(h => String(h).padStart(2, '0') + 'h_personas')],
+      dias.map(d => { const g = grupo(porDia.get(d), p => hora(p.ts)); return [d, ...horas.map(h => n((g.get(h) || []).reduce((a, p) => a + p.neto, 0))), ...horas.map(h => new Set((g.get(h) || []).map(llaveCos)).size)]; })), '');
+    // 4–6) Por cuadrilla, pesadora y cuartel
+    const tabla = (titulo, f) => { const filas = []; dias.forEach(d => grupo(porDia.get(d), f).forEach((l, k) => { const kg = l.reduce((a, p) => a + p.neto, 0), per = new Set(l.map(llaveCos)).size; filas.push([d, k, per, l.length, n(kg), n(kg / per), n(prom(gapsOk(l)))]); }));
+      return [titulo, T(['dia', 'grupo', 'personas', 'entregas', 'kg', 'kg_por_persona', 'llenado_min'], filas), '']; };
+    out.push(...tabla('## 4. Por cuadrilla y día (contratista en la sección 1)', p => p.cuadrilla || 'Sin cuadrilla'), ...tabla('## 5. Por pesadora y día', kPesa), ...tabla('## 6. Por cuartel y día', p => p.cuartel || 'sin cuartel'));
+    // 7) Cosecheros
+    const porCos = grupo(ps, llaveCos), sobCos = grupo(sob, x => x.cosecheroId || x.cod || x.nombre), vistos = new Set();
+    const filasC = []; const filaCos = (c, l) => { const kg = l.reduce((a, p) => a + p.neto, 0), dd = new Set(l.map(p => p.dia)).size, h = H.cos(llaveCos(l[0] || { cosecheroId: c && c.id })), hist = (c && c.bloqueosHist) || [];
+      return [c ? c.numero : '', c ? c.nombre : (l[0] || {}).nombre, c ? c.cuadrilla || '' : (l[0] || {}).cuadrilla || '', c ? (c.activo === false ? 'no' : 'sí') : '?', dd, l.length, n(kg), dd ? n(kg / dd) : '', n(h.kgh), n(prom(gapsOk(l))), ((c && sobCos.get(c.id)) || []).length, l.filter(p => p._rapida).length,
+        c ? ((c.avisosEscalera || []).length) : '', c && vigente(c.advertencia) ? 'advertido' : c && vigente(c.bloqueo) ? 'bloqueado' : '', hist.filter(x => x.tipo === 'advertencia').length, hist.filter(x => x.tipo === 'bloqueo').length, c ? c.escalera || '' : '']; };
+    cosecheros.forEach(c => { const l = porCos.get(c.id) || []; if (l.length || c.activo !== false) { filasC.push(filaCos(c, l)); vistos.add(c.id); } });
+    porCos.forEach((l, k) => { if (!vistos.has(k)) filasC.push(filaCos(null, l)); });
+    filasC.sort((a, b) => (Number(b[6]) || 0) - (Number(a[6]) || 0));
+    out.push('## 7. Cosecheros (temporada, de más a menos kilos)', T(['n', 'nombre', 'cuadrilla', 'activo', 'dias', 'entregas', 'kg', 'kg_por_dia', 'kg_por_hora', 'llenado_min', 'sobrepesos', 'entregas_a_menos_de_X_min', 'avisos_escalera', 'estado', 'veces_advertido', 'veces_bloqueado', 'escalera'], filasC), '');
+    // 8) Liquidación día a día y documentos
+    paso('Armando liquidación y calidad…');
+    const LD = diasLiq(), asig = new Map();
+    LD.forEach(r => r.docs.forEach(x => { const f = r.frac[x.id]; if (!asig.has(x.id)) asig.set(x.id, []); asig.get(x.id).push(r.dia + (f != null && f < 1 ? ` (${Math.round(f * 100)} %)` : '')); }));
+    out.push('## 8. Liquidación por día de cosecha (cosecha → guías → recepción → proceso)', T(['dia', 'kg_cosechado', 'bandejas_pesadas', 'personas', 'kg_en_guias', 'n_guias', 'bandejas_en_guias', 'bins_en_guias', 'kg_esperado_guias', 'kg_recibido', 'n_recepciones', 'kg_procesado', 'n_procesos', 'kg_exportable', 'pct_exportable_proceso', 'guias_sin_recepcion', 'guias_sin_proceso'],
+      LD.map(r => { const S = sumasDia(r), c = r.cos || {}; return [r.dia, n(c.kg), c.n, c.personas, n(S.kG), S.desps.length, r.band || '', r.bins || '', n(S.esp), n(S.kR), S.recs.length, n(S.kP), S.procs.length, n(S.kE), n(S.pE), S.sinR.map(x => x.numero).join(' '), S.sinP.map(x => x.numero).join(' ')]; })), '');
+    const q = x => x.calidad || {}, lst = l => (l || []).map(z => `${z.k} ${n(z.p)}`).join(', ');
+    const rep = idsRepetidos();
+    out.push('## 9. Documentos de liquidación (guías, recepciones y procesos; sin fotos)', T(['tipo', 'numero', 'fecha_doc', 'cuenta_en_dia', 'guias_que_menciona', 'recepciones_o_lotes', 'kilos', 'bins', 'bandejas', 'destino', 'pct_exp_proceso', 'kg_exportable', 'kg_comercial', 'kg_desecho', 'cajas', 'anulado', 'repetido', 'movido_a_mano', 'nota', 'estado', 'pct_exp_estimado', 'frutos_buenos', 'def_condicion', 'def_calidad', 't_pulpa', 'hidro', 'lote', 'calibres_pct', 'color_pct', 'firmeza_pct', 'brix', 'defectos_calidad', 'defectos_condicion', 'obs'],
+      liqDocs.slice().sort((a, b) => String(a.fecha || '').localeCompare(String(b.fecha || '')) || String(a.tipo).localeCompare(String(b.tipo))).map(x => [x.tipo, x.numero, x.fecha, (asig.get(x.id) || [x.anulado ? '' : 'SIN VINCULAR']).join(' + '), (x.guias || []).join(' '), (x.recs || []).join(' '), n(Number(x.kilos)), x.bins || '', x.bandejas || '', x.destino || '', n(Number(x.pctExp)), n(Number(x.exportable)), n(Number(x.comercial)), n(Number(x.desecho)), x.cajas || '', x.anulado ? 'sí' : '', rep.has(x.id) ? 'sí' : '', x.diaLiq || '',
+        q(x).nota ?? '', q(x).estado || '', q(x).pctExpEst ?? '', q(x).buenos ?? '', q(x).pDefCond ?? '', q(x).pDefCal ?? '', tReal(q(x).tPulpa) ?? '', q(x).hidro == null ? '' : q(x).hidro ? 'sí' : 'no', q(x).lote || '', lst(q(x).calibres), lst(q(x).color), lst(q(x).firmeza), (q(x).brix || []).map(z => `${z.k} ${n(z.prom)}`).join(', '), lst(q(x).defCal), lst(q(x).defCond), x.obs || ''])), '');
+    if (liqSinVinc.length) out.push('Sin vincular (no se sabe a qué día de cosecha van):', T(['tipo', 'numero', 'fecha', 'motivo'], liqSinVinc.map(x => [x.tipo, x.numero, x.fecha, porQueSinVinc(x)])), '');
+    // 10) Calidad
+    const D = datosCalidad(), A = analisisCalidad(D), R = recVsProc(D, A);
+    if (A.dias.length) {
+      out.push('## 10. Calidad (calculado por la app)', 'Hechos:', ...A.hechos.map(h => '- ' + h.replace(/\*\*/g, '')), '');
+      out.push('Evolución por día de cosecha (lo recibido ese día, ponderado por kilos):', T(['grupo', 'indicador', 'mas_alto_es', 'bueno', 'malo', ...A.dias, 'temporada', 'vs_dia_anterior', 'vs_prom_3_dias', 'tendencia_por_dia', 'lectura'],
+        A.filas.map(f => [f.g, f.n, f.pol > 0 ? 'mejor' : f.pol < 0 ? 'peor' : 'contexto', f.b ?? '', f.m ?? '', ...A.dias.map(d => { const p = f.pts.find(x => x.dia === d); return p ? n(p.v) : ''; }), n(f.temp), n(f.dAnt), n(f.dP3), n(f.pend), f.juicio])), '');
+      out.push('Recepción vs proceso por día:', T(['dia', 'kg_recibido', 'kg_procesado', 'pct_exp_recepcion', 'pct_exp_proceso', 'cambio_pp', 'pronostico_proceso', ...R.cats.map(k => 'rec_' + k), ...R.cats.map(k => 'proc_' + k)],
+        R.L.map(r => { const pe = R.pend.get(r.dia); return [r.dia, n(r.kg), n(r.kgP), n(r.exp), n(r.real), r.exp != null && r.real != null ? n(r.real - r.exp) : '', pe && pe.pred != null ? `${n(pe.pred)} (${n(pe.lo)}-${n(pe.hi)})` : '', ...R.cats.map(k => r.cal ? n(r.cal[k] || 0) : ''), ...R.cats.map(k => r.calP ? n(r.calP[k] || 0) : '')]; })), '');
+      const pr = A.proc;
+      if (pr.n || pr.pend.length) out.push('Contexto de cada día con proceso o pendiente:', T(['dia', 'estado', 'pct_est', 'pct_real_o_pronostico', 'dif_pp', 'no_calza', 'contexto'], [...pr.pares.map(p => [p.dia, 'con proceso', n(p.est), n(p.real), n(p.dif), p.raro ? 'sí' : '', p.ctx.map(c => c.t).join('; ')]), ...pr.pend.map(p => [p.dia, 'pendiente', n(p.est), p.pred != null ? n(p.pred) : '', '', '', p.ctx.map(c => c.t).join('; ')])]), '');
+      if (A.objApr) out.push(`Objetados (${A.objApr.nOb}) vs aprobados (${A.objApr.nAp}):`, T(['indicador', 'objetados', 'aprobados', 'diferencia'], A.objApr.rows.map(r => [r.n, n(r.ob), n(r.ap), n(r.d)])), '');
+      if (liqConcl && liqConcl.texto) out.push(`Conclusiones de la IA en la app (${fechaCorta(liqConcl.ts)}):`, liqConcl.texto, '');
+    }
+    // 11) Materiales
+    const { tot, emp } = saldosMat(movMat);
+    out.push('## 11. Materiales (saldo en campo = entradas − salidas)', T(['material', 'entradas', 'salidas', 'saldo'], Object.entries(tot).map(([k, t]) => [k, t.ent, t.sal, t.ent - t.sal])), 'Por empresa (lo recibido de cada una − lo despachado a ella):', T(['empresa', 'saldos'], Object.entries(emp).map(([k, e]) => [k, Object.entries(e).map(([m, v]) => `${m} ${v}`).join(', ')])), '');
+    // 12) Valores
+    const trs = typeof lineasTr === 'function' ? lineasTr() : [];
+    out.push('## 12. Valores vigentes (pago)', T(['concepto', 'para', 'fruta', 'valor', 'mas_iva', 'desde'], [...lineasTar().filter(t => t.precio != null).map(t => ['por kilo', `${t.quienTipo}${t.quienValor ? ': ' + t.quienValor : ''}`, `${t.alcanceTipo || ''}${t.alcanceValor ? ': ' + t.alcanceValor : ''}`, t.precio, t.masIva ? 'sí' : '', t.desde ? diaCorto(new Date(t.desde).toISOString().slice(0, 10)) : '']), ...trs.filter(t => t.monto != null).map(t => ['transporte por persona y día', `${t.quienTipo}${t.quienValor ? ': ' + t.quienValor : ''}`, '', t.monto, t.masIva ? 'sí' : '', t.desde ? diaCorto(new Date(t.desde).toISOString().slice(0, 10)) : ''])]), '');
+    const txt = out.join('\n'), f = new File([txt], `retroalimentacion-claude_${hoy}_${hm(Date.now()).replace(':', '')}.txt`, { type: 'text/plain' });
+    infClaude = { ts: Date.now(), f };
+    paso(`✅ Listo (${fmtKg(f.size / 1024, 0)} KB): ${fmtKg(ps.length, 0)} pesadas de ${dias.length} días, ${filasC.length} cosecheros, ${liqDocs.length} documentos de Liquidación. Toca <b>📤 Compartir con Claude</b> y adjúntalo en el chat. No lleva RUT, cuentas ni PIN.`);
+    if (b) { b.textContent = '📤 Compartir con Claude'; b.disabled = false; }
+  } catch (e) { paso(`<b style="color:var(--rojo)">No se pudo armar: ${esc(e.message)}</b>. Prueba con mejor señal.`); if (b) { b.textContent = '🤖 Retroalimentación Claude'; b.disabled = false; } console.warn(e); }
+  finally { infClaudeArmando = false; }
+}
+
 // 🗄️ Copia de seguridad completa (v3.71, JC, 08-12-2026: "primero hagamos una copia de seguridad de toda la cosecha").
 //    Un archivo JSON con cada colección de Cerezas completa, leída del servidor (no de la copia del celular), y la
 //    configuración, para guardarlo fuera de la app y poder recargarlo si hiciera falta. No lleva los PIN.
@@ -6699,7 +6820,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { verIngresos, toggleTodosCel, respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { retroClaude, verIngresos, toggleTodosCel, respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
