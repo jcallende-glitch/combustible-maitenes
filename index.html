@@ -26,7 +26,14 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const db = getFirestore(app);
 
-const ADMIN_PIN = '1234';
+// PIN del administrador: se revisa en el servidor (/api/acceso, variable ADMIN_PIN de Netlify); ya no va escrito en el código (08-12-2026)
+async function esPinAdmin(pin) {
+  try { const r = await fetch('/api/acceso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: String(pin || '') }) }); if (r.ok) return !!(await r.json()).admin; } catch (e) {}
+  return false;
+}
+// Después de 5 PIN equivocados seguidos en este aparato hay que esperar 1 min, luego 2, 4… hasta 30 min
+function esperaPinApp() { try { const a = JSON.parse(localStorage.getItem('maitenes_intentosPin') || 'null'); return a && a.hasta > Date.now() ? Math.ceil((a.hasta - Date.now()) / 1000) : 0; } catch (e) { return 0; } }
+function pinFallidoApp() { try { const a = JSON.parse(localStorage.getItem('maitenes_intentosPin') || 'null') || { n: 0, hasta: 0 }; a.n++; if (a.n >= 5) a.hasta = Date.now() + Math.min(30, 2 ** (a.n - 5)) * 60000; localStorage.setItem('maitenes_intentosPin', JSON.stringify(a)); } catch (e) {} }
 const ADMIN_NOMBRE = 'JC Allende';
 // EQUIPO_OPERADOR es solo la SEMILLA usada una única vez para migrar a Firestore
 // (config.datos.equipoOperador). Desde ahí en adelante, la asignación real y
@@ -3309,7 +3316,6 @@ const ADMINS_EQUIVALENTES = ['Camila Faundez'];
 function esAdminPleno() { return currentUser === ADMIN_NOMBRE || ADMINS_EQUIVALENTES.includes(currentUser); }
 
 async function verificarPin(pin) {
-  if (pin === ADMIN_PIN) return { ok: true, admin: true, supervisor: false, subadmin: false, campo: false, nombre: ADMIN_NOMBRE };
   const pines = await getPines();
   const operador = Object.entries(pines).find(([, p]) => p === pin);
   if (operador) {
@@ -3328,6 +3334,10 @@ async function verificarPin(pin) {
   const encargadoCampo = Object.entries(pinesCampo).find(([, p]) => p === pin);
   if (encargadoCampo) {
     return { ok: true, admin: false, supervisor: false, subadmin: false, campo: true, nombre: encargadoCampo[0], pinInicial: pin === PIN_INICIAL };
+  }
+  // Administrador (JC): se revisa al final y en el servidor, así los operadores no esperan esa consulta
+  if (await esPinAdmin(pin)) {
+    return { ok: true, admin: true, supervisor: false, subadmin: false, campo: false, nombre: ADMIN_NOMBRE };
   }
   return { ok: false };
 }
@@ -3447,9 +3457,11 @@ window.intentarLogin = async function() {
   const btn = document.getElementById('btn-login');
   btn.disabled = true; btn.textContent = 'Verificando...';
   if (!arranqueListo) { btn.textContent = 'Conectando...'; if (arranquePromesa) await arranquePromesa; btn.textContent = 'Verificando...'; }
+  const espera = esperaPinApp(); if (espera) { btn.disabled = false; btn.textContent = 'Ingresar'; toast(`Demasiados PIN equivocados. Espera ${espera >= 60 ? Math.ceil(espera / 60) + ' min' : espera + ' s'}`, false); return; }
   const result = await verificarPin(pin);
   btn.disabled = false; btn.textContent = 'Ingresar';
-  if (!result.ok) { toast('PIN incorrecto', false); document.getElementById('pin-input').value=''; return; }
+  if (!result.ok) { pinFallidoApp(); toast('PIN incorrecto', false); document.getElementById('pin-input').value=''; return; }
+  try { localStorage.removeItem('maitenes_intentosPin'); } catch (e) {}
   sesionPinIA = pin;
   const chk = document.getElementById('recordar-cel');
   if (result.admin && chk && chk.checked) await recordarDispositivo(result.nombre);
@@ -3965,7 +3977,7 @@ window.guardarPin = async function() {
   const nuevo = document.getElementById('pin-nuevo').value.trim();
   const confirmar = document.getElementById('pin-confirmar').value.trim();
   if (!nuevo || nuevo.length < 4) { toast('El PIN debe tener al menos 4 dígitos', false); return; }
-  if (nuevo === ADMIN_PIN) { toast('Ese PIN está reservado', false); return; }
+  if (await esPinAdmin(nuevo)) { toast('Ese PIN está reservado', false); return; }
   if (nuevo !== confirmar) { toast('Los PINs no coinciden', false); return; }
   if (isAdmin && currentUser === ADMIN_NOMBRE) { toast('El admin no puede cambiar su PIN desde aquí', false); return; }
   if (isSubadmin) {
@@ -8061,7 +8073,7 @@ window.agregarSubadmin = async function() {
 window.resetearPinSubadmin = async function(nombre) {
   const pinNuevo = prompt(`Nuevo PIN para ${nombre} (mínimo 4 dígitos):`);
   if (!pinNuevo || pinNuevo.length < 4) { toast('PIN inválido', false); return; }
-  if (pinNuevo === ADMIN_PIN) { toast('Ese PIN está reservado', false); return; }
+  if (await esPinAdmin(pinNuevo)) { toast('Ese PIN está reservado', false); return; }
   const pines = await getPinesAsistencia();
   pines[nombre] = pinNuevo;
   try {
@@ -13291,7 +13303,7 @@ window.agregarEncargadoCampo = async function() {
 window.resetearPinEncargadoCampo = async function(nombre) {
   const pinNuevo = prompt(`Nuevo PIN para ${nombre} (mínimo 4 dígitos):`);
   if (!pinNuevo || pinNuevo.length < 4) { toast('PIN inválido', false); return; }
-  if (pinNuevo === ADMIN_PIN) { toast('Ese PIN está reservado', false); return; }
+  if (await esPinAdmin(pinNuevo)) { toast('Ese PIN está reservado', false); return; }
   const pines = await getPinesCampo();
   pines[nombre] = pinNuevo;
   try {
@@ -13347,7 +13359,7 @@ window.cargarPines = async function() {
 
   container.innerHTML = config.operadores.map(op => {
     const pin = pines[op] || '—';
-    const esInicial = Object.values(PINES_INICIALES).includes(pin) && pin !== ADMIN_PIN;
+    const esInicial = Object.values(PINES_INICIALES).includes(pin);
     return `<div class="config-item" style="flex-wrap:wrap;gap:8px">
       <span style="flex:1;min-width:140px">${op}</span>
       <span class="badge ${esInicial?'badge-km':'badge-hr'}" style="font-family:var(--mono);font-size:13px;padding:4px 10px">
@@ -13361,7 +13373,7 @@ window.cargarPines = async function() {
 window.resetearPin = async function(operador) {
   const pinNuevo = prompt(`Nuevo PIN para ${operador} (mínimo 4 dígitos):`);
   if (!pinNuevo || pinNuevo.length < 4) { toast('PIN inválido', false); return; }
-  if (pinNuevo === ADMIN_PIN) { toast('Ese PIN está reservado', false); return; }
+  if (await esPinAdmin(pinNuevo)) { toast('Ese PIN está reservado', false); return; }
 
   const pines = await getPines();
   const enUso = Object.entries(pines).find(([op, p]) => p === pinNuevo && op !== operador);
@@ -22523,7 +22535,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
       <p>Combustible · Asistencia · Cuaderno de Campo</p>
     </div>
     <div class="pin-input-wrap">
-      <input type="password" id="pin-input" placeholder="••••" maxlength="6" inputmode="numeric" onkeydown="if(event.key==='Enter'&&window.intentarLogin)intentarLogin()">
+      <input type="password" id="pin-input" placeholder="••••" maxlength="12" inputmode="numeric" onkeydown="if(event.key==='Enter'&&window.intentarLogin)intentarLogin()">
     </div>
     <div class="pin-hint">Ingresa tu PIN personal</div>
     <button class="btn btn-primary" id="btn-login" onclick="if(window.intentarLogin)intentarLogin()">Ingresar</button>

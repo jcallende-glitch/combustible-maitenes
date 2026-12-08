@@ -172,8 +172,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     <div class="card" id="cardCel" style="display:none">
       <h2><span>📱 Celulares en terreno</span><span id="celResumen" class="nota" style="text-transform:none;letter-spacing:0;font-family:var(--sans)"></span></h2>
       <div id="listaCel"></div>
+      <div id="celSeg"></div>
       <div id="envioTop" class="nota" style="margin-top:8px"></div>
-      <div class="nota" style="margin-top:6px">Quién está con cada celular, su última subida y lo que le falta subir. Toca uno para ponerle nombre (ej. Celular 1).</div>
+      <div class="nota" style="margin-top:6px">Quién está con cada celular, su última subida y lo que le falta subir. Toca uno para ponerle nombre (ej. Celular 1). Solo aparecen los aparatos que entraron con un PIN válido; los intentos con PIN equivocado quedan en 📜 Ingresos.</div>
     </div>
     <div id="alarmaGuardado" class="aviso rojo" style="display:none"></div>
     <div class="card tope">
@@ -654,7 +655,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, getDocsFromServer, getDocFromServer, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.72';
+const VERSION = '3.73';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -668,7 +669,8 @@ let db;
 try { db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
 catch (e) { db = getFirestore(app); }
 
-const ADMIN_PIN = '1234', ADMIN_NOMBRE = 'JC Allende', PIN_INICIAL = '0000';
+// El PIN del administrador ya no va escrito aquí: se revisa en el servidor (/api/acceso, variable ADMIN_PIN de Netlify) (v3.73)
+const ADMIN_NOMBRE = 'JC Allende', PIN_INICIAL = '0000';
 const ADMINS_EQUIVALENTES = ['Camila Faundez'];
 const SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb';
 const SERVICIOS_BLE = [
@@ -756,8 +758,8 @@ async function ingresar() {
   const pin = $('pin').value.trim(), msg = $('loginMsg'), btn = $('bIngresar');
   msg.textContent = '';
   if (!pin) { msg.textContent = 'Ingresa tu PIN.'; return; }
+  const w = esperaPin(); if (w) { msg.textContent = `Demasiados PIN equivocados en este celular. Espera ${w >= 60 ? Math.ceil(w / 60) + ' min' : w + ' s'} y vuelve a intentar.`; return; }
   matPin = pin;   // solo en memoria: para leer guías con IA
-  if (pin === ADMIN_PIN) { entrar({ nombre: ADMIN_NOMBRE, rol: 'admin', origen: 'app' }); return; }
   if (pin === PIN_INICIAL) { msg.textContent = 'El PIN 0000 es el inicial de la app: cámbialo primero en la app y después úsalo aquí.'; return; }
   btn.disabled = true; btn.textContent = 'Verificando…';
   try {
@@ -775,8 +777,9 @@ async function ingresar() {
       const per = ((a.datos && a.datos.permisosPruebas) || {})[nombre];
       if (Array.isArray(per) && per.includes('cerezas')) { entrar({ nombre, rol: 'pesador', origen: 'app' }); return; }
       msg.textContent = 'No tienes acceso a Cerezas. Pídeselo al administrador.';
-    } else if (!a.deServidor) await ingresarSinRed(pin);              // Firestore contestó con su copia vieja: probar con la lista guardada
-    else msg.textContent = 'PIN incorrecto.';
+    } else if (await revisarAdmin(pin)) entrar({ nombre: ADMIN_NOMBRE, rol: 'admin', origen: 'app' });
+    else if (!a.deServidor) await ingresarSinRed(pin);              // Firestore contestó con su copia vieja: probar con la lista guardada
+    else { msg.textContent = 'PIN incorrecto.'; pinFallido(); }
   } catch (e) { msg.textContent = 'No se pudo verificar: ' + e.message; }
   finally { btn.disabled = false; btn.textContent = 'Ingresar'; }
 }
@@ -811,31 +814,85 @@ const accesosGuardados = () => { const a = LS.get('accesos', null); return a && 
 const fechaCorta = t => t ? new Date(t).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '—';
 async function ingresarSinRed(pin, err) {
   const msg = $('loginMsg'), a = accesosGuardados();
+  if ((!a || !a.l.length) && LS.get('accesoAdmin', null) && await revisarAdmin(pin, true)) { entrar({ nombre: ADMIN_NOMBRE, rol: 'admin', origen: 'app' }, 'PIN sin internet'); return true; }
   if (!a || !a.l.length || !(window.crypto && crypto.subtle)) { msg.textContent = (err ? 'No se pudo verificar (' + err.message + ')' : 'Sin internet') + ' y este celular todavía no tiene la lista de PIN. Ábrelo una vez con internet.'; return false; }
-  for (const x of a.l) if (await hashPin(x.nombre, pin) === x.h) { entrar({ nombre: x.nombre, rol: x.rol === 'admin' ? 'admin' : 'pesador', origen: x.origen }); toast('Entraste sin internet'); return true; }
-  msg.textContent = `PIN incorrecto (revisado sin internet con la lista guardada el ${fechaCorta(a.ts)}).`;
+  for (const x of a.l) if (await hashPin(x.nombre, pin) === x.h) { entrar({ nombre: x.nombre, rol: x.rol === 'admin' ? 'admin' : 'pesador', origen: x.origen }, 'PIN sin internet'); toast('Entraste sin internet'); return true; }
+  if (await revisarAdmin(pin, true)) { entrar({ nombre: ADMIN_NOMBRE, rol: 'admin', origen: 'app' }, 'PIN sin internet'); toast('Entraste sin internet'); return true; }
+  msg.textContent = `PIN incorrecto (revisado sin internet con la lista guardada el ${fechaCorta(a.ts)}).`; pinFallido();
   return false;
 }
+// ── 🔐 Seguridad del ingreso (v3.73, 08-12-2026: el link de Cerezas se repartió por error y el código es público) ──
+// PIN del administrador: se pregunta al servidor (/api/acceso); si contesta que sí, se guarda en este celular solo la
+// huella (SHA-256) para poder entrar sin señal. Si el servidor dice que no (PIN cambiado), se borra la huella vieja.
+async function revisarAdmin(pin, soloLocal) {
+  const loc = LS.get('accesoAdmin', null), h = window.crypto && crypto.subtle ? await hashPin(ADMIN_NOMBRE, pin) : null;
+  if (!soloLocal && navigator.onLine) {
+    try {
+      const r = await conTimeout(fetch('/api/acceso', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) }), 12000);
+      if (r.ok) {
+        const j = await r.json();
+        if (j.admin) { if (h) LS.set('accesoAdmin', { h, ts: Date.now() }); LS.set('adminAviso', j.debil ? (j.configurado ? 'Tu PIN de administrador sigue siendo el antiguo (estuvo escrito en el código público) o es muy corto: cámbialo en Netlify (variable ADMIN_PIN, 8 números o más).' : 'Falta poner tu PIN nuevo de administrador en Netlify (variable ADMIN_PIN, 8 números o más). Mientras, sigue sirviendo el antiguo.') : ''); return true; }
+        if (loc && h && loc.h === h) LS.set('accesoAdmin', null);
+        return false;
+      }
+    } catch (e) {}
+  }
+  return !!(loc && h && loc.h === h);
+}
+// Después de 5 PIN equivocados seguidos en este celular hay que esperar 1 min, luego 2, 4… hasta 30 min
+const intentosPin = () => LS.get('intentosPin', null) || { n: 0, hasta: 0 };
+const esperaPin = () => { const a = intentosPin(); return a.hasta > Date.now() ? Math.ceil((a.hasta - Date.now()) / 1000) : 0; };
+function pinFallido() {
+  const a = intentosPin(); a.n++; if (a.n >= 5) a.hasta = Date.now() + Math.min(30, 2 ** (a.n - 5)) * 60000; LS.set('intentosPin', a);
+  registrarIngreso({ ok: false, motivo: 'PIN equivocado', seguidos: a.n });
+}
+// Registro de ingresos (cerezas_ingresos): quién entró, cuándo, con qué aparato y cómo; también los PIN equivocados (sin el PIN)
+const navCorto = () => { const u = navigator.userAgent || ''; const so = /iPhone|iPad/.test(u) ? 'iPhone' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Windows' : /Mac OS X/.test(u) ? 'Mac' : /Linux/.test(u) ? 'Linux' : 'otro';
+  const nv = /EdgA?\/|EdgiOS/.test(u) ? 'Edge' : /CriOS|Chrome\//.test(u) ? 'Chrome' : /FxiOS|Firefox\//.test(u) ? 'Firefox' : /Safari\//.test(u) ? 'Safari' : '';
+  let app = false; try { app = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; } catch (e) {}
+  return so + (nv ? ' ' + nv : '') + (app ? ' · app instalada' : ''); };
+function registrarIngreso(o) {
+  try { setDoc(doc(db, 'cerezas_ingresos', dispositivo + '_' + Date.now()), Object.assign({ ts: Date.now(), dia: hoyIso(), dispositivo, modelo: modeloCel, nav: navCorto(), version: VERSION }, o)).catch(e => console.warn('ingreso', e)); } catch (e) {}
+}
+async function verIngresos(soloMal) {
+  if (!esAdmin()) return;
+  abrirHoja('<h3>📜 Ingresos a Cerezas</h3><div class="nota">Cargando…</div>');
+  try {
+    const s = await conTimeout(getDocs(query(collection(db, 'cerezas_ingresos'), where('ts', '>=', Date.now() - 30 * 864e5), orderBy('ts', 'desc'), limit(500))), 20000);
+    const todos = s.docs.map(d => d.data()), mal = todos.filter(x => !x.ok), l = soloMal ? mal : todos, al = id => { const c = celulares.find(x => x.id === id); return c && c.alias; };
+    const quien = new Set(todos.filter(x => x.ok).map(x => x.nombre)), apar = new Set(todos.map(x => x.dispositivo));
+    abrirHoja(`<h3>📜 Ingresos a Cerezas</h3>
+      <div class="nota">Últimos 30 días: ${todos.filter(x => x.ok).length} ingresos de ${quien.size} ${quien.size === 1 ? 'persona' : 'personas'} en ${apar.size} ${apar.size === 1 ? 'aparato' : 'aparatos'} · ${mal.length ? `<b style="color:var(--rojo)">${mal.length} PIN equivocados</b>` : 'ningún PIN equivocado'}. Se registran desde la versión 3.73 (08-12-2026).</div>
+      <div class="fila" style="margin:8px 0"><button class="btn chico${soloMal ? '' : ' pri'}" onclick="verIngresos(false)">Todos</button><button class="btn chico${soloMal ? ' pri' : ''}" onclick="verIngresos(true)">Solo PIN equivocados (${mal.length})</button></div>
+      ${l.length ? l.map(x => `<div class="item" style="cursor:default"><span class="punto ${x.ok ? 'ok' : ''}" style="flex:none;${x.ok ? '' : 'background:var(--rojo)'}"></span><div style="min-width:0">
+        <div class="t">${x.ok ? esc(x.nombre || '') + (x.rol === 'admin' ? ' 👑' : '') : '<span style="color:var(--rojo)">PIN equivocado</span>' + (x.seguidos > 1 ? ` <span class="nota">(${x.seguidos} seguidos)</span>` : '')}</div>
+        <div class="s">${fechaCorta(x.ts)} · ${esc(al(x.dispositivo) || x.modelo || 'aparato')}${x.dispositivo === dispositivo ? ' <span class="chip">este</span>' : ''} · ${esc(x.nav || '')}${x.ok ? ' · ' + esc(x.via || '') : ''}</div></div></div>`).join('') : '<div class="vacio">Nada todavía.</div>'}
+      <div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>`);
+  } catch (e) { abrirHoja(`<h3>📜 Ingresos a Cerezas</h3><div class="aviso rojo">No se pudo leer el registro: ${esc(e.message)}</div><div class="fila" style="margin-top:12px"><button class="btn" onclick="cerrarHoja()">Cerrar</button></div>`); }
+}
+let verTodosCel = false;
+function toggleTodosCel() { verTodosCel = !verTodosCel; pintarCelulares(); }
 // Pase que deja la app al tocar "🍒 Cerezas" (válido 10 minutos)
 async function usarPase() {
   let pase = null;
   try { pase = JSON.parse(localStorage.getItem('maitenes_pase') || 'null'); localStorage.removeItem('maitenes_pase'); } catch (e) {}
-  const hm = /[#&]pase=([^&]+)/.exec(location.hash || '');
-  if (hm) { try { pase = JSON.parse(decodeURIComponent(hm[1])); } catch (e) {} try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
+  // Desde v3.73 ya no se acepta el pase escrito en la dirección (#pase=…): cualquiera podía armar ese link.
+  if (/[#&]pase=/.test(location.hash || '')) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
   if (!pase || !pase.nombre || Date.now() - pase.ts > 10 * 60000) return false;
-  if (pase.admin || ADMINS_EQUIVALENTES.includes(pase.nombre)) { entrar({ nombre: pase.nombre, rol: 'admin', origen: 'app' }); return true; }
-  const guardado = () => { const a = accesosGuardados(), x = a && a.l.find(y => y.nombre === pase.nombre && y.origen === 'app'); if (x) entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }); return !!x; };
+  if (pase.admin || ADMINS_EQUIVALENTES.includes(pase.nombre)) { entrar({ nombre: pase.nombre, rol: 'admin', origen: 'app' }, 'pase de la app'); return true; }
+  const guardado = () => { const a = accesosGuardados(), x = a && a.l.find(y => y.nombre === pase.nombre && y.origen === 'app'); if (x) entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }, 'pase de la app'); return !!x; };
   if (!navigator.onLine) { if (guardado()) return true; $('loginMsg').textContent = 'Sin internet: ingresa con tu PIN.'; return false; }
   try {
     const sd = await conTimeout(getDoc(doc(db, 'config', 'datos')), 10000);
     const per = ((sd.exists() && sd.data().permisosPruebas) || {})[pase.nombre];
-    if (Array.isArray(per) && per.includes('cerezas')) { entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }); return true; }
+    if (Array.isArray(per) && per.includes('cerezas')) { entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }, 'pase de la app'); return true; }
     $('loginMsg').textContent = 'No tienes acceso a Cerezas. Pídeselo al administrador.';
   } catch (e) { if (guardado()) return true; $('loginMsg').textContent = 'No se pudo revisar el acceso: ' + e.message; }
   return false;
 }
-function entrar(s) {
+function entrar(s, via) {
   sesion = Object.assign({ ts: Date.now() }, s); LS.set('sesion', sesion);
+  LS.set('intentosPin', null); registrarIngreso({ ok: true, nombre: s.nombre, rol: s.rol, via: via || 'PIN' });
   $('pin').value = ''; $('capa-login').classList.remove('on');
   pintarSesion(); suscribir(); programarSubida(); latido(); reconectarSola();
 }
@@ -1922,7 +1979,7 @@ async function guardarPesador() {
   const existe = !!pesEdit, nombre = $('fNombre').value.trim().replace(/\s+/g, ' '), pin = $('fPin').value.trim(), balanza = $('fBal').value;
   if (!nombre) { toast('Falta el nombre'); return; }
   if (!/^\d{4,6}$/.test(pin)) { toast('El PIN debe tener 4 a 6 números'); return; }
-  if (pin === ADMIN_PIN || pin === PIN_INICIAL) { toast('Ese PIN está reservado'); return; }
+  if (pin === PIN_INICIAL || await revisarAdmin(pin)) { toast('Ese PIN está reservado'); return; }
   const viejo = existe ? pesEdit : null, renombra = existe && nombre !== viejo;
   if ((!existe || renombra) && cfgC.pesadores.some(x => x.nombre !== viejo && norm(x.nombre) === norm(nombre))) { toast('Ya hay un pesador con ese nombre'); return; }
   if (Object.entries(pinesC).some(([n, p]) => n !== nombre && n !== viejo && String(p) === pin)) { toast('Ese PIN ya lo usa otro pesador'); return; }
@@ -6369,7 +6426,8 @@ function pintarCelulares() {
   card.style.display = esAdmin() ? '' : 'none'; if (!esAdmin()) return;
   const ahora = Date.now(), hace = t => { if (!t) return '—'; const m = Math.round((ahora - t) / 60000); return m < 1 ? 'recién' : m < 60 ? `hace ${m} min` : m < 1440 ? `hace ${Math.round(m / 60)} h` : `hace ${Math.round(m / 1440)} d`; };
   const hhmm = t => t ? new Date(t).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
-  const lista = celulares.filter(c => ahora - (c.visto || 0) < 3 * 86400000).sort((a, b) => (b.visto || 0) - (a.visto || 0));
+  const todosC = celulares.slice().sort((a, b) => (b.visto || 0) - (a.visto || 0)), recientes = todosC.filter(c => ahora - (c.visto || 0) < 3 * 86400000), lista = verTodosCel ? todosC : recientes;
+  const av = LS.get('adminAviso', ''); $('celSeg').innerHTML = `<div class="fila" style="margin-top:8px;flex-wrap:wrap"><button class="btn chico" onclick="toggleTodosCel()">${verTodosCel ? '👁️ Solo los últimos 3 días' : `👁️ Ver todos (${todosC.length})`}</button><button class="btn chico" onclick="verIngresos(false)">📜 Ingresos y PIN equivocados</button></div>${sesion && sesion.nombre === ADMIN_NOMBRE && av ? `<div class="aviso rojo" style="margin-top:8px">🔐 ${esc(av)}</div>` : ''}`;
   const pend = lista.reduce((a, c) => a + (Number(c.pendientes) || 0), 0);
   $('celResumen').textContent = lista.length ? `${lista.length} celulares${pend ? ` · ${pend} registros por subir` : ' · todo subido'}` : '';
   $('listaCel').innerHTML = lista.length ? lista.map(c => { const min = (ahora - (c.visto || 0)) / 60000, cls = min < 10 ? 'ok' : min < 60 ? 'esp' : '';
@@ -6378,6 +6436,7 @@ function pintarCelulares() {
       <div class="s">${c.ultimaSubida ? `última subida <b>${hhmm(c.ultimaSubida)}</b> (${hace(c.ultimaSubida)})` : 'todavía no sube'} · ${Number(c.pendientes) ? `<b style="color:var(--rojo)">${c.pendientes} por subir</b>` : 'nada pendiente'}<br>
       ${c.dia === hoyIso() ? `${c.cargasHoy || 0} cargas hoy (${fmtKg(c.kgHoy || 0, 1)} kg)` : 'sin cargas hoy'} · ${c.balanza ? '⚖️ ' + esc(c.balanza) : c.balanzaAsignada ? 'balanza ' + esc(c.balanzaAsignada) + ' (sin conectar)' : 'sin balanza'} · visto ${hhmm(c.visto)} (${hace(c.visto)})</div></div></div>`; }).join('')
     : '<div class="vacio">Todavía ningún celular ha entrado a Cerezas.</div>';
+  if (verTodosCel && lista.length) $('listaCel').insertAdjacentHTML('afterbegin', `<div class="nota" style="margin:0 0 4px">Todos los aparatos que han entrado a Cerezas con un PIN válido (${lista.length}), del más reciente al más antiguo. ${recientes.length} se vieron en los últimos 3 días.</div>`);
 }
 setInterval(() => { if (esAdmin()) pintarCelulares(); }, 60000);
 async function nombrarCelular(id) {
@@ -6543,7 +6602,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { verIngresos, toggleTodosCel, respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
