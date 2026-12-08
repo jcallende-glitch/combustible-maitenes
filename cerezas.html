@@ -558,12 +558,19 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     </div>
     <div class="card">
       <h2><span>💾 Respaldos</span></h2>
+      <div style="border:1px solid var(--borde);border-radius:10px;padding:10px;margin-bottom:12px">
+        <b>🗄️ Copia de seguridad completa</b>
+        <div class="nota" style="margin:4px 0 8px">Todo lo de Cerezas tal como está en la app, de toda la temporada: pesadas (también las borradas), cosecheros con banco y cuenta, escaleras, sobrepesos, valores por kilo y transporte, Liquidación (guías, recepciones, procesos y su calidad, informes y conclusiones), Materiales y la configuración. Sirve para recuperar todo si algún día hace falta. No lleva los PIN. Trae RUT y cuentas: guárdala en un lugar seguro (Drive o el computador), no por WhatsApp.</div>
+        <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="rTotFotos" checked onchange="respTotalReset()" style="width:20px;height:20px;margin:0"> Incluir las fotos y PDF de las guías y documentos (archivo más grande)</label>
+        <div class="fila" style="margin-top:10px"><button class="btn pri" id="bRespTotal" onclick="respaldoTotal()">🗄️ Preparar copia completa</button></div>
+        <div id="rTotEstado" class="nota" style="margin-top:6px;display:none"></div>
+      </div>
       <div class="grid2">
-        <div><label class="l">Pesadas desde</label><input type="date" id="rDesde"></div>
+        <div><label class="l">Pesadas desde <span class="nota">(vacío = toda la temporada)</span></label><input type="date" id="rDesde"></div>
         <div><label class="l">Hasta</label><input type="date" id="rHasta"></div>
       </div>
       <div class="fila" style="margin-top:10px"><button class="btn pri" onclick="respaldoCompleto()">⬇️ Descargar respaldo (Excel)</button></div>
-      <div class="nota" style="margin-top:6px">Un Excel con los cosecheros (con banco y cuenta) y todas las pesadas de esas fechas, de todos los celulares. Conviene bajarlo al final de cada semana.</div>
+      <div class="nota" style="margin-top:6px">Un Excel para leer: los cosecheros (con banco y cuenta), los kilos por cosechero y todas las pesadas de esas fechas, de todos los celulares. Conviene bajarlo al final de cada semana.</div>
       <div class="fila" style="margin-top:12px"><button class="btn" onclick="elegirRespaldoCel()">⬆️ Subir respaldo de un celular</button>
         <input type="file" id="fileResp" accept=".csv,text/csv" style="display:none" onchange="subirRespaldoCel(this.files[0])"></div>
       <div class="nota" style="margin-top:6px">Si un celular no pudo subir sus pesadas (por ejemplo, se le borraron los datos del navegador pero alcanzó a guardar su respaldo), sube aquí ese archivo. Las pesadas que ya estaban en la app no se duplican.</div>
@@ -645,9 +652,9 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 // Comandos: R = pedir peso · T = tara · Z = cero
 // ─────────────────────────────────────────────────────────────────────────────
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, getDocsFromServer, getDocFromServer, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.70';
+const VERSION = '3.71';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -6184,9 +6191,44 @@ async function subirRespaldoCel(f) {
     toast(`✓ ${ps.length} pesadas del respaldo están en la app`);
   } catch (e) { toast('No se pudo subir el respaldo: ' + e.message); }
 }
+
+// 🗄️ Copia de seguridad completa (v3.71, JC, 08-12-2026: "primero hagamos una copia de seguridad de toda la cosecha").
+//    Un archivo JSON con cada colección de Cerezas completa, leída del servidor (no de la copia del celular), y la
+//    configuración, para guardarlo fuera de la app y poder recargarlo si hiciera falta. No lleva los PIN.
+const RESP_COLS = ['cerezas_pesadas', 'cerezas_pesadas_borradas', 'cerezas_cosecheros', 'cerezas_cosecheros_pago', 'cerezas_tarifas', 'cerezas_sobrepesos', 'cerezas_tiempos', 'cerezas_resumen', 'cerezas_consultas', 'cerezas_celulares', 'cerezas_liquidacion', 'cerezas_liquidacion_informes', 'cerezas_materiales'];
+const RESP_FOTOS = ['cerezas_liquidacion_fotos', 'cerezas_materiales_fotos'], RESP_CFG = ['cerezas', 'cerezas_conclusiones', 'cerezas_envio', 'cerezas_cred'];
+const NOM_COL = { cerezas_pesadas: 'pesadas', cerezas_pesadas_borradas: 'pesadas borradas', cerezas_cosecheros: 'cosecheros', cerezas_cosecheros_pago: 'bancos y cuentas', cerezas_tarifas: 'valores por kilo y transporte', cerezas_sobrepesos: 'sobrepesos', cerezas_tiempos: 'tiempos', cerezas_resumen: 'resumen de cada día', cerezas_consultas: 'consultas de kilos', cerezas_celulares: 'celulares', cerezas_liquidacion: 'documentos de Liquidación', cerezas_liquidacion_informes: 'informes del día', cerezas_materiales: 'Materiales', cerezas_liquidacion_fotos: 'fotos y PDF de Liquidación', cerezas_materiales_fotos: 'fotos y PDF de Materiales' };
+let respTotal = null, respandoTotal = false;
+async function respaldoTotal() {
+  if (!esAdmin() || respandoTotal) return;
+  const b = $('bRespTotal'), est = $('rTotEstado'), paso = h => { est.style.display = ''; est.innerHTML = h; };
+  if (respTotal && Date.now() - respTotal.ts < 600000) { await compartirArchivo(respTotal.f); return; }
+  if (!navigator.onLine) { toast('Se necesita internet para copiar todo desde la app'); return; }
+  respandoTotal = true; b.disabled = true; b.textContent = 'Copiando…';
+  const conFotos = $('rTotFotos').checked, cuenta = {};
+  try {
+    const out = { app: 'Cerezas Los Maitenes', tipo: 'copia-completa', formato: 1, version: VERSION, creada: new Date().toISOString(), por: sesion ? sesion.nombre : '', conFotos, config: {}, colecciones: {} };
+    for (const k of RESP_CFG) { const s = await conTimeout(getDocFromServer(doc(db, 'config', k)), 30000); if (s.exists()) out.config[k] = s.data(); }
+    for (const c of [...RESP_COLS, ...(conFotos ? RESP_FOTOS : [])]) {
+      paso(`Copiando ${NOM_COL[c] || c}…`);
+      const s = await conTimeout(getDocsFromServer(collection(db, c)), 240000);
+      out.colecciones[c] = s.docs.map(d => Object.assign({ _id: d.id }, d.data())); cuenta[c] = s.size;
+    }
+    out.cuenta = cuenta;
+    const ps = out.colecciones.cerezas_pesadas.filter(p => !p.anulada), kg = ps.reduce((a, p) => a + (Number(p.neto) || 0), 0), dias = new Set(ps.map(p => p.dia)).size;
+    const blob = new Blob([JSON.stringify(out)], { type: 'application/json' }), mb = blob.size / 1048576;
+    respTotal = { ts: Date.now(), f: new File([blob], `cerezas-copia-completa_${hoyIso()}_${horaArchivo()}.json`, { type: 'application/json' }) };
+    paso(`✅ Copia lista (${mb < 1 ? fmtKg(blob.size / 1024, 0) + ' KB' : fmtKg(mb, 1) + ' MB'}): ${fmtKg(ps.length, 0)} pesadas (${fmtKg(kg, 0)} kg en ${dias} ${dias === 1 ? 'día' : 'días'}), ${cuenta.cerezas_pesadas_borradas} borradas, ${cuenta.cerezas_cosecheros} cosecheros, ${cuenta.cerezas_liquidacion} documentos de Liquidación, ${cuenta.cerezas_materiales} guías de Materiales${conFotos ? `, ${(cuenta.cerezas_liquidacion_fotos || 0) + (cuenta.cerezas_materiales_fotos || 0)} fotos o PDF` : ''}.<br>Toca <b>⬇️ Guardar la copia</b> y elige "Guardar en Archivos", Drive o el correo.`);
+    b.textContent = '⬇️ Guardar la copia'; b.disabled = false;
+  } catch (e) { paso(`<b style="color:var(--rojo)">No se pudo hacer la copia: ${esc(e.message)}</b>. Prueba con mejor señal (WiFi) o sin las fotos.`); b.textContent = '🗄️ Preparar copia completa'; b.disabled = false; }
+  finally { respandoTotal = false; }
+}
+function respTotalReset() { respTotal = null; const b = $('bRespTotal'); if (b && !respandoTotal) b.textContent = '🗄️ Preparar copia completa'; const e = $('rTotEstado'); if (e) e.style.display = 'none'; }
+const horaArchivo = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + String(d.getMinutes()).padStart(2, '0'); };
 // Respaldo completo (solo admin): Excel con cosecheros (con banco y cuenta) y las pesadas de todas las fechas elegidas
 async function respaldoCompleto() {
   if (!esAdmin()) return;
+  if (!$('rDesde').value) $('rDesde').value = inicioTemporada();
   const d1 = $('rDesde').value, d2 = $('rHasta').value || hoyIso();
   if (!d1) { toast('Elige desde qué fecha'); return; }
   if (!navigator.onLine) { toast('Se necesita internet para bajar todo desde la app'); return; }
@@ -6501,7 +6543,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
@@ -6520,7 +6562,7 @@ Object.assign(window, { abrirRangosCal, guardarRangosCal, editarTransporte, guar
 
 (async function iniciar() {
   registrarSW(); compat(); estadoRed(); pintarJornada(); pintarPesadas(); pintarFlujo(); protegerAlmacenamiento().then(pintarSinRed);
-  { const d = new Date(Date.now() - 6 * 86400000); $('rDesde').value = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); $('rHasta').value = hoyIso(); }
+  $('rHasta').value = hoyIso();   // "desde" vacío = toda la temporada (v3.71)
   $('chkCont').checked = !!dev.camCont; $('chkPedir').checked = !!dev.pedir; $('velVoz').value = dev.vel;
   cargarVoces(); if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = cargarVoces;
   const conPase = await usarPase();
