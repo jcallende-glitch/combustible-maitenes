@@ -130,7 +130,7 @@ const hijos = id => S.sum.filter(x => x.principal === id && x.activo !== false);
 const hijosTodos = id => S.sum.filter(x => x.principal === id);
 const sumDe = id => S.sum.find(s => s.id === id);
 const facDe = id => S.fac.filter(f => f.suministro === id).sort((a, b) => (a.periodoHasta || a.mes || '').localeCompare(b.periodoHasta || b.mes || ''));
-const lecDe = id => S.lec.filter(l => l.suministro === id).sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.ts || 0) - (b.ts || 0));
+const lecDe = id => S.lec.filter(l => l.suministro === id && l.lectura != null).sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.ts || 0) - (b.ts || 0));
 const esSaldo = c => /impago|saldo anterior|meses anteriores|^\s*(sub)?total/i.test(c.concepto || '');
 const cargosMes = f => (f.cargos || []).filter(c => !esSaldo(c));
 const mora = f => f.interesMora || 0;
@@ -285,11 +285,11 @@ function barras(labels, series, fmt, alto = 170) {
 const leyenda = series => '<div class="hint" style="margin:2px 0 6px">' + series.map(s => `<span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${s.color};margin-right:4px"></span>${escA(s.nombre)}`).join(' &nbsp; ') + '</div>';
 
 // ── pestañas ────────────────────────────────────────────────────────────
-const TABS = [['resumen', '📊 Resumen'], ['facturas', '📄 Facturas'], ['lecturas', '🔢 Lecturas'], ['sub', '🔌 Submedidores'], ['ha', '🌱 Costo por ha'], ['comparar', '📈 Comparar'], ['suministros', '⚙️ Suministros']];
+const TABS = [['resumen', '📊 Resumen'], ['facturas', '📄 Facturas'], ['lecturas', '🔢 Lecturas'], ['sub', '🔌 Submedidores'], ['ha', '🌱 Costo por ha'], ['comparar', '📈 Comparar'], ['solar', '☀️ Solar'], ['suministros', '⚙️ Suministros']];
 window.setTab = t => { S.tab = t; render(); window.scrollTo(0, 0); };
 function render() {
   $('nav').innerHTML = TABS.map(([k, t]) => `<button class="${S.tab === k ? 'on' : ''}" onclick="setTab('${k}')">${t}</button>`).join('');
-  const f = { resumen: rResumen, facturas: rFacturas, lecturas: rLecturas, sub: rSub, ha: rHa, comparar: rComparar, suministros: rSuministros }[S.tab];
+  const f = { resumen: rResumen, facturas: rFacturas, lecturas: rLecturas, sub: rSub, ha: rHa, comparar: rComparar, solar: rSolar, suministros: rSuministros }[S.tab];
   $('main').innerHTML = f(); if (S.tab === 'facturas') pintarCola();
   if (S.tab === 'facturas' && S.form) calcularRevision();
 }
@@ -591,6 +591,101 @@ function rSub() {
     <div class="hint" style="margin-top:6px">El costo se reparte según los kWh de cada medidor sobre el período facturado (${fCorta(f.periodoDesde)} → ${fCorta(f.periodoHasta)}). «Energía y transporte» incluye administración, factor de potencia y cobros no afectos; «Potencia y punta» son los cargos por demanda. Todo sin mora y con IVA. ≈ = lectura aproximada, porque tu lectura no cayó justo en la fecha del período.</div></div>
     ${hist.length > 1 ? `<div class="panel"><h2>Diferencia mes a mes (Copelec − submedidores)</h2>${barras(hist.map(x => x.mes), [{ nombre: '% diferencia', color: '#F5A623', valores: hist.map(x => Math.abs(x.v)) }], v => num(v, 1) + ' %')}<div class="hint">Barras = diferencia en valor absoluto. Una diferencia que crece mes a mes suele indicar una pérdida o un medidor que se descalibra.</div></div>` : ''}`;
 }
+
+// ── ☀️ Solar: autoconsumo de los paneles (JC, 09-12-2026: "ahora que tenemos inyectando los paneles solares… un cuadro donde
+//    yo vaya poniendo el totalizador que me da el medidor, que automáticamente lo multiplique por el factor, que es 105 (editable),
+//    y en el mismo momento el totalizador que me da FusionSolar"). Cuenta general de Copelec, cliente 68718, medidor nuevo.
+//    Cada registro guarda en energia_lecturas: lectura (retiro de la red, registro 1.8.0), inyectada (registro 2.8.0, opcional),
+//    fusion (rendimiento total de FusionSolar, kWh), hora. Entre dos registros: retirado y inyectado = diferencia × factor;
+//    generado = diferencia de FusionSolar; autoconsumo = generado − inyectado; consumo del campo = retirado + autoconsumo. ──
+const CLIENTE_SOLAR = '68718', FACTOR_SOLAR = 105;
+const sumsSolar = () => S.sum.filter(x => x.solar);
+const horaAhora = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+function filasSolar(sid) {
+  const s = sumDe(sid), K = (s && s.constante) || 1, L = S.lec.filter(l => l.suministro === sid && (l.fusion != null || l.solar)).sort((a, b) => a.fecha.localeCompare(b.fecha) || (a.hora || '').localeCompare(b.hora || '') || (a.ts || 0) - (b.ts || 0));
+  return L.map((l, i) => {
+    const a = L[i - 1], ok = a && !l.reinicio;
+    const ret = ok && l.lectura != null && a.lectura != null ? (l.lectura - a.lectura) * K : null;
+    const iny = ok && l.inyectada != null && a.inyectada != null ? (l.inyectada - a.inyectada) * K : null;
+    const gen = ok && l.fusion != null && a.fusion != null ? l.fusion - a.fusion : null;
+    const auto = gen != null && iny != null ? Math.max(0, gen - iny) : null, cons = auto != null && ret != null ? ret + auto : null;
+    const h = a ? (ms(l.fecha) + hm2ms(l.hora) - ms(a.fecha) - hm2ms(a.hora)) / 3600000 : null;
+    return { l, a, K, ret, iny, gen, auto, cons, pAuto: auto != null && gen > 0 ? auto / gen * 100 : null, pCub: auto != null && cons > 0 ? auto / cons * 100 : null, h };
+  });
+}
+const hm2ms = h => { const m = /^(\d{1,2}):(\d{2})/.exec(h || ''); return m ? (+m[1] * 60 + +m[2]) * 60000 : 12 * 3600000; };
+function rSolar() {
+  const SS = sumsSolar();
+  if (!SS.length) {
+    const ex = S.sum.find(x => normNom(x.nCliente || '') === CLIENTE_SOLAR);
+    return `<div class="panel"><h2>☀️ Paneles solares</h2><p>Marca la cuenta que inyecta para llevar el autoconsumo. Cada vez anotas lo que marca el medidor de Copelec y, en el mismo momento, el total de FusionSolar; la app multiplica por el factor del medidor y calcula cuánto de lo que generan los paneles se usa en el campo.</p>
+      <div class="grid"><div class="field"><label>N° de cliente Copelec</label><input id="so-cli" value="${CLIENTE_SOLAR}"></div><div class="field"><label>Factor del medidor</label><input id="so-fac" type="number" step="any" inputmode="decimal" value="${ex && ex.constante && ex.constante !== 1 ? ex.constante : FACTOR_SOLAR}"></div></div>
+      <div class="hint" style="margin-bottom:8px">${ex ? `Ya existe el suministro «${escA(ex.nombre)}» con ese cliente: se marca con paneles.` : 'No hay un suministro con ese cliente: se crea como «Cuenta general».'}</div>
+      <button class="btn btn-verde btn-full" onclick="activarSolar()">☀️ Activar paneles en esta cuenta</button></div>`;
+  }
+  const sid = S.solarSum && SS.some(x => x.id === S.solarSum) ? S.solarSum : SS[0].id; S.solarSum = sid;
+  const s = sumDe(sid), F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null, K = s.constante || 1;
+  const sel = SS.length > 1 ? `<div class="field"><label>Cuenta</label><select onchange="S.solarSum=this.value;render()">${SS.map(x => `<option value="${x.id}" ${x.id === sid ? 'selected' : ''}>${escA(x.nombre)} · cliente ${escA(x.nCliente || '–')}</option>`).join('')}</select></div>` : '';
+  const form = `<div class="panel"><h2>☀️ Anotar lecturas · ${escA(s.nombre)}${s.nCliente ? ' · cliente ' + escA(s.nCliente) : ''}</h2>${sel}
+    <div class="hint">Anota las dos al mismo tiempo: lo que marca el medidor de Copelec y el total de FusionSolar.${ul ? ` Último registro: ${fCorta(ul.fecha)} ${escA(ul.hora || '')}.` : ''}</div>
+    <div class="grid"><div class="field"><label>Fecha</label><input type="date" id="so-fecha" value="${hoyStr()}"></div><div class="field"><label>Hora</label><input type="time" id="so-hora" value="${horaAhora()}"></div></div>
+    <div class="grid"><div class="field"><label>Medidor Copelec · consumo (1.8.0)</label><input type="text" id="so-ret" inputmode="decimal" placeholder="${ul && ul.lectura != null ? 'Último: ' + num(ul.lectura, 2) : 'Lo que marca'}"></div>
+      <div class="field"><label>Medidor Copelec · inyección (2.8.0)</label><input type="text" id="so-iny" inputmode="decimal" placeholder="${ul && ul.inyectada != null ? 'Último: ' + num(ul.inyectada, 2) : 'Opcional'}"></div>
+      <div class="field"><label>Factor del medidor</label><input type="text" id="so-fac" inputmode="decimal" value="${String(K).replace('.', ',')}"></div></div>
+    <div class="field"><label>FusionSolar · rendimiento total (kWh)</label><input type="text" id="so-fus" inputmode="decimal" placeholder="${ul && ul.fusion != null ? 'Último: ' + num(ul.fusion, 2) : 'El total acumulado que muestra la app'}"></div>
+    <div id="so-prev" class="hint" style="margin:4px 0 8px"></div>
+    <div class="hint" style="margin-bottom:6px">La app multiplica el medidor por el factor (${String(K).replace('.', ',')}); si cambias el factor, queda guardado para la cuenta. Con la inyección se puede calcular el autoconsumo; sin ella, solo lo retirado y lo generado. Si FusionSolar muestra MWh, multiplica por 1.000.</div>
+    <div class="field"><label>Observación (opcional)</label><input id="so-obs"></div>
+    <button class="btn btn-verde btn-full" onclick="guardarSolar('${sid}')">💾 Guardar registro</button></div>`;
+  // Totales desde el primer registro con los datos
+  const T = (k) => F.reduce((a, r) => a + (r[k] || 0), 0), conA = F.filter(r => r.auto != null), gA = conA.reduce((a, r) => a + r.gen, 0), aA = conA.reduce((a, r) => a + r.auto, 0), cA = conA.reduce((a, r) => a + (r.cons || 0), 0);
+  const tiles = F.length > 1 ? `<div class="grid" style="margin-bottom:12px">
+    <div class="panel" style="margin:0"><div class="hint">Generado (FusionSolar)</div><div style="font-size:22px;font-weight:800">${num(T('gen'))} kWh</div></div>
+    <div class="panel" style="margin:0"><div class="hint">Retirado de la red</div><div style="font-size:22px;font-weight:800">${num(T('ret'))} kWh</div></div>
+    <div class="panel" style="margin:0"><div class="hint">Inyectado a la red</div><div style="font-size:22px;font-weight:800">${F.some(r => r.iny != null) ? num(T('iny')) + ' kWh' : '–'}</div></div>
+    <div class="panel" style="margin:0"><div class="hint">Autoconsumo (de lo generado)</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${gA > 0 ? num(aA / gA * 100, 1) + ' %' : '–'}</div><div class="hint">${gA > 0 ? num(aA) + ' kWh usados en el campo' : 'falta la inyección'}</div></div>
+    <div class="panel" style="margin:0"><div class="hint">Consumo cubierto con solar</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${cA > 0 ? num(aA / cA * 100, 1) + ' %' : '–'}</div><div class="hint">${cA > 0 ? 'de ' + num(cA) + ' kWh consumidos' : 'falta la inyección'}</div></div></div>` : '';
+  const filas = F.slice().reverse();
+  const tabla = `<div class="panel"><h2>Registro</h2>${filas.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th class="n">Medidor × ${String(K).replace('.', ',')}</th><th class="n">FusionSolar</th><th class="n">Retirado</th><th class="n">Inyectado</th><th class="n">Generado</th><th class="n">Autoconsumo</th><th class="n">Cubierto con solar</th><th></th></tr></thead><tbody>${filas.map(r => `<tr>
+      <td>${fCorta(r.l.fecha)} ${escA(r.l.hora || '')}${r.h != null ? `<div class="hint">${r.h >= 48 ? num(r.h / 24, 1) + ' días' : num(r.h, 1) + ' h'}</div>` : ''}${r.l.obs ? `<div class="hint">${escA(r.l.obs)}</div>` : ''}</td>
+      <td class="n">${r.l.lectura != null ? num(r.l.lectura * r.K, 0) + ' kWh' : '–'}<div class="hint">${r.l.lectura != null ? num(r.l.lectura, 2) : ''}${r.l.inyectada != null ? ' · iny. ' + num(r.l.inyectada, 2) : ''}</div></td>
+      <td class="n">${r.l.fusion != null ? num(r.l.fusion, 1) : '–'}</td>
+      <td class="n">${r.ret != null ? num(r.ret) + ' kWh' : '–'}</td><td class="n">${r.iny != null ? num(r.iny) + ' kWh' : '–'}</td><td class="n">${r.gen != null ? num(r.gen, 1) + ' kWh' : '–'}</td>
+      <td class="n">${r.pAuto != null ? `<b>${num(r.pAuto, 1)} %</b><div class="hint">${num(r.auto, 1)} kWh</div>` : '–'}</td><td class="n">${r.pCub != null ? `<b>${num(r.pCub, 1)} %</b><div class="hint">de ${num(r.cons, 1)} kWh</div>` : '–'}</td>
+      <td><button class="btn btn-rojo" style="padding:4px 8px" onclick="borrarLectura('${r.l.id}')">✕</button></td></tr>`).join('')}</tbody></table></div>
+    <div class="hint" style="margin-top:6px">Cada fila compara con el registro anterior. Retirado e inyectado = diferencia del medidor × factor. Generado = diferencia del total de FusionSolar. Autoconsumo = generado − inyectado (lo que los paneles dieron y se usó en el campo), en % de lo generado. Cubierto con solar = autoconsumo ÷ (retirado + autoconsumo).</div>` : '<div class="hint">Todavía no hay registros. El primero sirve de punto de partida; desde el segundo se calculan las diferencias.</div>'}</div>`;
+  setTimeout(() => ['so-ret', 'so-iny', 'so-fus', 'so-fac'].forEach(id => { const e = $(id); if (e) e.oninput = () => previaSolar(sid); }), 0);
+  return form + tiles + tabla;
+}
+window.previaSolar = function (sid) {
+  const F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null, K = parseNum($('so-fac').value) || 1, ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = parseNum($('so-fus').value), out = [];
+  if (ret != null) out.push(`Medidor × ${String(K).replace('.', ',')} = <b>${num(ret * K, 0)} kWh</b>`);
+  if (ul) { const r = ret != null && ul.lectura != null ? (ret - ul.lectura) * K : null, i = iny != null && ul.inyectada != null ? (iny - ul.inyectada) * K : null, g = fus != null && ul.fusion != null ? fus - ul.fusion : null;
+    if (r != null) out.push(`retirado desde el último: ${num(r)} kWh`); if (i != null) out.push(`inyectado: ${num(i)} kWh`); if (g != null) out.push(`generado: ${num(g, 1)} kWh`);
+    if (g != null && i != null && g > 0) out.push(`autoconsumo: <b>${num(Math.max(0, g - i) / g * 100, 1)} %</b>`); }
+  $('so-prev').innerHTML = out.join(' · ');
+};
+window.activarSolar = async function () {
+  const cli = $('so-cli').value.trim(), fac = parseNum($('so-fac').value) || FACTOR_SOLAR, ex = S.sum.find(x => normNom(x.nCliente || '') === normNom(cli));
+  try {
+    if (ex) await updateDoc(doc(db, 'energia_suministros', ex.id), { solar: true, constante: fac });
+    else await addDoc(collection(db, 'energia_suministros'), { nombre: 'Cuenta general', nCliente: cli, medidor: '', tarifa: '', constante: fac, centro: '', direccion: '', fase: '', principal: '', activo: true, solar: true, ts: Date.now() });
+    await cargarTodo(); render(); toast('✓ Cuenta con paneles lista');
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
+window.guardarSolar = async function (sid) {
+  const s = sumDe(sid), fecha = $('so-fecha').value, hora = $('so-hora').value || horaAhora(), ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = parseNum($('so-fus').value), fac = parseNum($('so-fac').value);
+  if (!fecha || (ret == null && fus == null)) { toast('Anota al menos el medidor o FusionSolar', false); return; }
+  if (!fac || fac <= 0) { toast('Revisa el factor', false); return; }
+  const F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null;
+  if (ul && ret != null && ul.lectura != null && ret < ul.lectura && !confirm(`El medidor (${num(ret, 2)}) marca menos que el registro anterior (${num(ul.lectura, 2)}). ¿Guardar igual?`)) return;
+  if (ul && fus != null && ul.fusion != null && fus < ul.fusion && !confirm(`FusionSolar (${num(fus, 1)}) marca menos que el registro anterior (${num(ul.fusion, 1)}). ¿Guardar igual?`)) return;
+  try {
+    if (fac !== (s.constante || 1)) await updateDoc(doc(db, 'energia_suministros', sid), { constante: fac });
+    await addDoc(collection(db, 'energia_lecturas'), { suministro: sid, fecha, hora, lectura: ret, inyectada: iny, fusion: fus, solar: true, origen: 'manual', obs: $('so-obs').value.trim(), reinicio: false, registrado_por: USER.nombre, ts: Date.now() });
+    await cargarTodo(); render(); toast('✓ Registro guardado');
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
 // ── 🔢 Lecturas propias ──────────────────────────────────────────────────
 function rLecturas() {
   if (!S.sum.length) return '<div class="panel">Primero crea un suministro en ⚙️ Suministros.</div>';
@@ -745,6 +840,7 @@ function rSuministros() {
     <div class="field"><label>Tipo de pantalla</label><select id="s-tipo">${TIPOS_MEDIDOR.map(([k, t]) => `<option value="${k}" ${(f.tipoMedidor || '') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></div></div>
     <div class="field"><label>Qué se anota en cada lectura</label><div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px"><label style="display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0;font-weight:400;margin:0"><input type="checkbox" checked disabled style="width:auto"> Activa (kWh)</label><label style="display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0;font-weight:400;margin:0"><input type="checkbox" id="s-regq" style="width:auto" ${registraQ(f) ? 'checked' : ''}> Reactiva (kvarh)</label><label style="display:flex;gap:6px;align-items:center;text-transform:none;letter-spacing:0;font-weight:400;margin:0"><input type="checkbox" id="s-regd" style="width:auto" ${registraD(f) ? 'checked' : ''}> Demanda máxima (kW)</label></div></div>
     <div class="field"><label>Dirección / notas</label><input id="s-dir" value="${escA(f.direccion || '')}"></div>
+    <label style="font-size:13px;display:flex;gap:6px;align-items:center;margin:6px 0"><input type="checkbox" id="s-solar" style="width:auto" ${f.solar ? 'checked' : ''}> ☀️ Tiene paneles solares (inyecta a la red)</label>
     <label style="font-size:13px;display:flex;gap:6px;align-items:center;margin:6px 0"><input type="checkbox" id="s-act" style="width:auto" ${f.activo !== false ? 'checked' : ''}> Suministro activo</label>
     <div style="display:flex;gap:8px"><button class="btn btn-secondary" style="flex:1;justify-content:center" onclick="editSumCancel()">Cancelar</button><button class="btn btn-verde" style="flex:1;justify-content:center" onclick="guardarSuministro()">💾 Guardar</button></div></div>` : `<button class="btn btn-verde" style="margin-bottom:10px" onclick="editSumNuevo()">＋ Nuevo suministro</button>`;
   const lista = `<div class="panel"><h2>Suministros</h2>${S.sum.length ? `<div class="tw"><table><thead><tr><th>Nombre</th><th>Cliente</th><th>Medidor</th><th>Tarifa</th><th>Fase</th><th class="n">Const.</th><th>Uso</th><th></th></tr></thead><tbody>${S.sum.map(s => `<tr><td>${s.principal ? '↳ ' : ''}${escA(s.nombre)}${s.principal ? `<div class="hint">submedidor de ${escA((sumDe(s.principal) || {}).nombre || '?')}</div>` : (hijos(s.id).length ? `<div class="hint">cuenta principal de ${hijos(s.id).length} medidores</div>` : '')}${s.activo === false ? ' <span class="chip warn">inactivo</span>' : ''}</td><td>${escA(s.nCliente || '–')}</td><td>${escA(s.medidor || '–')}</td><td>${escA(s.tarifa || '–')}</td><td>${s.fase === 'mono' ? 'Mono' : s.fase === 'tri' ? 'Tri' : '–'}</td><td class="n">${num(s.constante || 1, 2)}</td><td>${escA(s.centro || '–')}${(s.potreros || []).length ? `<div class="hint">${escA(s.potreros.join(', '))} · ${num(haSum(s), 1)} ha</div>` : ''}</td><td style="white-space:nowrap"><button class="btn btn-secondary" onclick="editSumEditar('${s.id}')">✏️</button> <button class="btn btn-rojo" onclick="borrarSuministro('${s.id}')">✕</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="hint">Aún no hay suministros.</div>'}</div>`;
@@ -773,7 +869,7 @@ window.editSumEditar = id => { editSum = { ...sumDe(id) }; render(); };
 window.editSumCancel = () => { editSum = null; render(); };
 window.guardarSuministro = async function () {
   const v = id => $(id).value.trim(), nombre = v('s-nombre'); if (!nombre) { toast('Falta el nombre', false); return; }
-  const d = { nombre, nCliente: v('s-cli'), medidor: v('s-med'), tarifa: v('s-tar'), fase: v('s-fase'), principal: v('s-ppal'), potreros: [...document.querySelectorAll('.s-pot:checked')].map(i => S.potreros[+i.dataset.i].nombre), constante: parseNum($('s-const').value) || 1, centro: v('s-centro'), direccion: v('s-dir'), activo: $('s-act').checked, modeloMedidor: v('s-modelo'), tipoMedidor: v('s-tipo'), registraReactiva: $('s-regq').checked, registraDemanda: $('s-regd').checked };
+  const d = { nombre, nCliente: v('s-cli'), medidor: v('s-med'), tarifa: v('s-tar'), fase: v('s-fase'), principal: v('s-ppal'), potreros: [...document.querySelectorAll('.s-pot:checked')].map(i => S.potreros[+i.dataset.i].nombre), constante: parseNum($('s-const').value) || 1, centro: v('s-centro'), direccion: v('s-dir'), activo: $('s-act').checked, modeloMedidor: v('s-modelo'), tipoMedidor: v('s-tipo'), registraReactiva: $('s-regq').checked, registraDemanda: $('s-regd').checked, solar: $('s-solar').checked };
   try { if (editSum.id) await updateDoc(doc(db, 'energia_suministros', editSum.id), d); else await addDoc(collection(db, 'energia_suministros'), { ...d, ts: Date.now() }); editSum = null; await cargarTodo(); render(); toast('✓ Suministro guardado'); } catch (e) { toast('Error: ' + e.message, false); }
 };
 window.borrarSuministro = async function (id) {
