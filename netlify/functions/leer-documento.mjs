@@ -470,11 +470,15 @@ export default async function handler(request) {
     let rc;
     try {
       rc = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-        body: JSON.stringify({ model: MODELO, max_tokens: body.tipo === 'dia' ? 3500 : 2000, messages: [{ role: 'user', content: (body.tipo === 'dia' ? PROMPT_INFORME_DIA : PROMPT_CONCLUSIONES) + '\n\nDatos:\n' + datos }] }) });
+        // Sonnet 5.5 piensa por defecto y ese pensamiento se descuenta de max_tokens: con muchos días de datos se gastaba todo
+        // pensando y no quedaba texto ("La IA no devolvió texto", 09-12-2026). Los números ya vienen calculados por la app:
+        // sin pensamiento previo (between_tools) y con margen de sobra.
+        body: JSON.stringify({ model: MODELO, max_tokens: body.tipo === 'dia' ? 8000 : 6000, thinking: { type: 'between_tools' }, messages: [{ role: 'user', content: (body.tipo === 'dia' ? PROMPT_INFORME_DIA : PROMPT_CONCLUSIONES) + '\n\nDatos:\n' + datos }] }) });
     } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
     if (!rc.ok) { let d = ''; try { const e = await rc.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + rc.status + ')' + d }, 502); }
-    const dc = await rc.json(), texto = (dc.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
-    return texto ? json({ ok: true, texto }) : json({ error: 'La IA no devolvió texto' }, 502);
+    const dc = await rc.json(); let texto = (dc.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+    if (texto && dc.stop_reason === 'max_tokens') texto += '\n\n_(El texto quedó cortado: vuelve a apretar 🔄.)_';
+    return texto ? json({ ok: true, texto }) : json({ error: 'La IA no devolvió texto' + (dc.stop_reason ? ' (' + dc.stop_reason + ')' : '') + '. Vuelve a apretar 🔄.' }, 502);
   }
   if (body.modo === 'materiales') {
     const docs = body.documentos;
