@@ -662,7 +662,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, getDocsFromServer, getDocFromServer, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.76';
+const VERSION = '3.77';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -678,7 +678,10 @@ catch (e) { db = getFirestore(app); }
 
 // El PIN del administrador ya no va escrito aquí: se revisa en el servidor (/api/acceso, variable ADMIN_PIN de Netlify) (v3.73)
 const ADMIN_NOMBRE = 'JC Allende', PIN_INICIAL = '0000';
-const ADMINS_EQUIVALENTES = ['Camila Faundez'];
+// Ven Cerezas completa, igual que JC (Nicolás Feris desde el 09-12-2026, JC: "quiero que Nicolás Feris pueda ver la app completa de cerezas")
+const ADMINS_EQUIVALENTES = ['Camila Faundez', 'Nicolás Feris'];
+const normAdm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const esAdminEq = n => ADMINS_EQUIVALENTES.some(a => normAdm(a) === normAdm(n));
 const SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb';
 const SERVICIOS_BLE = [
   '49535343-fe7d-4ae5-8fa9-9fafd205e455', // Microchip/ISSC transparent UART (el que usa la referencia LP7516)
@@ -780,7 +783,7 @@ async function ingresar() {
     const po = a.po ? Object.entries(a.po).find(([, p]) => String(p) === pin) : null;
     if (po) {
       const nombre = po[0];
-      if (ADMINS_EQUIVALENTES.includes(nombre)) { entrar({ nombre, rol: 'admin', origen: 'app' }); return; }
+      if (esAdminEq(nombre)) { entrar({ nombre, rol: 'admin', origen: 'app' }); return; }
       const per = ((a.datos && a.datos.permisosPruebas) || {})[nombre];
       if (Array.isArray(per) && per.includes('cerezas')) { entrar({ nombre, rol: 'pesador', origen: 'app' }); return; }
       msg.textContent = 'No tienes acceso a Cerezas. Pídeselo al administrador.';
@@ -811,7 +814,7 @@ async function guardarAccesos(pc, po, datos, soloCerezas) {
     if (soloCerezas) { const a = accesosGuardados(); if (a) l.push(...a.l.filter(x => x.origen !== 'cerezas')); }
     else for (const [nombre, pin] of Object.entries(po || {})) {
       if (!valido(pin) || String(pin) === PIN_INICIAL) continue;
-      const admin = ADMINS_EQUIVALENTES.includes(nombre);
+      const admin = esAdminEq(nombre);
       if (admin || (Array.isArray(per[nombre]) && per[nombre].includes('cerezas'))) l.push({ nombre, rol: admin ? 'admin' : 'pesador', origen: 'app', h: await hashPin(nombre, String(pin)) });
     }
     LS.set('accesos', { ts: Date.now(), l }); pintarSinRed();
@@ -886,7 +889,7 @@ async function usarPase() {
   // Desde v3.73 ya no se acepta el pase escrito en la dirección (#pase=…): cualquiera podía armar ese link.
   if (/[#&]pase=/.test(location.hash || '')) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }
   if (!pase || !pase.nombre || Date.now() - pase.ts > 10 * 60000) return false;
-  if (pase.admin || ADMINS_EQUIVALENTES.includes(pase.nombre)) { entrar({ nombre: pase.nombre, rol: 'admin', origen: 'app' }, 'pase de la app'); return true; }
+  if (pase.admin || esAdminEq(pase.nombre)) { entrar({ nombre: pase.nombre, rol: 'admin', origen: 'app' }, 'pase de la app'); return true; }
   const guardado = () => { const a = accesosGuardados(), x = a && a.l.find(y => y.nombre === pase.nombre && y.origen === 'app'); if (x) entrar({ nombre: pase.nombre, rol: 'pesador', origen: 'app' }, 'pase de la app'); return !!x; };
   if (!navigator.onLine) { if (guardado()) return true; $('loginMsg').textContent = 'Sin internet: ingresa con tu PIN.'; return false; }
   try {
@@ -926,6 +929,8 @@ async function revisarAcceso() {
   let a; try { a = await leerAccesos(15000); } catch (e) { return; }
   if (!a.deServidor) return;
   await guardarAccesos(a.pc, a.po, a.datos);
+  // Si a alguien que entró como pesador lo dejaron con Cerezas completa, se le abre sola (recarga una vez)
+  if (sesion && !esAdmin() && sesion.origen === 'app' && esAdminEq(sesion.nombre) && a.po && sesion.nombre in a.po) { sesion.rol = 'admin'; LS.set('sesion', sesion); toast('Ahora tienes Cerezas completa'); setTimeout(() => location.reload(), 1200); return; }
   if (!sesion || esAdmin()) return;
   if (sesion.origen === 'cerezas') {
     if (a.pc && !(sesion.nombre in a.pc)) {
