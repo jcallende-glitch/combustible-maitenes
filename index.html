@@ -16894,6 +16894,7 @@ window.renderConfigContInv = function() {
       <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Llega al mismo WhatsApp de los avisos del combustible (${fmtTelWspInv(WA_PHONE)}). Un solo mensaje por revisión; si no hay nada nuevo, no avisa.</div>
       <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:6px;text-transform:none;letter-spacing:normal;font-weight:400;color:inherit"><input type="checkbox" id="wsp-nuevos" ${robotSiiInv && robotSiiInv.wspNuevos === true ? 'checked' : ''} onchange="guardarAvisoWspInv()" style="width:auto;margin:0"> Cuando el robot traiga facturas, guías o notas nuevas</label>
       <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px;text-transform:none;letter-spacing:normal;font-weight:400;color:inherit"><input type="checkbox" id="wsp-pausa" ${robotSiiInv && robotSiiInv.wspPausa === true ? 'checked' : ''} onchange="guardarAvisoWspInv()" style="width:auto;margin:0"> Si el robot se pausa por algo que hay que corregir (clave, certificado)</label>
+      <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-bottom:8px;text-transform:none;letter-spacing:normal;font-weight:400;color:inherit"><input type="checkbox" id="wsp-apagado" ${!(robotSiiInv && robotSiiInv.wspApagado === false) ? 'checked' : ''} onchange="guardarAvisoWspInv()" style="width:auto;margin:0"> Si el computador del robot no revisa a la hora (apagado por un corte de luz o sin internet). Avisa 1 hora después del horario, una vez al día, y avisa cuando vuelve.</label>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px"><label style="font-size:13px;text-transform:none;letter-spacing:normal;font-weight:400;color:inherit">⚠️ Aviso especial si llega un documento con fecha atrasada de</label><select id="wsp-desfase" data-no-mejorar onchange="guardarAvisoWspInv()" style="box-sizing:border-box;margin:0;width:auto">${(() => { const v = robotSiiInv && robotSiiInv.wspDesfase != null && robotSiiInv.wspDesfase !== '' ? +robotSiiInv.wspDesfase : 7; return [[0, 'No avisar'], [3, '3 días o más'], [5, '5 días o más'], [7, '7 días o más'], [10, '10 días o más'], [15, '15 días o más'], [30, '30 días o más']].map(([n, t]) => `<option value="${n}"${n === v ? ' selected' : ''}>${t}</option>`).join(''); })()}</select></div>
       <div style="font-size:11px;color:var(--acero);margin-bottom:8px">Cuenta como atrasado un documento con fecha anterior a la última revisión del robot, o sea, uno que no estaba cuando el robot ya había revisado ese día. Llega aunque no marques la primera casilla, y también se ve en la línea del robot.</div>
       <button class="btn-add" style="padding:6px 12px;background:#F0FDF4;color:#15803D" onclick="probarAvisoWspInv()">📨 Mandar un aviso de prueba</button>
@@ -17482,6 +17483,20 @@ const robotEnNubeInv = () => !!(robotSiiInv && robotSiiInv.motor === 'nube');
 const URL_ROBOT_AHORA = '/api/robot-sii-ahora';
 // Error al lanzar el robot de la nube (token vencido, falta configurar…), si es más nuevo que el último lanzamiento
 const errorNubeInv = r => r && r.motor === 'nube' && r.nubeError && (r.nubeErrorTs || 0) > (r.nubeDisparoTs || 0) && (r.nubeErrorTs || 0) > (r.ultimaEjecucion || 0) ? r.nubeError : '';
+// Robot del computador: horario de hoy que pasó hace más de 1 hora sin que el computador revisara (el mismo cálculo
+// que hace robot-pc-vigia.mjs en Netlify para mandar el aviso por WhatsApp)
+function horarioPerdidoInv(r) {
+  if (!r || r.motor === 'nube' || r.pausado) return '';
+  const ahora = Date.now(), d = new Date();
+  let debe = 0, txt = '';
+  for (const h of String(r.horarios || HORARIOS_ROBOT_DEF).split(',')) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(h.trim()); if (!m) continue;
+    const t = new Date(d.getFullYear(), d.getMonth(), d.getDate(), +m[1], +m[2]).getTime();
+    if (t + 3600000 <= ahora && t > debe) { debe = t; txt = m[1].padStart(2, '0') + ':' + m[2]; }
+  }
+  const ult = Math.max(r.ultimaEjecucion || 0, r.ultimoIntento || 0, r.inicioTs || 0, r.histUltimoIntento || 0, r.histTs || 0);
+  return debe && debe > (r.motorTs || 0) && ult < debe ? txt : '';
+}
 function lineaRobotInv(conBoton) {
   const r = robotSiiInv; if (!r || !(r.ultimaEjecucion || r.solicitudTs)) return '';
   const nube = r.motor === 'nube';
@@ -17492,11 +17507,11 @@ function lineaRobotInv(conBoton) {
   const avNube = errNube ? `<div style="color:#B91C1C;margin-top:2px">⚠️ No se pudo lanzar el robot en la nube: ${escA(errNube)}</div>` : '';
   if (!r.ultimaEjecucion) return avNube ? `<div style="font-size:12px;margin-bottom:8px;line-height:1.5">${avNube}${btnAct}</div>` : '';
   const cuando = `${haceTxtInv(r.ultimaEjecucion)} (${new Date(r.ultimaEjecucion).toLocaleString('es-CL', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })})`;
-  const atrasado = Date.now() - r.ultimaEjecucion > 30 * 3600000;
+  const perdido = nube ? '' : horarioPerdidoInv(r), atrasado = !!perdido || Date.now() - r.ultimaEjecucion > 30 * 3600000;
   let col = 'var(--verde)', txt;
   if (r.pausado) { col = '#B91C1C'; txt = `🤖 Robot SII <strong>pausado</strong>: ${escA(r.error || '')}. ${r.codigo === 'CLAVE' ? 'No reintenta solo para que el SII no bloquee la clave. ' : ''}${nube ? 'Corrige el dato en GitHub (repositorio del robot → Settings → Secrets and variables → Actions) y luego reanuda.' : 'Corrige config.txt en el computador del robot y luego reanuda.'}`; }
   else if (r.ok === false) { col = '#B45309'; txt = `🤖 Robot SII: la última revisión ${cuando} falló: ${escA(r.error || '')}. Reintenta en la próxima ejecución.`; }
-  else { if (atrasado) col = '#B45309'; txt = `🤖 Robot SII: última revisión ${cuando}${r.nuevos ? ` · ${r.nuevos} nuevo(s)` : ' · sin documentos nuevos'}${atrasado ? (nube ? ' · no ha vuelto a correr: revisa el robot en GitHub (pestaña Actions)' : ' · no ha vuelto a correr: revisa que el computador esté encendido') : ''}`; }
+  else { if (atrasado) col = '#B45309'; txt = `🤖 Robot SII: última revisión ${cuando}${r.nuevos ? ` · ${r.nuevos} nuevo(s)` : ' · sin documentos nuevos'}${atrasado ? (nube ? ' · no ha vuelto a correr: revisa el robot en GitHub (pestaña Actions)' : ` · ${perdido ? 'no revisó a las ' + perdido : 'no ha vuelto a correr'}: revisa que el computador esté encendido`) : ''}`; }
   const av = r.avisos ? `<div style="color:#B45309;margin-top:2px">⚠️ ${escA(r.avisos)}</div>` : '';
   return `<div style="font-size:12px;color:${col};margin-bottom:8px;line-height:1.5">${txt}${av}${avNube}${btnAct}${r.pausado && conBoton !== false ? ` <button class="btn-add" style="padding:4px 10px;margin-left:4px" onclick="reanudarRobotInv()">▶️ Reanudar</button>` : ''}</div>`;
 }
@@ -17568,13 +17583,13 @@ window.horariosCadaRobotInv = function() {
 const fmtTelWspInv = t => { const d = String(t || '').replace(/\D/g, ''); return /^569\d{8}$/.test(d) ? `+56 9 ${d.slice(3, 7)} ${d.slice(7)}` : '+' + d; };
 window.guardarAvisoWspInv = async function() {
   const nuevos = !!(document.getElementById('wsp-nuevos') || {}).checked, pausa = !!(document.getElementById('wsp-pausa') || {}).checked;
-  const desfase = +((document.getElementById('wsp-desfase') || {}).value ?? 7);
+  const desfase = +((document.getElementById('wsp-desfase') || {}).value ?? 7), apagado = !!(document.getElementById('wsp-apagado') || {}).checked;
   // El robot usa el mismo teléfono y clave de CallMeBot que los avisos del combustible
-  const d = { wspNuevos: nuevos, wspPausa: pausa, wspDesfase: desfase, wspTel: WA_PHONE, wspKey: WA_KEY };
+  const d = { wspNuevos: nuevos, wspPausa: pausa, wspDesfase: desfase, wspApagado: apagado, wspTel: WA_PHONE, wspKey: WA_KEY };
   try {
     const ref = doc(dbInv, 'dte_recibidos', '_robot');
     if (robotSiiInv) await updateDoc(ref, d); else await setDoc(ref, d);
-    toast(nuevos || pausa || desfase ? '✓ Avisos por WhatsApp guardados' : '✓ Avisos por WhatsApp desactivados', true);
+    toast(nuevos || pausa || desfase || apagado ? '✓ Avisos por WhatsApp guardados' : '✓ Avisos por WhatsApp desactivados', true);
   } catch (e) { toast('Error: ' + e.message, false); }
 }
 window.probarAvisoWspInv = function() {
