@@ -123,6 +123,8 @@ const S = { potreros: [], ha: {}, sum: [], lec: [], fac: [], tab: 'resumen', for
 async function cargarTodo() {
   const leer = async n => (await getDocs(collection(db, n))).docs.map(d => ({ id: d.id, ...d.data() }));
   [S.sum, S.lec, S.fac] = await Promise.all([leer('energia_suministros'), leer('energia_lecturas'), leer('energia_facturas')]);
+  // Generación diaria que guarda el robot FusionSolar del PC de la oficina (energia_fusionsolar/{AAAA-MM-DD} y _estado)
+  try { const fsd = await leer('energia_fusionsolar'); S.fsEst = fsd.find(x => x.id === '_estado') || null; S.fsDias = fsd.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.id)).sort((a, b) => a.id.localeCompare(b.id)); } catch (e) { S.fsEst = null; S.fsDias = []; }
   S.sum.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es'));
   try { const sn = await getDoc(doc(db, 'config', 'datos')); S.potreros = ((sn.exists() && sn.data().potreros) || []).map(p => ({ nombre: p.nombre, ha: p.hectareas != null && p.hectareas !== '' ? Number(p.hectareas) : null, tipo: p.tipo || '', cultivo: p.cultivoPermanente || '' })).filter(p => p.nombre).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')); } catch (e) { S.potreros = []; }
 }
@@ -618,6 +620,56 @@ const uniFus = () => { try { return localStorage.getItem('energia_uniFus') || 'M
 window.setUniFus = u => { try { localStorage.setItem('energia_uniFus', u); } catch (e) {} if (S.solarSum) previaSolar(S.solarSum); };
 const fusKwh = () => { const v = parseNum($('so-fus').value), u = ($('so-uni') || {}).value || uniFus(); return v == null ? null : u === 'MWh' ? v * 1000 : v; };
 const hm2ms = h => { const m = /^(\d{1,2}):(\d{2})/.exec(h || ''); return m ? (+m[1] * 60 + +m[2]) * 60000 : 12 * 3600000; };
+// ── 🤖 FusionSolar automático (JC, 10-12-2026: "podemos hacer el robot de FusionSolar"). El robot del PC guarda cada
+//    hora la generación del día (kWh por hora) y el total acumulado. Con eso la app calcula el total de FusionSolar a
+//    cualquier fecha y hora (para no tener que copiarlo) y muestra la generación de cada día. FusionSolar no tiene
+//    medidor propio: la inyección y el consumo siguen saliendo del medidor de Copelec. ──
+const fsDia = d => (S.fsDias || []).find(x => x.id === d);
+// kWh generados desde el inicio del día hasta la hora h (0-24, con decimales) según la curva por hora
+const fsHasta = (x, h) => { const H = x.horas || []; let a = 0; for (let i = 0; i < 24; i++) { if (h >= i + 1) a += H[i] || 0; else if (h > i) a += (H[i] || 0) * (h - i); } return a; };
+function fusionEn(fecha, hora) {
+  const E = S.fsEst; if (!E || E.totalKwh == null || !E.totalTs) return null;
+  const t = new Date(fecha + 'T' + (/^\d{1,2}:\d{2}/.test(hora || '') ? String(hora).padStart(5, '0').slice(0, 5) : '12:00') + ':00').getTime(), dEst = new Date(E.totalTs);
+  // Día y hora (de Chile, la del aparato) de la última lectura del total
+  const dT = `${dEst.getFullYear()}-${String(dEst.getMonth() + 1).padStart(2, '0')}-${String(dEst.getDate()).padStart(2, '0')}`, hT = dEst.getHours() + dEst.getMinutes() / 60;
+  if (t > E.totalTs + 90 * 60000) return null;                       // más nuevo que el último dato del robot
+  const hx = parseInt(hora, 10) + (parseInt(String(hora).slice(3), 10) || 0) / 60;
+  if (fecha === dT) { const x = fsDia(fecha); return x ? { kwh: E.totalKwh - (fsHasta(x, hT) - fsHasta(x, hx)), ok: true } : null; }
+  if (fecha > dT) return null;
+  // Días completos entre la fecha y el día del total
+  let resta = 0; const xT = fsDia(dT); if (!xT) return null; resta += fsHasta(xT, hT);
+  for (let d = sumarDia(fecha, 1); d < dT; d = sumarDia(d, 1)) { const x = fsDia(d); if (!x) return null; resta += x.kwh || 0; }
+  const xF = fsDia(fecha); if (!xF) return null; resta += (xF.kwh || 0) - fsHasta(xF, hx);
+  return { kwh: E.totalKwh - resta, ok: true };
+}
+const sumarDia = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+window.traerFusion = function (sid) {
+  const r = fusionEn($('so-fecha').value, $('so-hora').value);
+  if (!r) { toast('El robot de FusionSolar no tiene datos para esa fecha y hora'); return; }
+  const u = ($('so-uni') || {}).value || uniFus();
+  $('so-fus').value = String(u === 'MWh' ? Math.round(r.kwh) / 1000 : Math.round(r.kwh * 10) / 10).replace('.', ',');
+  previaSolar(sid); toast('Total de FusionSolar calculado con los datos del robot');
+};
+function htmlFusionAuto() {
+  const E = S.fsEst, D = S.fsDias || [];
+  if (!E && !D.length) return '';
+  const hace = E && E.ts ? Math.round((Date.now() - E.ts) / 60000) : null, kwp = E && E.kwp;
+  const estadoTxt = !E ? '' : E.ok === false ? `<div class="hint" style="color:var(--rojo);font-weight:700">⚠️ El robot no pudo leer FusionSolar${E.codigo === 'CLAVE' ? ' (usuario o clave)' : E.codigo === 'CODIGO' ? ' (pide un código: entra tú una vez en el Dell con probar-fusionsolar.bat)' : ''}: ${escA(E.error || '')}</div>` : '';
+  const atras = hace != null && hace > 150 ? `<div class="hint" style="color:var(--rojo);font-weight:700">⚠️ Sin datos nuevos hace ${hace >= 120 ? num(hace / 60, 1) + ' horas' : hace + ' min'}: revisa que el PC de la oficina esté encendido.</div>` : '';
+  const ult = D.slice(-30), maxK = Math.max(1, ...ult.map(x => x.kwh || 0));
+  const barras = ult.length ? `<svg viewBox="0 0 ${ult.length * 12} 64" style="width:100%;height:80px;margin-top:6px" preserveAspectRatio="none">${ult.map((x, i) => { const h = Math.max(1, (x.kwh || 0) / maxK * 58); return `<rect x="${i * 12 + 1}" y="${62 - h}" width="10" height="${h}" rx="2" fill="${x.completo === false ? '#9CCB9A' : '#2E7D32'}"><title>${fCorta(x.id)}: ${num(x.kwh)} kWh</title></rect>`; }).join('')}</svg>
+    <div class="hint" style="display:flex;justify-content:space-between"><span>${fCorta(ult[0].id)}</span><span>Generación por día (kWh) · claro = día en curso</span><span>${fCorta(ult[ult.length - 1].id)}</span></div>` : '';
+  const filas = D.slice(-14).reverse().map(x => `<tr><td>${fCorta(x.id)}${x.completo === false ? ' <span class="hint">(en curso)</span>' : ''}</td><td class="n"><b>${num(x.kwh)} kWh</b></td><td class="n">${kwp ? num((x.kwh || 0) / kwp, 2) + ' h' : '–'}</td><td class="n">${x.maxKw != null ? num(x.maxKw, 1) + ' kW' : '–'}${x.horaMax ? `<div class="hint">${escA(x.horaMax)}</div>` : ''}</td></tr>`).join('');
+  return `<div class="panel"><h2>🤖 FusionSolar automático</h2>
+    ${E ? `<div class="hint">Último dato: ${hace != null ? (hace < 60 ? 'hace ' + hace + ' min' : 'hace ' + num(hace / 60, 1) + ' h') : '–'} · ${escA(E.nombre || '')}${kwp ? ' · ' + num(kwp, 2) + ' kWp' : ''} · desde el PC ${escA(E.pc || '')}</div>
+    <div class="grid" style="margin:8px 0"><div class="panel" style="margin:0"><div class="hint">Hoy</div><div style="font-size:20px;font-weight:800">${E.hoyKwh != null ? num(E.hoyKwh) + ' kWh' : '–'}</div></div>
+      <div class="panel" style="margin:0"><div class="hint">Potencia al último dato</div><div style="font-size:20px;font-weight:800">${E.potenciaKw != null ? num(E.potenciaKw, 1) + ' kW' : '–'}</div></div>
+      <div class="panel" style="margin:0"><div class="hint">Total acumulado</div><div style="font-size:20px;font-weight:800">${E.totalKwh != null ? num(E.totalKwh / 1000, 3) + ' MWh' : '–'}</div></div></div>` : ''}
+    ${estadoTxt}${atras}${barras}
+    ${filas ? `<div class="tw" style="margin-top:8px"><table><thead><tr><th>Día</th><th class="n">Generado</th><th class="n">kWh por kWp</th><th class="n">Potencia máx.</th></tr></thead><tbody>${filas}</tbody></table></div>` : ''}
+    <div class="hint" style="margin-top:6px">Lo guarda solo el robot del PC de la oficina, cada hora. "kWh por kWp" = horas de sol a plena potencia: sirve para comparar días sin importar el tamaño de la planta. Al anotar el medidor, el botón «⚡ Del robot» pone solo el total de FusionSolar de esa fecha y hora.</div></div>`;
+}
+
 // ── 💰 Ahorro estimado (JC, 10-12-2026: "con esos datos, ¿ya podemos ir generando estimación interna de ahorro, por
 //    autoconsumo o inyección?"). Autoconsumo × lo que se deja de pagar por kWh (energía + transporte + servicio público y fondo de estabilización de la última boleta,
 //    neto) + inyectado × lo que paga Copelec por kWh inyectado. Precios editables, guardados en el suministro
@@ -672,7 +724,7 @@ function rSolar() {
     <div class="grid"><div class="field"><label>Medidor Copelec · consumo (1.8.0), tal cual</label><input type="text" id="so-ret" inputmode="decimal" placeholder="${ul && ul.lectura != null ? 'Último: ' + num(ul.lectura, 2) : 'Lo que marca'}"></div>
       <div class="field"><label>Medidor Copelec · inyección (2.8.0), tal cual</label><input type="text" id="so-iny" inputmode="decimal" placeholder="${ul && ul.inyectada != null ? 'Último: ' + num(ul.inyectada, 2) : 'Opcional'}"></div>
       <div class="field"><label>Factor del medidor</label><input type="text" id="so-fac" inputmode="decimal" value="${String(K).replace('.', ',')}"></div></div>
-    <div class="field"><label>FusionSolar · rendimiento total</label><div style="display:flex;gap:6px"><input type="text" id="so-fus" inputmode="decimal" style="flex:1" placeholder="${ul && ul.fusion != null ? 'Último: ' + (uniFus() === 'MWh' ? num(ul.fusion / 1000, 3) : num(ul.fusion, 1)) : 'El total acumulado que muestra la app'}"><select id="so-uni" style="width:auto" onchange="setUniFus(this.value)"><option ${uniFus() === 'MWh' ? 'selected' : ''}>MWh</option><option ${uniFus() === 'kWh' ? 'selected' : ''}>kWh</option></select></div></div>
+    <div class="field"><label>FusionSolar · rendimiento total</label><div style="display:flex;gap:6px"><input type="text" id="so-fus" inputmode="decimal" style="flex:1" placeholder="${ul && ul.fusion != null ? 'Último: ' + (uniFus() === 'MWh' ? num(ul.fusion / 1000, 3) : num(ul.fusion, 1)) : 'El total acumulado que muestra la app'}"><select id="so-uni" style="width:auto" onchange="setUniFus(this.value)"><option ${uniFus() === 'MWh' ? 'selected' : ''}>MWh</option><option ${uniFus() === 'kWh' ? 'selected' : ''}>kWh</option></select>${S.fsEst && S.fsEst.totalKwh != null ? `<button class="btn" type="button" style="width:auto;white-space:nowrap" onclick="traerFusion('${sid}')">⚡ Del robot</button>` : ''}</div></div>
     <div id="so-prev" class="hint" style="margin:4px 0 8px"></div>
     <div class="hint" style="margin-bottom:6px">Copia el número del medidor tal cual, sin el factor: la app lo multiplica por ${String(K).replace('.', ',')} (si cambias el factor, queda guardado para la cuenta). FusionSolar va como lo muestra, en MWh: la app lo pasa a kWh. Con la inyección se calcula el autoconsumo; sin ella, solo lo retirado y lo generado.</div>
     <div class="field"><label>Observación (opcional)</label><input id="so-obs"></div>
@@ -696,7 +748,7 @@ function rSolar() {
       <td><button class="btn btn-rojo" style="padding:4px 8px" onclick="borrarLectura('${r.l.id}')">✕</button></td></tr>`; }).join('')}</tbody></table></div>
     <div class="hint" style="margin-top:6px">Cada fila compara con el registro anterior. Retirado e inyectado = diferencia del medidor × factor. Generado = diferencia del total de FusionSolar. Autoconsumo = generado − inyectado (lo que los paneles dieron y se usó en el campo), en % de lo generado. Cubierto con solar = autoconsumo ÷ (retirado + autoconsumo). Ahorro estimado = autoconsumo × lo que se deja de pagar por kWh + inyectado × lo que paga Copelec por kWh (neto).</div>` : '<div class="hint">Todavía no hay registros. El primero sirve de punto de partida; desde el segundo se calculan las diferencias.</div>'}</div>`;
   setTimeout(() => ['so-ret', 'so-iny', 'so-fus', 'so-fac'].forEach(id => { const e = $(id); if (e) e.oninput = () => previaSolar(sid); }), 0);
-  return form + tiles + htmlAhorroSolar(s, F) + tabla;
+  return form + tiles + htmlAhorroSolar(s, F) + htmlFusionAuto() + tabla;
 }
 window.previaSolar = function (sid) {
   const F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null, K = parseNum($('so-fac').value) || 1, ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = fusKwh(), out = [];
