@@ -66,7 +66,7 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 const app = initializeApp({ apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI", authDomain: "combustible-los-maitenes.firebaseapp.com", projectId: "combustible-los-maitenes", storageBucket: "combustible-los-maitenes.firebasestorage.app", messagingSenderId: "750216939749", appId: "1:750216939749:web:978e4173eaee8235ebac0c" });
 const db = getFirestore(app);
 
@@ -124,7 +124,7 @@ async function cargarTodo() {
   const leer = async n => (await getDocs(collection(db, n))).docs.map(d => ({ id: d.id, ...d.data() }));
   [S.sum, S.lec, S.fac] = await Promise.all([leer('energia_suministros'), leer('energia_lecturas'), leer('energia_facturas')]);
   // Generación diaria que guarda el robot FusionSolar del PC de la oficina (energia_fusionsolar/{AAAA-MM-DD} y _estado)
-  try { const fsd = await leer('energia_fusionsolar'); S.fsEst = fsd.find(x => x.id === '_estado') || null; S.fsAv = fsd.find(x => x.id === '_avisos') || null; S.fsDias = fsd.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.id)).sort((a, b) => a.id.localeCompare(b.id)); } catch (e) { S.fsEst = null; S.fsDias = []; }
+  try { const fsd = await leer('energia_fusionsolar'); S.fsEst = fsd.find(x => x.id === '_estado') || null; S.fsAv = fsd.find(x => x.id === '_avisos') || null; S.fsVivo = fsd.find(x => x.id === '_vivo') || null; S.fsDias = fsd.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.id)).sort((a, b) => a.id.localeCompare(b.id)); } catch (e) { S.fsEst = null; S.fsDias = []; }
   try { S.clima = Object.fromEntries((await leer('energia_clima')).map(x => [x.id, x])); } catch (e) { S.clima = {}; }
   S.sum.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es'));
   try { const sn = await getDoc(doc(db, 'config', 'datos')); S.potreros = ((sn.exists() && sn.data().potreros) || []).map(p => ({ nombre: p.nombre, ha: p.hectareas != null && p.hectareas !== '' ? Number(p.hectareas) : null, tipo: p.tipo || '', cultivo: p.cultivoPermanente || '' })).filter(p => p.nombre).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')); } catch (e) { S.potreros = []; }
@@ -684,12 +684,78 @@ window.avisoWspSolar = async function (on) {
   catch (e) { toast('No se pudo guardar: ' + e.message); }
 };
 
+// ── ⚡ Generación ahora y modo en vivo (JC, 10-12-2026: "la app debería indicar la generación actualizada, incluso poder
+//    poner el modo en vivo para ir viendo cómo varía en el momento"). El robot del PC de la oficina (v1.2) guarda cada 15 min;
+//    con "En vivo" la app pide (energia_fusionsolar/_vivo.pedidoHasta, renovado cada pocos minutos mientras la pantalla está
+//    abierta) y el robot lee la potencia cada 20 s. La app escucha los cambios (onSnapshot) sin recargar. ──
+const minChile = t => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(t)).map(x => [x.type, x.value])); return +p.hour * 60 + +p.minute; };
+const haceTxt = ts => { if (!ts) return '–'; const sg = Math.max(0, Math.round((Date.now() - ts) / 1000)); return sg < 60 ? `hace ${sg} s` : sg < 3600 ? `hace ${Math.round(sg / 60)} min` : `hace ${num(sg / 3600, 1)} h`; };
+function svgCurvaHoy(pts, L) {
+  const W = 340, H = 140, pL = 30, pB = 16, pT = 8, an = W - pL - 4, al = H - pB - pT, m0 = 5 * 60, m1 = 22 * 60;
+  const max = Math.max(L * 1.08, ...pts.map(p => p[1])), x = m => pL + (m - m0) / (m1 - m0) * an, y = v => pT + al - v / max * al;
+  let g = '';
+  for (let k = 0; k <= 4; k++) { const v = max * k / 4; g += `<line x1="${pL}" x2="${W - 4}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}" stroke="#E5E7EB" stroke-width="0.6"/><text x="${pL - 4}" y="${(y(v) + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#6B7280">${num(v, 0)}</text>`; }
+  for (let hh = 6; hh <= 21; hh += 3) g += `<text x="${x(hh * 60).toFixed(1)}" y="${H - 4}" text-anchor="middle" font-size="8" fill="#6B7280">${String(hh).padStart(2, '0')}h</text>`;
+  g += `<line x1="${pL}" x2="${W - 4}" y1="${y(L).toFixed(1)}" y2="${y(L).toFixed(1)}" stroke="#B45309" stroke-width="0.8" stroke-dasharray="3 3"/>`;
+  const P = pts.filter(p => p[0] >= m0 && p[0] <= m1);
+  if (P.length > 1) {
+    const d = P.map((p, i) => `${i ? 'L' : 'M'}${x(p[0]).toFixed(1)},${y(p[1]).toFixed(1)}`).join('');
+    g += `<path d="${d}L${x(P[P.length - 1][0]).toFixed(1)},${y(0)}L${x(P[0][0]).toFixed(1)},${y(0)}Z" fill="#2E7D32" opacity="0.15"/><path d="${d}" fill="none" stroke="#2E7D32" stroke-width="2" stroke-linejoin="round"/>`;
+    const u = P[P.length - 1]; g += `<circle cx="${x(u[0]).toFixed(1)}" cy="${y(u[1]).toFixed(1)}" r="4" fill="#2E7D32" stroke="#fff" stroke-width="1.5"/>`;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Potencia de hoy">${g}</svg>`;
+}
+function htmlAhoraInner() {
+  const E = S.fsEst || {}, V = S.fsVivo || {}, hoy = hoyStr(), xh = (S.fsDias || []).find(x => x.id === hoy), L = limiteKw();
+  const vivoFresco = !!(V.activo && V.ts && Date.now() - V.ts < 120000);
+  const kw = vivoFresco ? V.kw : E.potenciaKw, ts = vivoFresco ? V.ts : E.ts;
+  const hoyKwh = vivoFresco && V.hoyKwh != null ? V.hoyKwh : E.hoyKwh != null ? E.hoyKwh : xh ? xh.kwh : null;
+  const pct = kw != null ? Math.max(0, Math.min(100, kw / L * 100)) : 0;
+  // Curva de hoy: la del robot cada 5 min + lo leído en vivo después
+  const pts = []; if (xh && Array.isArray(xh.curva)) xh.curva.forEach((v, i) => { if (v != null) pts.push([i * 5, v]); });
+  const ult = pts.length ? pts[pts.length - 1][0] : -1;
+  if (V.serie && vivoFresco) V.serie.forEach(p => { const m = minChile(p.t); if (m > ult) pts.push([m, p.kw]); });
+  const esperando = S.vivoOn && !vivoFresco;
+  const estado = S.vivoOn ? (vivoFresco ? `<span style="color:var(--rojo);font-weight:800">● EN VIVO</span> · ${haceTxt(V.ts)}${V.pc ? ' · desde ' + escA(V.pc) : ''}` : `⏳ Esperando al PC de la oficina: toma el pedido en hasta 5 minutos${S.vivoDesde ? ' (pedido ' + haceTxt(S.vivoDesde) + ')' : ''}…`) : `Último dato ${haceTxt(ts)} · se actualiza solo${E.cadaMin ? ' cada ' + E.cadaMin + ' min' : ''}`;
+  const inv = vivoFresco && Array.isArray(V.inv) && V.inv.some(i => i.kw != null) ? `<div class="hint" style="margin-top:4px">${V.inv.map(i => `${escA(i.nombre)}: <b>${i.kw != null ? num(i.kw, 1) + ' kW' : '–'}</b>`).join(' · ')}</div>` : '';
+  return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0">⚡ Generando ahora</h2>
+      <button class="btn${S.vivoOn ? ' btn-verde' : ''}" style="width:auto;padding:6px 12px" onclick="toggleVivo()">${S.vivoOn ? '⏹ Salir de en vivo' : '🔴 Ver en vivo'}</button></div>
+    <div style="display:flex;align-items:baseline;gap:10px;margin-top:6px;flex-wrap:wrap"><div style="font-size:34px;font-weight:800;line-height:1">${kw != null ? num(kw, 1) : '–'} <span style="font-size:18px">kW</span></div><div class="hint">de ${num(L, 0)} kW de tope · hoy <b style="color:#111">${hoyKwh != null ? num(hoyKwh) + ' kWh' : '–'}</b></div></div>
+    <div style="height:10px;background:#E5E7EB;border-radius:6px;overflow:hidden;margin:8px 0 4px"><div style="height:100%;width:${pct.toFixed(1)}%;background:${pct >= 98 ? '#F59E0B' : '#2E7D32'};border-radius:6px;transition:width .6s"></div></div>
+    <div class="hint" style="${esperando ? 'color:#B45309' : ''}">${estado}</div>${inv}
+    ${pts.length > 1 ? svgCurvaHoy(pts, L) + `<div class="hint">Potencia de hoy (kW) · la línea punteada es el tope de los inversores (${num(L, 0)} kW).</div>` : ''}`;
+}
+const htmlAhoraSolar = () => (S.fsEst || (S.fsDias || []).length) ? `<div class="panel" id="solar-ahora">${htmlAhoraInner()}</div>` : '';
+const actAhora = () => { const el = $('solar-ahora'); if (el) el.innerHTML = htmlAhoraInner(); };
+async function pedirVivo(forzar) {
+  const ahora = Date.now(); if (!forzar && S._vivoHasta && S._vivoHasta - ahora > 8 * 60000) return;
+  S._vivoHasta = ahora + 12 * 60000;
+  try { await setDoc(doc(db, 'energia_fusionsolar', '_vivo'), { pedidoHasta: S._vivoHasta, pedidoTs: S.vivoDesde || ahora, por: USER ? USER.nombre : '' }, { merge: true }); }
+  catch (e) { toast('No se pudo pedir el modo en vivo: ' + e.message); }
+}
+window.toggleVivo = async function () {
+  S.vivoOn = !S.vivoOn;
+  if (S.vivoOn) { S.vivoDesde = Date.now(); actAhora(); await pedirVivo(true); }
+  else { S._vivoHasta = 0; actAhora(); await setDoc(doc(db, 'energia_fusionsolar', '_vivo'), { pedidoHasta: 0, por: USER ? USER.nombre : '' }, { merge: true }).catch(() => {}); }
+};
+function iniciarEscuchaSolar() {
+  if (S._escSolar) return; S._escSolar = true;
+  const fs = id => doc(db, 'energia_fusionsolar', id);
+  try {
+    onSnapshot(fs('_vivo'), d => { S.fsVivo = d.exists() ? { id: d.id, ...d.data() } : null; actAhora(); }, () => {});
+    onSnapshot(fs('_estado'), d => { if (d.exists()) { S.fsEst = { id: d.id, ...d.data() }; actAhora(); } }, () => {});
+    onSnapshot(fs(hoyStr()), d => { if (!d.exists()) return; const x = { id: d.id, ...d.data() }, D = S.fsDias || (S.fsDias = []), i = D.findIndex(y => y.id === x.id); if (i >= 0) D[i] = x; else D.push(x); _rec.clear(); actAhora(); }, () => {});
+  } catch (e) { console.warn('Escucha solar:', e.message); }
+  setInterval(() => { if (S.tab === 'solar') actAhora(); if (S.vivoOn && document.visibilityState === 'visible') pedirVivo(); }, 15000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.vivoOn) pedirVivo(true); });
+}
+
 function htmlFusionAuto() {
   const E = S.fsEst, D = S.fsDias || [];
   if (!E && !D.length) return '';
   const hace = E && E.ts ? Math.round((Date.now() - E.ts) / 60000) : null, kwp = E && E.kwp;
   const estadoTxt = !E ? '' : E.ok === false ? `<div class="hint" style="color:var(--rojo);font-weight:700">⚠️ El robot no pudo leer FusionSolar${E.codigo === 'CLAVE' ? ' (usuario o clave)' : E.codigo === 'CODIGO' ? ' (pide un código: entra tú una vez en el Dell con probar-fusionsolar.bat)' : ''}: ${escA(E.error || '')}</div>` : '';
-  const atras = hace != null && hace > 150 ? `<div class="hint" style="color:var(--rojo);font-weight:700">⚠️ Sin datos nuevos hace ${hace >= 120 ? num(hace / 60, 1) + ' horas' : hace + ' min'}: revisa que el PC de la oficina esté encendido.</div>` : '';
+  const atras = hace != null && hace > (E.cadaMin ? 3 * E.cadaMin + 15 : 150) ? `<div class="hint" style="color:var(--rojo);font-weight:700">⚠️ Sin datos nuevos hace ${hace >= 120 ? num(hace / 60, 1) + ' horas' : hace + ' min'}: revisa que el PC de la oficina esté encendido.</div>` : '';
   const ult = D.slice(-30), maxK = Math.max(1, ...ult.map(x => x.kwh || 0));
   const barras = ult.length ? `<svg viewBox="0 0 ${ult.length * 12} 64" style="width:100%;height:80px;margin-top:6px" preserveAspectRatio="none">${ult.map((x, i) => { const h = Math.max(1, (x.kwh || 0) / maxK * 58); return `<rect x="${i * 12 + 1}" y="${62 - h}" width="10" height="${h}" rx="2" fill="${x.completo === false ? '#9CCB9A' : '#2E7D32'}"><title>${fCorta(x.id)}: ${num(x.kwh)} kWh</title></rect>`; }).join('')}</svg>
     <div class="hint" style="display:flex;justify-content:space-between"><span>${fCorta(ult[0].id)}</span><span>Generación por día (kWh) · claro = día en curso</span><span>${fCorta(ult[ult.length - 1].id)}</span></div>` : '';
@@ -1159,7 +1225,8 @@ function rSolar() {
     <div class="hint" style="margin-top:6px">Cada fila compara con el registro anterior. Retirado e inyectado = diferencia del medidor × factor. Generado = diferencia del total de FusionSolar. Autoconsumo = generado − inyectado (lo que los paneles dieron y se usó en el campo), en % de lo generado. Cubierto con solar = autoconsumo ÷ (retirado + autoconsumo). Ahorro estimado = autoconsumo × lo que se deja de pagar por kWh + inyectado × lo que paga Copelec por kWh (neto).</div>` : '<div class="hint">Todavía no hay registros. El primero sirve de punto de partida; desde el segundo se calculan las diferencias.</div>'}</div>`;
   setTimeout(() => ['so-ret', 'so-iny', 'so-fus', 'so-fac'].forEach(id => { const e = $(id); if (e) e.oninput = () => previaSolar(sid); }), 0);
   if ((S.fsDias || []).length) setTimeout(asegurarClimaSolar, 0);
-  return form + tiles + htmlInformeSolar(sid) + htmlAhorroSolar(s, F) + htmlFusionAuto() + tabla;
+  setTimeout(iniciarEscuchaSolar, 0);
+  return htmlAhoraSolar() + form + tiles + htmlInformeSolar(sid) + htmlAhorroSolar(s, F) + htmlFusionAuto() + tabla;
 }
 window.previaSolar = function (sid) {
   const F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null, K = parseNum($('so-fac').value) || 1, ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = fusKwh(), out = [];
