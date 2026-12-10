@@ -435,7 +435,7 @@ Formato (markdown, solo estos títulos, viñetas cortas que empiezan con "- ", m
 
 // Informe detallado de UN día de cosecha (JC, 05-12-2026: "cuando está todo lo del día, apretar un botón para generar un informe
 // con IA bien detallado con todos los datos del día y conclusiones según lo que ve hacia adelante y atrás")
-const PROMPT_INFORME_DIA = `Eres asesor de cosecha y calidad de cerezas de exportación en Chile (Agrícola Los Pastores, Lapins, Bulnes, Ñuble). Te paso en JSON los datos de UN día de cosecha: la cosecha (kilos, bandejas, personas, kg por persona y por hora, llenado de bandeja, bins, sobrepesos), las guías y su cuadratura con lo cosechado, las recepciones con su calidad, los procesos, el clima, los días vecinos y, en "analisis_hasta_este_dia", lo que la app ya calculó con fórmulas hasta ese día: la evolución de cada indicador con su rango de referencia (bien / alerta / mal), la diferencia vs el día anterior y vs el promedio de los 3 días previos, la tendencia, los daños que más bajan el exportable, el proceso real vs el estimado de la recepción y el pronóstico de los procesos que faltan. Esos números son correctos: úsalos, no los recalcules ni los contradigas.
+const PROMPT_INFORME_DIA = `Eres asesor de cosecha y calidad de cerezas de exportación en Chile (Agrícola Los Pastores, Lapins, Bulnes, Ñuble). Te paso en JSON los datos de UN día de cosecha: la cosecha (kilos, bandejas, personas, kg por persona y por hora, llenado de bandeja, bins, sobrepesos), los N° de las guías de despacho (solo referencia: sus kilos son un aproximado y no se usan), la cuadratura de lo cosechado con lo recibido en planta y de lo recibido con lo procesado, las recepciones con su calidad, los procesos, el clima, los días vecinos y, en "analisis_hasta_este_dia", lo que la app ya calculó con fórmulas hasta ese día: la evolución de cada indicador con su rango de referencia (bien / alerta / mal), la diferencia vs el día anterior y vs el promedio de los 3 días previos, la tendencia, los daños que más bajan el exportable, el proceso real vs el estimado de la recepción y el pronóstico de los procesos que faltan. Esos números son correctos: úsalos, no los recalcules ni los contradigas.
 
 El dueño quiere conclusiones comparativas, no una descripción. Reglas:
 - Cada viñeta compara (vs día anterior, vs días previos, vs rango de referencia o vs tendencia) y lleva cifras con su fecha (dd-mm). Prohibido: definiciones, frases generales, recomendaciones de manual, repetir datos sin comparar.
@@ -450,8 +450,8 @@ Una sola frase: cómo salió este día comparado con los anteriores y el dato qu
 3 a 5 viñetas: % exportable, daños principales (al alza o a la baja), calibre, firmeza, color y °Brix, cada una con su cifra, su comparación y si está bien, en alerta o mal.
 ### Recepción → proceso
 Si hay proceso: ¿calza con lo estimado en la recepción y con lo que se vio en el huerto ese día? Si no hay: qué debería dar (% y kilos exportables, con rango) y el riesgo principal.
-### Cosecha y despacho
-1 o 2 viñetas solo con lo que salió de lo normal (kg por persona, llenado, sobrepesos, cuadratura). Si todo normal, una línea.
+### Cosecha y cuadratura
+1 o 2 viñetas solo con lo que salió de lo normal (kg por persona, llenado, sobrepesos, cosechado vs recibido en planta, recibido vs procesado). No uses los kilos de la guía. Si todo normal, una línea.
 ### Qué hacer en la próxima cosecha
 2 o 3 acciones concretas, cada una amarrada al número que la justifica.`;
 
