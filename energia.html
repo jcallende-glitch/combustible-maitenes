@@ -618,6 +618,41 @@ const uniFus = () => { try { return localStorage.getItem('energia_uniFus') || 'M
 window.setUniFus = u => { try { localStorage.setItem('energia_uniFus', u); } catch (e) {} if (S.solarSum) previaSolar(S.solarSum); };
 const fusKwh = () => { const v = parseNum($('so-fus').value), u = ($('so-uni') || {}).value || uniFus(); return v == null ? null : u === 'MWh' ? v * 1000 : v; };
 const hm2ms = h => { const m = /^(\d{1,2}):(\d{2})/.exec(h || ''); return m ? (+m[1] * 60 + +m[2]) * 60000 : 12 * 3600000; };
+// ── 💰 Ahorro estimado (JC, 10-12-2026: "con esos datos, ¿ya podemos ir generando estimación interna de ahorro, por
+//    autoconsumo o inyección?"). Autoconsumo × lo que se deja de pagar por kWh (energía + transporte de la última boleta,
+//    neto) + inyectado × lo que paga Copelec por kWh inyectado. Precios editables, guardados en el suministro
+//    (precioSolar {ret, iny, ts, por}). No incluye la demanda (potencia), que depende del máximo del mes. ──
+function precioBoletaSolar(sid) {
+  const fs = facDe(sid).filter(f => f.consumoKwh > 0), f = fs[fs.length - 1]; if (!f) return null;
+  const d = desglose(f), v = (d.energia || 0) + (d.transporte || 0), p = v > 0 ? v / f.consumoKwh : precioKwh(f);
+  return p ? { p, mes: f.mes, soloEnergia: !(v > 0) } : null;
+}
+function preciosSolar(s) {
+  const P = s.precioSolar || {}, b = precioBoletaSolar(s.id);
+  return { ret: P.ret != null ? P.ret : b ? b.p : null, iny: P.iny != null ? P.iny : null, b, retMano: P.ret != null };
+}
+const ahorroFila = (r, pr) => ({ a: r.auto != null && pr.ret != null ? r.auto * pr.ret : null, i: r.iny != null && pr.iny != null ? r.iny * pr.iny : null });
+window.guardarPreciosSolar = async function (sid) {
+  const ret = parseNum($('so-pret').value), iny = parseNum($('so-piny').value), s = sumDe(sid);
+  const datos = { precioSolar: { ret: ret != null ? ret : null, iny: iny != null ? iny : null, ts: Date.now(), por: (USER && USER.nombre) || '' } };
+  try { await updateDoc(doc(db, 'energia_suministros', sid), datos); Object.assign(s, datos); render(); toast('Precios guardados'); } catch (e) { toast('No se pudo guardar: ' + e.message); }
+};
+function htmlAhorroSolar(s, F) {
+  const pr = preciosSolar(s), con = F.filter(r => r.auto != null || r.iny != null);
+  if (!con.length) return '';
+  const kA = con.reduce((a, r) => a + (r.auto || 0), 0), kI = con.reduce((a, r) => a + (r.iny || 0), 0), hrs = con.reduce((a, r) => a + (r.h || 0), 0);
+  const $A = pr.ret != null ? kA * pr.ret : null, $I = pr.iny != null ? kI * pr.iny : null, tot = ($A || 0) + ($I || 0), dias = hrs / 24;
+  const fmtP = v => v == null ? '' : String(Math.round(v * 100) / 100).replace('.', ',');
+  return `<div class="panel"><h2>💰 Ahorro estimado (neto, sin IVA)</h2>
+    <div class="grid" style="margin-bottom:8px">
+      <div class="panel" style="margin:0"><div class="hint">Por autoconsumo</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${$A != null ? pesos($A) : '–'}</div><div class="hint">${num(kA)} kWh × ${pr.ret != null ? '$' + num(pr.ret, 1) : 'falta el precio'}</div></div>
+      <div class="panel" style="margin:0"><div class="hint">Por inyección</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${$I != null ? pesos($I) : '–'}</div><div class="hint">${num(kI)} kWh × ${pr.iny != null ? '$' + num(pr.iny, 1) : 'falta el precio'}</div></div>
+      <div class="panel" style="margin:0"><div class="hint">Total en ${num(dias, 1)} días</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${$A != null || $I != null ? pesos(tot) : '–'}</div><div class="hint">${dias > 0 && ($A != null || $I != null) ? `≈ ${pesos(tot / dias)} por día · ≈ ${pesos(tot / dias * 30)} en 30 días con el sol de estos días` : ''}</div></div></div>
+    <div class="grid"><div class="field"><label>Lo que te ahorras por kWh usado del sol ($/kWh neto)</label><input type="text" id="so-pret" inputmode="decimal" value="${fmtP(pr.retMano ? pr.ret : null)}" placeholder="${pr.b ? fmtP(pr.b.p) + ' (boleta ' + mesTxt(pr.b.mes) + ')' : 'de la boleta'}"></div>
+      <div class="field"><label>Lo que te paga Copelec por kWh inyectado ($/kWh neto)</label><input type="text" id="so-piny" inputmode="decimal" value="${fmtP(pr.iny)}" placeholder="de la boleta con inyección"></div></div>
+    <button class="btn" onclick="guardarPreciosSolar('${s.id}')">Guardar precios</button>
+    <div class="hint" style="margin-top:6px">${pr.b && !pr.retMano ? `El precio por kWh usado sale de la boleta de ${mesTxt(pr.b.mes)}: ${pr.b.soloEnergia ? 'todo el neto' : '«electricidad consumida» + «transporte»'} ÷ kWh${pr.b.soloEnergia ? '' : ' (lo que deja de pagarse por cada kWh que no se compra)'}. ` : ''}La inyección se paga más barata que la energía que compras (es el precio de la energía sin la distribución): pon el valor de la primera boleta con inyección (monto de «energía inyectada» ÷ kWh). No incluye la demanda (potencia), que depende del máximo de cada mes. Es una estimación interna; la boleta de Copelec manda.</div></div>`;
+}
 function rSolar() {
   const SS = sumsSolar();
   if (!SS.length) {
@@ -649,17 +684,18 @@ function rSolar() {
     <div class="panel" style="margin:0"><div class="hint">Inyectado a la red</div><div style="font-size:22px;font-weight:800">${F.some(r => r.iny != null) ? num(T('iny')) + ' kWh' : '–'}</div></div>
     <div class="panel" style="margin:0"><div class="hint">Autoconsumo (de lo generado)</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${gA > 0 ? num(aA / gA * 100, 1) + ' %' : '–'}</div><div class="hint">${gA > 0 ? num(aA) + ' kWh usados en el campo' : 'falta la inyección'}</div></div>
     <div class="panel" style="margin:0"><div class="hint">Consumo cubierto con solar</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${cA > 0 ? num(aA / cA * 100, 1) + ' %' : '–'}</div><div class="hint">${cA > 0 ? 'de ' + num(cA) + ' kWh consumidos' : 'falta la inyección'}</div></div></div>` : '';
-  const filas = F.slice().reverse();
-  const tabla = `<div class="panel"><h2>Registro</h2>${filas.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th class="n">Medidor × ${String(K).replace('.', ',')}</th><th class="n">FusionSolar (MWh)</th><th class="n">Retirado</th><th class="n">Inyectado</th><th class="n">Generado</th><th class="n">Autoconsumo</th><th class="n">Cubierto con solar</th><th></th></tr></thead><tbody>${filas.map(r => `<tr>
+  const filas = F.slice().reverse(), PR = preciosSolar(s);
+  const tabla = `<div class="panel"><h2>Registro</h2>${filas.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th class="n">Medidor × ${String(K).replace('.', ',')}</th><th class="n">FusionSolar (MWh)</th><th class="n">Retirado</th><th class="n">Inyectado</th><th class="n">Generado</th><th class="n">Autoconsumo</th><th class="n">Cubierto con solar</th><th class="n">Ahorro estimado</th><th></th></tr></thead><tbody>${filas.map(r => { const ah = ahorroFila(r, PR); return `<tr>
       <td>${fCorta(r.l.fecha)} ${escA(r.l.hora || '')}${r.h != null ? `<div class="hint">${r.h >= 48 ? num(r.h / 24, 1) + ' días' : num(r.h, 1) + ' h'}</div>` : ''}${r.l.obs ? `<div class="hint">${escA(r.l.obs)}</div>` : ''}</td>
       <td class="n">${r.l.lectura != null ? num(r.l.lectura * r.K, 0) + ' kWh' : '–'}<div class="hint">${r.l.lectura != null ? num(r.l.lectura, 2) : ''}${r.l.inyectada != null ? ' · iny. ' + num(r.l.inyectada, 2) : ''}</div></td>
       <td class="n">${r.l.fusion != null ? num(r.l.fusion / 1000, 3) : '–'}</td>
       <td class="n">${r.ret != null ? num(r.ret) + ' kWh' : '–'}</td><td class="n">${r.iny != null ? num(r.iny) + ' kWh' : '–'}</td><td class="n">${r.gen != null ? num(r.gen, 1) + ' kWh' : '–'}</td>
       <td class="n">${r.pAuto != null ? `<b>${num(r.pAuto, 1)} %</b><div class="hint">${num(r.auto, 1)} kWh</div>` : '–'}</td><td class="n">${r.pCub != null ? `<b>${num(r.pCub, 1)} %</b><div class="hint">de ${num(r.cons, 1)} kWh</div>` : '–'}</td>
-      <td><button class="btn btn-rojo" style="padding:4px 8px" onclick="borrarLectura('${r.l.id}')">✕</button></td></tr>`).join('')}</tbody></table></div>
-    <div class="hint" style="margin-top:6px">Cada fila compara con el registro anterior. Retirado e inyectado = diferencia del medidor × factor. Generado = diferencia del total de FusionSolar. Autoconsumo = generado − inyectado (lo que los paneles dieron y se usó en el campo), en % de lo generado. Cubierto con solar = autoconsumo ÷ (retirado + autoconsumo).</div>` : '<div class="hint">Todavía no hay registros. El primero sirve de punto de partida; desde el segundo se calculan las diferencias.</div>'}</div>`;
+      <td class="n">${ah.a != null || ah.i != null ? `<b>${pesos((ah.a || 0) + (ah.i || 0))}</b><div class="hint">${ah.a != null ? 'auto ' + pesos(ah.a) : ''}${ah.i != null ? ' · iny ' + pesos(ah.i) : ''}</div>` : '–'}</td>
+      <td><button class="btn btn-rojo" style="padding:4px 8px" onclick="borrarLectura('${r.l.id}')">✕</button></td></tr>`; }).join('')}</tbody></table></div>
+    <div class="hint" style="margin-top:6px">Cada fila compara con el registro anterior. Retirado e inyectado = diferencia del medidor × factor. Generado = diferencia del total de FusionSolar. Autoconsumo = generado − inyectado (lo que los paneles dieron y se usó en el campo), en % de lo generado. Cubierto con solar = autoconsumo ÷ (retirado + autoconsumo). Ahorro estimado = autoconsumo × lo que se deja de pagar por kWh + inyectado × lo que paga Copelec por kWh (neto).</div>` : '<div class="hint">Todavía no hay registros. El primero sirve de punto de partida; desde el segundo se calculan las diferencias.</div>'}</div>`;
   setTimeout(() => ['so-ret', 'so-iny', 'so-fus', 'so-fac'].forEach(id => { const e = $(id); if (e) e.oninput = () => previaSolar(sid); }), 0);
-  return form + tiles + tabla;
+  return form + tiles + htmlAhorroSolar(s, F) + tabla;
 }
 window.previaSolar = function (sid) {
   const F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null, K = parseNum($('so-fac').value) || 1, ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = fusKwh(), out = [];
