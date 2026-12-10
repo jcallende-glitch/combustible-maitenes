@@ -48,13 +48,19 @@ export function chile(t) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: ZONA, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(t)).map(x => [x.type, x.value]));
   return { dia: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour}:${p.minute}`, h: +p.hour, min: +p.hour * 60 + +p.minute };
 }
-// Radiación (W/m²) en el campo a la hora del último dato del robot (Open-Meteo, gratis, sin clave)
+// Radiación (W/m²) en el campo a la hora del último dato del robot: medida por satélite (GOES-19, vía Open-Meteo, cada
+// 10 min, ~20 min de atraso); si no responde, la del modelo de Open-Meteo
 async function solA(t) {
-  try {
-    const j = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LL[0]}&longitude=${LL[1]}&hourly=shortwave_radiation&timezone=America%2FSantiago&past_days=1&forecast_days=1`, { signal: AbortSignal.timeout(8000) })).json();
-    const c = chile(t), i = (j.hourly.time || []).indexOf(`${c.dia}T${String(c.h + 1).padStart(2, '0')}:00`); // promedio de la hora anterior
-    return i >= 0 ? j.hourly.shortwave_radiation[i] : null;
-  } catch (e) { return null; }
+  const c = chile(t), q = `latitude=${LL[0]}&longitude=${LL[1]}&timezone=America%2FSantiago&past_days=1&forecast_days=1&hourly=shortwave_radiation`;
+  for (const u of [`https://satellite-api.open-meteo.com/v1/archive?${q}&models=satellite_radiation_seamless`, `https://api.open-meteo.com/v1/forecast?${q}`]) {
+    try {
+      const j = await (await fetch(u, { signal: AbortSignal.timeout(8000) })).json();
+      const i = (j.hourly.time || []).indexOf(`${c.dia}T${String(c.h + 1).padStart(2, '0')}:00`); // promedio de la hora anterior
+      const v = i >= 0 ? j.hourly.shortwave_radiation[i] : null;
+      if (v != null) return v;
+    } catch (e) { }
+  }
+  return null;
 }
 
 // Revisa el estado y devuelve los problemas activos: { clave: texto }
