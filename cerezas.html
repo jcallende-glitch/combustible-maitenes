@@ -383,7 +383,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
       <h2><span>📊 Reportes</span><span id="repEstado" class="nota" style="text-transform:none;letter-spacing:0;font-family:var(--sans)"></span></h2>
       <div class="fila" style="flex-wrap:wrap">
         <button class="btn chico" onclick="rangoRep('hoy')">Hoy</button><button class="btn chico" onclick="rangoRep('ayer')">Ayer</button>
-        <button class="btn chico" onclick="rangoRep('semana')">Esta semana</button><button class="btn chico" onclick="rangoRep('pasada')">Semana pasada</button>
+        <button class="btn chico" onclick="rangoRep('semana')">Esta semana</button><button class="btn chico" onclick="rangoRep('pasada')">Semana pasada</button><button class="btn chico" onclick="rangoRep('temporada')">Toda la temporada</button>
       </div>
       <div class="grid2" style="margin-top:4px">
         <div><label class="l">Desde</label><input type="date" id="repDesde"></div>
@@ -399,12 +399,13 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
     </div>
     <div class="card"><div id="repRes" class="nota">Elige las fechas y aprieta "Ver reporte".</div></div>
     <div class="card">
-      <h2><span>📄 PDF para compartir</span></h2>
+      <h2><span>📄 PDF y Excel para compartir</span></h2>
       <div class="fila" style="flex-wrap:wrap">
         <button class="btn" onclick="generarPdf('resumen')">Resumen de kilos</button>
         <button class="btn" onclick="generarPdf('detalle')">Detalle por cosechero</button>
         <button class="btn" onclick="generarPdf('contratista')">Por contratista</button>
         <button class="btn" onclick="generarPdf('dias')">Acumulado por día</button>
+        <button class="btn verde" onclick="excelCosecheros()">📊 Excel por cosechero</button>
       </div>
       <div id="pdfRep"></div>
       <div class="fila" style="margin-top:12px;flex-wrap:wrap"><button class="btn verde" onclick="verPago()">💲 Calcular pago</button><button class="btn" onclick="generarPdf('pago')">💲 PDF de pago</button></div>
@@ -662,7 +663,7 @@ details summary{cursor:pointer;font-weight:700;font-size:13px;margin:4px 0}
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc, writeBatch, query, where, getDocs, getDocsFromServer, getDocFromServer, limit, orderBy, runTransaction, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
-const VERSION = '3.78';
+const VERSION = '3.79';
 const app = initializeApp({
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
   authDomain: "combustible-los-maitenes.firebaseapp.com",
@@ -2230,9 +2231,16 @@ const DIAS_SEM = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
 const diaSem = iso => DIAS_SEM[new Date(iso + 'T12:00:00').getDay()] + ' ' + iso.slice(8) + '-' + iso.slice(5, 7);
 const llaveCos = p => p.cosecheroId || p.cod || p.nombre;
 let rep = { d1: '', d2: '', todas: [], listo: false };
-function rangoRep(tipo) {
+async function rangoRep(tipo) {
   const hoy = new Date(); hoy.setHours(12, 0, 0, 0);
   const mas = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; }, lunes = mas(hoy, -((hoy.getDay() + 6) % 7));
+  // Toda la temporada: desde el inicio fijado en Configuración o, si no hay, desde el primer día con kilos
+  if (tipo === 'temporada') {
+    $('repEstado').textContent = 'Buscando el inicio de la temporada…';
+    await cargarResumenesLiq().catch(() => {});
+    const fijo = (cfgC.ajustes || {}).inicioTemporada, ds = Object.keys(liqRes || {}).filter(d => liqRes[d] && Number(liqRes[d].kg) > 0).sort();
+    $('repDesde').value = fijo || ds[0] || inicioTemporada(); $('repHasta').value = fechaIso(hoy); cargarReporte(); return;
+  }
   const r = { hoy: [hoy, hoy], ayer: [mas(hoy, -1), mas(hoy, -1)], semana: [lunes, hoy], pasada: [mas(lunes, -7), mas(lunes, -1)] }[tipo];
   $('repDesde').value = fechaIso(r[0]); $('repHasta').value = fechaIso(r[1]); cargarReporte();
 }
@@ -3096,6 +3104,51 @@ function pdfDetalle(J) {
   });
   tablaPdf(d, cab, body, { columnStyles: Object.assign(der([3 + o, 4 + o, 5 + o]), { [nc - 1]: { cellWidth: 150, fontSize: 7 } }) });
   return archivoPdf(d, uno ? `cerezas-entregas_${g[0].nombre}_${sufijo()}.pdf` : `cerezas-detalle_${sufijo()}.pdf`);
+}
+// ── 📊 Excel por cosechero (JC, 11-12-2026: "terminé la cosecha de cerezas. Necesitamos un archivo Excel con cada cosechador,
+//    su RUT, total de los kilos, días trabajados y contratista o cuadrilla"). Usa las fechas y filtros de Reportes ("Toda la
+//    temporada" para el cierre). Hojas: Cosecheros (una fila por persona), Por contratista (totales) y Kilos por día (para
+//    revisar los días de cada uno). Kilos netos, sin entregas anuladas. Sin banco ni cuenta (eso va en el respaldo completo). ──
+async function excelCosecheros() {
+  if (!esAdmin()) return;
+  if (!rep.listo) { toast('Primero aprieta "Toda la temporada" (o elige fechas y "Ver reporte")'); return; }
+  const ps = filtrarRep(); if (!ps.length) { toast('No hay pesadas con estos filtros'); return; }
+  $('pdfRep').innerHTML = '<div class="nota" style="margin-top:8px">Armando el Excel…</div>';
+  try {
+    if (!window.XLSX) await cargarScript(XLSX_URL);
+    const g = ordenarGrupos(agrupar(ps), ordenRep()), dias = [...new Set(ps.map(p => p.dia))].sort(), r2 = v => Math.round(v * 100) / 100;
+    const dmy = d => d ? d.slice(8, 10) + '-' + d.slice(5, 7) + '-' + d.slice(0, 4) : '';
+    const cuasDe = x => [...new Set(x.ps.map(p => p.cuadrilla || x.cuadrilla || '').filter(Boolean))].sort(cmpEs);
+    const conDe = cs => [...new Set(cs.map(n => { const q = cuadrillaDe(n); return q && q.tipo === 'contratista' ? q.contratista || q.nombre : ''; }).filter(Boolean))].join(' / ');
+    const tipoDe = cs => [...new Set(cs.map(n => { const q = cuadrillaDe(n); return q ? TIPOS_CUA[q.tipo] || '' : ''; }).filter(Boolean))].join(' / ');
+    const filas = g.map(x => {
+      const dT = [...new Set(x.ps.map(p => p.dia))].sort(), cs = cuasDe(x);
+      return { 'N°': Number(x.numero) || '', 'Nombre y apellido': x.nombre || '', RUT: x.rut || '', Cuadrilla: cs.join(' / '), Contratista: conDe(cs), 'Tipo de cuadrilla': tipoDe(cs), 'Días trabajados': dT.length, 'Kilos netos': r2(x.kg), Entregas: x.n, 'Promedio kg por día': dT.length ? r2(x.kg / dT.length) : '', 'Primer día': dmy(dT[0]), 'Último día': dmy(dT[dT.length - 1]) };
+    });
+    const tot = { 'N°': '', 'Nombre y apellido': `TOTAL (${g.length} personas)`, RUT: '', Cuadrilla: '', Contratista: '', 'Tipo de cuadrilla': '', 'Días trabajados': filas.reduce((a, f) => a + f['Días trabajados'], 0), 'Kilos netos': r2(g.reduce((a, x) => a + x.kg, 0)), Entregas: g.reduce((a, x) => a + x.n, 0), 'Promedio kg por día': '', 'Primer día': dmy(dias[0]), 'Último día': dmy(dias[dias.length - 1]) };
+    const formato = (ws, cols, z) => { const R = XLSX.utils.decode_range(ws['!ref']); for (let r = 1; r <= R.e.r; r++) cols.forEach(c => { const cel = ws[XLSX.utils.encode_cell({ r, c })]; if (cel && cel.t === 'n') cel.z = z; }); };
+    const ws1 = XLSX.utils.json_to_sheet(filas.concat([tot]));
+    ws1['!cols'] = [{ wch: 6 }, { wch: 32 }, { wch: 13 }, { wch: 18 }, { wch: 22 }, { wch: 12 }, { wch: 9 }, { wch: 12 }, { wch: 9 }, { wch: 11 }, { wch: 11 }, { wch: 11 }];
+    formato(ws1, [7, 9], '#,##0.00'); ws1['!autofilter'] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: filas.length, c: 11 } }) };
+    // Por contratista o cuadrilla (cada persona suma en su cuadrilla de cada entrega)
+    const porC = new Map();
+    ps.forEach(p => { const n = p.cuadrilla || '', q = cuadrillaDe(n), con = q && q.tipo === 'contratista' ? q.contratista || q.nombre : '', k = (con || '(sin contratista)') + '|' + n;
+      if (!porC.has(k)) porC.set(k, { Contratista: con || '(sin contratista)', Cuadrilla: n || '(sin cuadrilla)', per: new Set(), dp: new Set(), kg: 0, n: 0 });
+      const o = porC.get(k); o.per.add(llaveCos(p)); o.dp.add(llaveCos(p) + '|' + p.dia); o.kg += p.neto; o.n++; });
+    const filasC = [...porC.values()].sort((a, b) => cmpEs(a.Contratista, b.Contratista) || cmpEs(a.Cuadrilla, b.Cuadrilla)).map(o => ({ Contratista: o.Contratista, Cuadrilla: o.Cuadrilla, Personas: o.per.size, 'Días-persona': o.dp.size, 'Kilos netos': r2(o.kg), Entregas: o.n }));
+    const ws2 = XLSX.utils.json_to_sheet(filasC.concat([{ Contratista: 'TOTAL', Cuadrilla: '', Personas: g.length, 'Días-persona': filasC.reduce((a, f) => a + f['Días-persona'], 0), 'Kilos netos': r2(ps.reduce((a, p) => a + p.neto, 0)), Entregas: ps.length }]));
+    ws2['!cols'] = [{ wch: 26 }, { wch: 20 }, { wch: 9 }, { wch: 12 }, { wch: 13 }, { wch: 9 }]; formato(ws2, [4], '#,##0.00');
+    // Kilos por día de cada persona
+    const cab = ['N°', 'Nombre y apellido', 'RUT', 'Cuadrilla', ...dias.map(d => d.slice(8, 10) + '-' + d.slice(5, 7)), 'Total'];
+    const aoa = [cab].concat(g.map(x => [Number(x.numero) || '', x.nombre || '', x.rut || '', cuasDe(x).join(' / '), ...dias.map(d => { const v = x.ps.filter(p => p.dia === d).reduce((a, p) => a + p.neto, 0); return v ? r2(v) : ''; }), r2(x.kg)]))
+      .concat([['', 'TOTAL', '', '', ...dias.map(d => r2(ps.filter(p => p.dia === d).reduce((a, p) => a + p.neto, 0))), r2(ps.reduce((a, p) => a + p.neto, 0))]]);
+    const ws3 = XLSX.utils.aoa_to_sheet(aoa); ws3['!cols'] = [{ wch: 6 }, { wch: 32 }, { wch: 13 }, { wch: 16 }, ...dias.map(() => ({ wch: 8 })), { wch: 11 }];
+    formato(ws3, [...dias.map((_, i) => 4 + i), 4 + dias.length], '#,##0.00');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws1, 'Cosecheros'); XLSX.utils.book_append_sheet(wb, ws2, 'Por contratista'); XLSX.utils.book_append_sheet(wb, ws3, 'Kilos por día');
+    const f = new File([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], `cerezas-cosecheros_${sufijo()}.xlsx`.replace(/[^\w.\-]+/g, '_'), { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    mostrarPdf('pdfRep', f);
+  } catch (e) { $('pdfRep').innerHTML = ''; toast('No se pudo armar el Excel: ' + (e && e.message || 'sin internet para cargar el generador')); }
 }
 // Para el contratista: cada persona de sus cuadrillas con cada entrega y los totales. Solo kilos, sin el N° interno.
 function pdfContratista(J) {
@@ -6810,7 +6863,7 @@ window.addEventListener('offline', pintarSubida);
 window.addEventListener('offline', estadoRed);
 
 // Funciones que usan los botones de la página
-Object.assign(window, { retroClaude, verIngresos, toggleTodosCel, respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
+Object.assign(window, { excelCosecheros, retroClaude, verIngresos, toggleTodosCel, respaldoTotal, respTotalReset, abrirRangosCal, guardarRangosCal, editarTransporte, guardarTransporte, modoDocsLiq, borrarVariosLiq, confirmarBorrarVarios, irEscalera, verTodosKilos, verSinVinc, elegirVinculo, vincularLiq, borrarLiq, borrarMat, borrarDocDia, verRepetidosLiq, borrarRepUno, borrarRepetidosLiq, abrirMultiRep, mrToque, aplicarMultiRep, liberarEscalera, liberarTodasEsc, confirmarLiberarTodas, multiRep, quitarAdvertencia, bloquearCos, guardarBloqueo, desbloquearCos, verBloqueados, cambiarEstimHoras, opcionesPdfCalidad, pdfCalidad, generarInformeDia, pinYInformeDia, pdfInformeDia, verTodosTickets, generarConclusiones, pinYConcluir, guardarAvisoCalidad, liqVariosElegidos, marcarLote, cerrarLote, leerLote, guardarLote, leerCalidadGuardadas, leerCalidadIr, pintarTablero, guardarInicioTemp, moverDia, previaMoverDia, guardarMoverDia, mpRango, armarPdfMateriales, trasladarPesada, trElegido, guardarTraslado, notaCuadreMat, notaCuadreLiq, cerrarUltimaMat, verDiaDesdeMat, ingresar, salir, verVista, devSet, pintarJornada, refrescarPeso, conectarBle, conectarSpp, desconectar, comando, programarPedido,
   toggleCamaraPesar, qrManualOk, cancelarCosechero, toggleManual, abrirConsulta, consultaCamara, consultaManual, otraConsulta, registrarDesdePesar, borrarPesadas, subirRegistros, subirYActualizar, nombrarCelular, probarVoz, copiarDiag, limpiarDiag, simular,
   usarCodigo, perdonarSp, corregirPesada, guardarCorreccion, anularPesada, guardarSobrepesoCfg, probarSobrepeso, guardarTiempoCfg, abrirTiempos, reiniciarTiempos,
   pintarCosecheros, editarCosechero, guardarCosechero, borrarCosechero, darDeBaja, borrarCompleto, abrirReemplazo, guardarReemplazo, desbloquearTarjeta,
