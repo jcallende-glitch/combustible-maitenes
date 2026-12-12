@@ -761,14 +761,14 @@ window.toggleVivo = async function () {
   else { S._vivoHasta = 0; actAhora(); await setDoc(doc(db, 'energia_fusionsolar', '_vivo'), { pedidoHasta: 0, por: USER ? USER.nombre : '' }, { merge: true }).catch(() => {}); }
 };
 function iniciarEscuchaSolar() {
-  if (S._escSolar) return; S._escSolar = true;
+  if (S._escSolar) return; S._escSolar = true; S._tabN = 0;
   const fs = id => doc(db, 'energia_fusionsolar', id);
   try {
     onSnapshot(fs('_vivo'), d => { S.fsVivo = d.exists() ? { id: d.id, ...d.data() } : null; actAhora(); }, () => {});
-    onSnapshot(fs('_estado'), d => { if (d.exists()) { S.fsEst = { id: d.id, ...d.data() }; actAhora(); } }, () => {});
-    onSnapshot(fs(hoyStr()), d => { if (!d.exists()) return; const x = { id: d.id, ...d.data() }, D = S.fsDias || (S.fsDias = []), i = D.findIndex(y => y.id === x.id); if (i >= 0) D[i] = x; else D.push(x); _rec.clear(); actAhora(); }, () => {});
+    onSnapshot(fs('_estado'), d => { if (d.exists()) { S.fsEst = { id: d.id, ...d.data() }; actAhora(); actTablero(); } }, () => {});
+    onSnapshot(fs(hoyStr()), d => { if (!d.exists()) return; const x = { id: d.id, ...d.data() }, D = S.fsDias || (S.fsDias = []), i = D.findIndex(y => y.id === x.id); if (i >= 0) D[i] = x; else D.push(x); _rec.clear(); actAhora(); actTablero(); }, () => {});
   } catch (e) { console.warn('Escucha solar:', e.message); }
-  setInterval(() => { if (S.tab === 'solar') actAhora(); if (S.vivoOn && document.visibilityState === 'visible') pedirVivo(); }, 15000);
+  setInterval(() => { if (S.tab === 'solar') { actAhora(); if (++S._tabN % 4 === 0) actTablero(); } if (S.vivoOn && document.visibilityState === 'visible') pedirVivo(); }, 15000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.vivoOn) pedirVivo(true); });
 }
 
@@ -908,8 +908,10 @@ async function asegurarClimaSolar() {
   } catch (e) { console.warn('Clima solar:', e.message); }
 }
 // Aviso de posible suciedad: rendimiento de los días despejados de la última semana contra lo mejor que han hecho
+// < 20 %: planta detenida o en marcha blanca, no sirve para ver suciedad
+const diasDespSolar = () => (S.fsDias || []).filter(x => x.completo !== false).map(x => ({ x, c: climaDe(x.id) })).filter(o => despejado(o.c)).map(o => ({ dia: o.x.id, pr: prDe(o.x, o.c) })).filter(o => o.pr != null && o.pr >= 20);
 function suciedadSolar() {
-  const D = (S.fsDias || []).filter(x => x.completo !== false).map(x => ({ x, c: climaDe(x.id) })).filter(o => despejado(o.c)).map(o => ({ dia: o.x.id, pr: prDe(o.x, o.c) })).filter(o => o.pr != null && o.pr >= 20); // < 20 %: planta detenida o en marcha blanca, no sirve para ver suciedad
+  const D = diasDespSolar();
   if (D.length < 6) return null;
   const med = a => { const b = a.slice().sort((p, q) => p - q); return b.length ? b[Math.floor(b.length / 2)] : null; };
   const ult = D.slice(-5).map(o => o.pr), ref = Math.max(...D.slice(0, -2).map((o, i, A) => med(A.slice(Math.max(0, i - 4), i + 1).map(z => z.pr))).filter(v => v != null));
@@ -1055,7 +1057,7 @@ function htmlInformeSolar(sid) {
   const ini = [D.length ? D[0].id : null, F.length ? F[0].l.fecha : null].filter(Boolean).sort()[0] || hoy;
   if (!S.solInf) { const d30 = sumarDia(hoy, -29); S.solInf = { d1: d30 > ini ? d30 : ini, d2: hoy }; S.solInfR = d30 > ini ? '30' : 'todo'; }
   const { d1, d2 } = S.solInf;
-  return `<div class="panel"><h2>📊 Informe solar</h2>
+  return `<div class="panel" id="solar-informe"><h2>📊 Informe solar</h2>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${[['7', '7 días'], ['30', '30 días'], ['mes', 'Este mes'], ['pasado', 'Mes pasado'], ['todo', 'Desde el inicio']].map(([k, t]) => `<button class="btn${S.solInfR === k ? ' btn-verde' : ''}" data-rango="${k}" style="width:auto;padding:6px 10px" onclick="rangoSolar('${k}','${sid}')">${t}</button>`).join('')}</div>
     <div class="grid"><div class="field"><label>Desde</label><input type="date" id="inf-desde" value="${d1}" onchange="S_solInfR_off();verInfSolar('${sid}')"></div><div class="field"><label>Hasta</label><input type="date" id="inf-hasta" value="${d2}" onchange="S_solInfR_off();verInfSolar('${sid}')"></div></div>
     <div id="inf-vista">${htmlVistaInforme(sid, d1, d2)}</div>
@@ -1234,6 +1236,84 @@ function htmlAhorroSolar(s, F) {
     <button class="btn" onclick="guardarPreciosSolar('${s.id}')">Guardar precios</button>
     <div class="hint" style="margin-top:6px">${pr.b && !pr.retMano ? `El precio por kWh usado sale de la boleta de ${mesTxt(pr.b.mes)}: ${pr.b.soloEnergia ? 'todo el neto' : '«electricidad consumida» + «transporte» + «servicio público» y «fondo de estabilización»'} ÷ kWh${pr.b.soloEnergia ? '' : ' (todo lo que se cobra por kWh y deja de pagarse por cada kWh que no se compra; no el cargo fijo, la demanda ni el factor de potencia)'}. ` : ''}La inyección se paga más barata que la energía que compras (es el precio de la energía sin la distribución): pon el valor de la primera boleta con inyección (monto de «energía inyectada» ÷ kWh). No incluye la demanda (potencia), que depende del máximo de cada mes. Es una estimación interna; la boleta de Copelec manda.</div></div>`;
 }
+
+// ── 🩺 Panel principal (JC, 12-12-2026: "arriba al abrir, deberían indicar los valores o indicadores más interesantes o
+//    importantes de revisar cada vez", "en un dashboard principal", "con números y gráficos"). Semáforo de lo que hay que
+//    revisar (planta, datos del robot, limpieza, inversores), números del día, ayer y el mes, y dos gráficos de 14 días. ──
+const SEM = { ok: ['#2E7D32', '#E8F5E9'], av: ['#B45309', '#FFF7ED'], mal: ['#C62828', '#FFEBEE'], na: ['#6B7280', '#F3F4F6'] };
+const chipSem = (est, ico, tit, val, sub) => { const C = SEM[est]; return `<div style="border-radius:10px;padding:8px 10px;background:${C[1]};border-left:4px solid ${C[0]}"><div class="hint">${ico} ${tit}</div><div style="font-weight:800;font-size:16px;color:${C[0]}">${val}</div>${sub ? `<div class="hint">${sub}</div>` : ''}</div>`; };
+// Medidor de limpieza: 0 a 15 % bajo su mejor momento; desde 7 % conviene lavar
+function svgLimpieza(caida) {
+  const W = 340, H = 46, x0 = 6, an = W - 12, max = 15, x = v => x0 + Math.max(0, Math.min(max, v)) / max * an, c = Math.max(0, caida);
+  let g = `<rect x="${x0}" y="14" width="${(x(5) - x0).toFixed(1)}" height="12" rx="3" fill="#A5D6A7"/><rect x="${x(5).toFixed(1)}" y="14" width="${(x(7) - x(5)).toFixed(1)}" height="12" fill="#FFE082"/><rect x="${x(7).toFixed(1)}" y="14" width="${(x(max) - x(7)).toFixed(1)}" height="12" rx="3" fill="#FFAB91"/>`;
+  g += [[2.5, 'Limpios'], [6, 'Atento'], [11, 'Lavar']].map(([v, t]) => `<text x="${x(v).toFixed(1)}" y="40" text-anchor="middle" font-size="9" fill="#374151">${t}</text>`).join('');
+  g += [0, 5, 7, 10, 15].map(v => `<text x="${x(v).toFixed(1)}" y="10" text-anchor="${v === 0 ? 'start' : v === max ? 'end' : 'middle'}" font-size="7.5" fill="#6B7280">${v}%${v === max ? ' o más' : ''}</text>`).join('');
+  const xm = x(c); g += `<path d="M${(xm - 6).toFixed(1)},30 L${(xm + 6).toFixed(1)},30 L${xm.toFixed(1)},22 Z" fill="#111"/><rect x="${(xm - 1.2).toFixed(1)}" y="12" width="2.4" height="16" fill="#111"/>`;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img" aria-label="Medidor de limpieza: ${num(c, 0)} % bajo su mejor momento">${g}</svg>`;
+}
+function htmlTableroInner(sid) {
+  const E = S.fsEst || {}, V = S.fsVivo || {}, D = S.fsDias || [], hoy = hoyStr(), ayer = sumarDia(hoy, -1), mes = hoy.slice(0, 7), L = limiteKw(), kwp = E.kwp || null;
+  const xh = D.find(x => x.id === hoy), xa = D.find(x => x.id === ayer);
+  const fresco = !!(V.ts && V.kw != null && Date.now() - V.ts < (V.activo ? 120000 : 7 * 60000));
+  const kw = fresco ? V.kw : E.potenciaKw, hoyKwh = fresco && V.hoyKwh != null ? V.hoyKwh : E.hoyKwh != null ? E.hoyKwh : xh ? xh.kwh : null;
+  // ── Semáforo ──
+  const Z = S._sat10, uS = Z && Z.pts.length ? Z.pts[Z.pts.length - 1] : null, solAhora = uS && Date.now() - uS.fin < 50 * 60000 ? uS.g : null;
+  const invNow = (fresco && Array.isArray(V.inv) && V.inv.some(i => i.kw != null) ? V.inv : E.inversores || []).filter(i => i.kw != null);
+  const al = E.alarmas, ps = E.plantStatus;
+  const planta = ps && ps !== 'connected' ? ['mal', ps === 'disconnected' ? 'Desconectada' : ps === 'faulty' ? 'Con falla' : escA(ps), 'según FusionSolar']
+    : al && al.total > 0 ? ['mal', `${al.total} alarma${al.total === 1 ? '' : 's'}`, 'revisa FusionSolar']
+    : solAhora != null && solAhora >= 300 && kw != null && kwp && kw < 0.03 * kwp ? ['mal', 'No está generando', `hay sol (${num(solAhora, 0)} W/m²) y da ${num(kw, 1)} kW`]
+    : ps === 'connected' || al ? ['ok', 'Funcionando', `sin alarmas${kw != null ? ' · ' + num(kw, 0) + ' kW ahora' : ''}`] : ['na', '–', 'sin datos de estado'];
+  const tsU = Math.max(E.ts || 0, V.ts || 0), hace = tsU ? (Date.now() - tsU) / 60000 : null, lim = E.cadaMin ? 3 * E.cadaMin + 15 : 150;
+  const datos = E.ok === false ? ['mal', 'No pudo leer', 'mira abajo en 🤖 FusionSolar automático'] : hace == null ? ['na', 'Sin datos', 'el robot aún no guarda'] : hace > lim ? ['mal', 'Atrasados', `último dato ${haceTxt(tsU)}: revisa el PC de la oficina`] : ['ok', 'Al día', `último dato ${haceTxt(tsU)}`];
+  const su = suciedadSolar(), nDesp = diasDespSolar().length;
+  const limp = su ? (su.caida >= 7 ? ['av', 'Conviene lavar', `rinden ${num(su.caida, 0)} % menos que su mejor momento`] : ['ok', 'Limpios', `${num(Math.max(0, su.caida), 0)} % bajo su mejor momento`]) : ['na', 'Juntando datos', nDesp < 6 ? `${nDesp} de 6 días despejados para comparar` : 'falta el clima de los últimos días'];
+  const CI = compInversores(), caido = invNow.length >= 2 && (() => { const a = invNow[0].kw, b = invNow[1].kw; return Math.max(a, b) >= 30 && Math.min(a, b) < 0.1 * Math.max(a, b); })();
+  const inv = caido ? ['mal', 'Uno no genera', invNow.map(i => `${escA(i.nombre || '')} ${num(i.kw, 0)} kW`).join(' · ')] : CI.ult == null ? ['na', 'Sin datos aún', 'falta un día completo con los dos'] : CI.raro ? ['mal', 'Se separaron', `${num(CI.ult, 1)} % el ${fCorta(CI.dia)}${CI.normal != null ? ` (normal ${num(CI.normal, 1)} %)` : ''}`] : ['ok', 'Parejos', `diferencia ${num(Math.abs(CI.ult), 1)} % (${fCorta(CI.dia)})`];
+  const sem = [[planta, '🔌', 'Planta'], [datos, '🤖', 'Datos'], [limp, '🧽', 'Paneles'], [inv, '⚙️', 'Inversores']];
+  const malos = sem.filter(([e]) => e[0] === 'mal'), avisos = sem.filter(([e]) => e[0] === 'av');
+  const ver = malos.length ? ['mal', `🚨 Revisar: ${malos.concat(avisos).map(([e, , t]) => t.toLowerCase() + ' (' + e[1].toLowerCase() + ')').join(' · ')}`] : avisos.length ? ['av', `⚠️ Atento: ${avisos.map(([e, , t]) => t.toLowerCase() + ' (' + e[1].toLowerCase() + ')').join(' · ')}`] : ['ok', '✅ Todo en orden'];
+  // ── Números ──
+  const mNow = minChile(Date.now()), hasta = Math.min(288, Math.floor(mNow / 5));
+  const ayerHora = xa && Array.isArray(xa.curva) && mNow < 21 * 60 ? xa.curva.slice(0, hasta).reduce((a, v) => a + (v || 0), 0) * 5 / 60 : null;
+  const cA = xa ? climaDe(ayer) : null, prA = xa ? prDe(xa, cA) : null;
+  const dM = D.filter(x => x.id.startsWith(mes)), kM = dM.reduce((a, x) => a + (x.kwh || 0), 0), cM = dM.filter(x => x.completo !== false && x.id !== hoy);
+  const recM = dM.map(recorteDe).reduce((a, r) => a + (r && r.kwh ? r.kwh : 0), 0), recH = xh ? recorteDe(xh) : null;
+  const P7 = calcPeriodo(sid, sumarDia(hoy, -7), ayer);
+  const s = sumDe(sid), pr = preciosSolar(s), Fa = filasSolar(sid).filter(r => r.auto != null), gA = Fa.reduce((a, r) => a + r.gen, 0), fa = gA > 0 ? Fa.reduce((a, r) => a + r.auto, 0) / gA : null;
+  const ah = fa != null && pr.ret != null ? kM * (fa * pr.ret + (1 - fa) * (pr.iny || 0)) : null;
+  const tiles = [
+    tile('☀️', 'Hoy', hoyKwh != null ? num(hoyKwh) + ' kWh' : '–', ayerHora != null ? `ayer a esta hora: ${num(ayerHora)} kWh` : xa ? `ayer: ${num(xa.kwh)} kWh` : ''),
+    tile('📅', 'Ayer', xa ? num(xa.kwh) + ' kWh' : '–', xa ? `${prA != null ? 'rendimiento ' + num(prA, 0) + ' %' : ''}${cA ? (prA != null ? ' · ' : '') + (despejado(cA) ? 'despejado' : 'nublado') : ''}` : 'sin datos'),
+    tile('🗓️', 'Este mes', num(kM) + ' kWh', cM.length ? `${cM.length} días · prom. ${num(cM.reduce((a, x) => a + (x.kwh || 0), 0) / cM.length)} kWh/día` : ''),
+    tile('📈', 'Rendimiento 7 días', P7.prPer != null ? num(P7.prPer, 0) + ' %' : '–', su ? `mejor momento ${num(su.ref, 0)} % · normal 75 a 85 %` : 'normal 75 a 85 %'),
+    tile('✂️', 'Recorte del mes', num(recM) + ' kWh', `${kM > 0 ? num(recM / (kM + recM) * 100, 1) + ' % de lo que pudo dar' : ''}${recH && recH.kwh ? ' · hoy ' + num(recH.kwh) + ' kWh' : ''}`, '#B45309'),
+    tile('💰', 'Ahorro del mes', ah != null ? pesos(ah) : '–', ah != null ? `estimado, neto · ${num(fa * 100, 0)} % autoconsumo` : pr.ret == null ? 'falta el precio de la boleta' : 'anota el medidor para estimarlo', 'var(--verde)')];
+  // ── Gráficos de 14 días ──
+  const U = D.slice(-14), recs = U.map(recorteDe), cl = U.map(x => climaDe(x.id)), prs = U.map((x, i) => prDe(x, cl[i]));
+  const comp = U.filter(x => x.completo !== false), prom = comp.length ? comp.reduce((a, x) => a + (x.kwh || 0), 0) / comp.length : null;
+  let g = '';
+  if (U.length) {
+    g += secT('☀️ Últimos 14 días', 'kWh generados cada día. Naranjo: lo perdido por el tope.');
+    g += svgBarras(U.map((x, i) => ({ v: x.kwh || 0, v2: recs[i] && recs[i].kwh ? recs[i].kwh : 0, c: x.completo === false ? '#A5D6A7' : COLS.gen, e: dEtq(x.id), t: `${fCorta(x.id)}: ${num(x.kwh)} kWh` })), { titulo: 'Generación de los últimos 14 días', ref: prom, alto: 140 });
+    g += leyendaS([[COLS.gen, 'Generado'], recs.some(r => r && r.kwh) ? [COLS.rec, 'Recorte'] : null, U.some(x => x.completo === false) ? ['#A5D6A7', 'Hoy (en curso)'] : null, prom ? ['ref', 'Promedio ' + num(prom) + ' kWh'] : null]);
+  }
+  g += secT('🧽 ¿Están limpios los paneles?', 'Compara el rendimiento de los días despejados con lo mejor que han hecho.');
+  g += su ? svgLimpieza(su.caida) + `<div class="hint" style="text-align:center">Ahora rinden <b style="color:#111">${num(su.ahora, 1)} %</b> · su mejor momento <b style="color:#111">${num(su.ref, 1)} %</b> · ${su.caida >= 7 ? '<b style="color:#B45309">conviene lavarlos</b>' : 'no hace falta lavar'}</div>`
+    : `<div class="hint">Todavía no hay suficientes días despejados para comparar (${nDesp} de 6). Mientras, mira el gráfico de abajo: las barras azules deberían mantenerse parejas.</div>`;
+  if (prs.some(v => v != null)) {
+    g += svgBarras(U.map((x, i) => ({ v: prs[i], c: despejado(cl[i]) ? COLS.desp : COLS.nub, e: dEtq(x.id), t: `${fCorta(x.id)}: ${prs[i] != null ? num(prs[i], 1) + ' %' : 'sin dato'}` })), { titulo: 'Rendimiento de los últimos 14 días', ref: su ? su.ref : null, alto: 130, fmt: v => num(v, 0) });
+    g += leyendaS([[COLS.desp, 'Rendimiento día despejado (%)'], [COLS.nub, 'Día nublado'], su ? ['ref', 'Mejor momento ' + num(su.ref, 0) + ' %'] : null]);
+  }
+  return `<h2 style="margin:0 0 8px">🩺 Panel principal</h2>
+    <div style="border-radius:10px;padding:10px 12px;margin-bottom:8px;font-weight:800;background:${SEM[ver[0]][1]};color:${SEM[ver[0]][0]}">${ver[1]}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px;margin-bottom:8px">${sem.map(([e, ico, t]) => chipSem(e[0], ico, t, e[1], e[2])).join('')}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">${tiles.join('')}</div>
+    ${g}
+    <button class="btn" style="margin-top:10px" onclick="document.getElementById('solar-informe').scrollIntoView({ behavior: 'smooth' })">📊 Ver el informe completo ↓</button>`;
+}
+const htmlTableroSolar = sid => (S.fsEst || (S.fsDias || []).length) ? `<div class="panel" id="solar-tablero">${htmlTableroInner(sid)}</div>` : '';
+const actTablero = () => { const el = $('solar-tablero'); if (el && S.solarSum) el.innerHTML = htmlTableroInner(S.solarSum); };
 function rSolar() {
   const SS = sumsSolar();
   if (!SS.length) {
@@ -1278,7 +1358,7 @@ function rSolar() {
   setTimeout(() => ['so-ret', 'so-iny', 'so-fus', 'so-fac'].forEach(id => { const e = $(id); if (e) e.oninput = () => previaSolar(sid); }), 0);
   if ((S.fsDias || []).length) setTimeout(asegurarClimaSolar, 0);
   setTimeout(iniciarEscuchaSolar, 0);
-  return htmlAhoraSolar() + form + tiles + htmlInformeSolar(sid) + htmlAhorroSolar(s, F) + htmlFusionAuto() + tabla;
+  return htmlTableroSolar(sid) + htmlAhoraSolar() + form + tiles + htmlInformeSolar(sid) + htmlAhorroSolar(s, F) + htmlFusionAuto() + tabla;
 }
 window.previaSolar = function (sid) {
   const F = filasSolar(sid), ul = F.length ? F[F.length - 1].l : null, K = parseNum($('so-fac').value) || 1, ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = fusKwh(), out = [];
