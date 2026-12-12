@@ -124,7 +124,7 @@ async function cargarTodo() {
   const leer = async n => (await getDocs(collection(db, n))).docs.map(d => ({ id: d.id, ...d.data() }));
   [S.sum, S.lec, S.fac] = await Promise.all([leer('energia_suministros'), leer('energia_lecturas'), leer('energia_facturas')]);
   // Generación diaria que guarda el robot FusionSolar del PC de la oficina (energia_fusionsolar/{AAAA-MM-DD} y _estado)
-  try { const fsd = await leer('energia_fusionsolar'); S.fsEst = fsd.find(x => x.id === '_estado') || null; S.fsAv = fsd.find(x => x.id === '_avisos') || null; S.fsVivo = fsd.find(x => x.id === '_vivo') || null; S.fsDias = fsd.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.id)).sort((a, b) => a.id.localeCompare(b.id)); } catch (e) { S.fsEst = null; S.fsDias = []; }
+  try { const fsd = await leer('energia_fusionsolar'); S.fsEst = fsd.find(x => x.id === '_estado') || null; S.fsAv = fsd.find(x => x.id === '_avisos') || null; S.fsVivo = fsd.find(x => x.id === '_vivo') || null; S.fsCfg = fsd.find(x => x.id === '_config') || null; S.fsDias = fsd.filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.id)).sort((a, b) => a.id.localeCompare(b.id)); } catch (e) { S.fsEst = null; S.fsDias = []; }
   try { S.clima = Object.fromEntries((await leer('energia_clima')).map(x => [x.id, x])); } catch (e) { S.clima = {}; }
   S.sum.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || '', 'es'));
   try { const sn = await getDoc(doc(db, 'config', 'datos')); S.potreros = ((sn.exists() && sn.data().potreros) || []).map(p => ({ nombre: p.nombre, ha: p.hectareas != null && p.hectareas !== '' ? Number(p.hectareas) : null, tipo: p.tipo || '', cultivo: p.cultivoPermanente || '' })).filter(p => p.nombre).sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')); } catch (e) { S.potreros = []; }
@@ -728,7 +728,7 @@ function htmlAhoraInner() {
   const R = xh ? recorteDe(xh) : null, P = R && R.P, tNow = ts || Date.now(), mNow = minChile(tNow), kwp = E.kwp || 420;
   const Z = S._sat10, ultSat = Z && Z.pts.length ? Z.pts[Z.pts.length - 1] : null, satFresco = ultSat && Date.now() - ultSat.fin < 50 * 60000;
   const kcNow = satFresco ? (() => { const cs = csProm(ultSat.fin - Z.paso, ultSat.fin); return cs > 40 ? Math.min(1.2, ultSat.g / cs) : null; })() : (() => { const kh = kcHoras(hoy); return kh ? kh[Math.floor(mNow / 60)] : null; })();
-  const potAhora = P && ghiCS(tNow) > 0 ? Math.min(P.k * ghiCS(tNow) * (kcNow ?? 1), kwp * ghiCS(tNow) * (kcNow ?? 1) / 1000) : null;
+  const solP = ghiCS(tNow) > 0 ? poaDe(tNow, ghiCS(tNow) * (kcNow ?? 1)) : 0, potAhora = P && solP > 0 ? Math.min(P.k * solP, kwp * solP / 1000) : null;
   const enTope = kw != null && kw >= 0.97 * L, pierde = enTope && potAhora != null && potAhora > kw + 1 ? potAhora - kw : 0;
   const cielo = kcNow == null ? '' : kcNow >= 0.85 ? 'despejado' : kcNow >= 0.5 ? 'parcial' : 'nublado';
   const solTxt = satFresco ? `☀️ Sol ahora: <b style="color:#111">${num(ultSat.g, 0)} W/m²</b> · cielo ${cielo} (satélite, ${haceTxt(ultSat.fin)})` : kcNow != null ? `☀️ Cielo ${cielo} (estimado por hora)` : '';
@@ -781,7 +781,7 @@ function htmlFusionAuto() {
   const ult = D.slice(-30), maxK = Math.max(1, ...ult.map(x => x.kwh || 0));
   const barras = ult.length ? `<svg viewBox="0 0 ${ult.length * 12} 64" style="width:100%;height:80px;margin-top:6px" preserveAspectRatio="none">${ult.map((x, i) => { const h = Math.max(1, (x.kwh || 0) / maxK * 58); return `<rect x="${i * 12 + 1}" y="${62 - h}" width="10" height="${h}" rx="2" fill="${x.completo === false ? '#9CCB9A' : '#2E7D32'}"><title>${fCorta(x.id)}: ${num(x.kwh)} kWh</title></rect>`; }).join('')}</svg>
     <div class="hint" style="display:flex;justify-content:space-between"><span>${fCorta(ult[0].id)}</span><span>Generación por día (kWh) · claro = día en curso</span><span>${fCorta(ult[ult.length - 1].id)}</span></div>` : '';
-  const filas = D.slice(-14).reverse().map(x => { const c = climaDe(x.id), p = prDe(x, c); return `<tr><td>${fCorta(x.id)}${x.completo === false ? ' <span class="hint">(en curso)</span>' : ''}</td><td class="n"><b>${num(x.kwh)} kWh</b><div class="hint">${kwp ? num((x.kwh || 0) / kwp, 2) + ' kWh/kWp' : ''}</div></td><td class="n">${x.maxKw != null ? num(x.maxKw, 1) + ' kW' : '–'}${(() => { const r = recorteDe(x); return r && r.min ? `<div class="hint" style="color:#B45309">al tope ${hTxt(r.min)}${r.kwh >= 1 ? ' · −' + num(r.kwh) + ' kWh' : ''}</div>` : x.horaMax ? `<div class="hint">${escA(x.horaMax)}</div>` : ''; })()}</td><td class="n">${c && c.rad != null ? num(c.rad, 1) : '–'}<div class="hint">${c ? (c.nub != null ? num(c.nub) + ' % nubes' : '') + (c.lluvia ? ' · ' + num(c.lluvia, 1) + ' mm' : '') : ''}</div></td><td class="n">${p != null ? `<b style="color:${despejado(c) ? '#1E88E5' : 'inherit'}">${num(p, 1)} %</b>` : '–'}</td></tr>`; }).join('');
+  const filas = D.slice(-14).reverse().map(x => { const c = climaDe(x.id), p = prDe(x, c); return `<tr><td>${fCorta(x.id)}${x.completo === false ? ' <span class="hint">(en curso)</span>' : ''}</td><td class="n"><b>${num(x.kwh)} kWh</b><div class="hint">${kwp ? num((x.kwh || 0) / kwp, 2) + ' kWh/kWp' : ''}</div></td><td class="n">${x.maxKw != null ? num(x.maxKw, 1) + ' kW' : '–'}${(() => { const r = recorteDe(x); return r && r.min ? `<div class="hint" style="color:#B45309">al tope ${hTxt(r.min)}${r.kwh >= 1 ? ' · −' + num(r.kwh) + ' kWh' : ''}</div>` : x.horaMax ? `<div class="hint">${escA(x.horaMax)}</div>` : ''; })()}</td><td class="n">${c && c.rad != null ? num(radSol(c), 1) : '–'}<div class="hint">${c ? (c.nub != null ? num(c.nub) + ' % nubes' : '') + (c.lluvia ? ' · ' + num(c.lluvia, 1) + ' mm' : '') : ''}</div></td><td class="n">${p != null ? `<b style="color:${despejado(c) ? '#1E88E5' : 'inherit'}">${num(p, 1)} %</b>` : '–'}</td></tr>`; }).join('');
   const AC = acumuladoSolar(D), tablaAc = AC.meses.length ? `<h3 style="margin:14px 0 4px;font-size:15px">Acumulado por mes y año</h3><div class="tw"><table><thead><tr><th>Mes</th><th class="n">Generado</th><th class="n">Prom. por día</th><th class="n">kWh/kWp</th><th class="n">Rendimiento</th><th class="n">Recorte</th><th class="n">Acumulado</th></tr></thead><tbody>${AC.meses.slice().reverse().map(f => `<tr><td>${nomMes(f.k)}<div class="hint">${f.n} días</div></td><td class="n"><b>${num(f.kwh)} kWh</b></td><td class="n">${num(f.prom)} kWh<div class="hint">mejor ${num(f.max)}</div></td><td class="n">${f.kwhKwp != null ? num(f.kwhKwp, 1) : '–'}</td><td class="n">${f.pr != null ? num(f.pr, 1) + ' %' : '–'}</td><td class="n">${celdaRec(f)}</td><td class="n">${num(f.acum / 1000, 2)} MWh</td></tr>`).join('')}${AC.anos.map(f => `<tr style="font-weight:800;background:#F1F8E9"><td>Año ${f.k}<div class="hint" style="font-weight:400">${f.n} días</div></td><td class="n">${num(f.kwh)} kWh</td><td class="n">${num(f.prom)} kWh</td><td class="n">${f.kwhKwp != null ? num(f.kwhKwp, 1) : '–'}</td><td class="n">${f.pr != null ? num(f.pr, 1) + ' %' : '–'}</td><td class="n">${celdaRec(f)}</td><td class="n"></td></tr>`).join('')}</tbody></table></div>` : '';
   const su = suciedadSolar(), avSu = su && su.caida >= 7 ? `<div class="hint" style="color:#B45309;font-weight:700">🧽 Posible suciedad: en días despejados los paneles rinden ${num(su.caida, 0)} % menos que su mejor momento (${num(su.ahora, 1)} % vs ${num(su.ref, 1)} %). Si no ha llovido, conviene revisarlos o limpiarlos.</div>` : su ? `<div class="hint">🧽 Limpieza: en días despejados rinden ${num(Math.max(0, su.caida), 0)} % bajo su mejor momento (${su.n} días despejados medidos).</div>` : '';
   return `<div class="panel"><h2>🤖 FusionSolar automático</h2>
@@ -793,7 +793,7 @@ function htmlFusionAuto() {
     ${filas ? `<div class="tw" style="margin-top:8px"><table><thead><tr><th>Día</th><th class="n">Generado</th><th class="n">Potencia máx.</th><th class="n">Sol kWh/m²</th><th class="n">Rendimiento</th></tr></thead><tbody>${filas}</tbody></table></div>` : ''}
     ${tablaAc}
     ${htmlInversores()}
-    <div class="hint" style="margin-top:6px">Lo guarda solo el robot del PC de la oficina, cada hora. "kWh/kWp" = horas de sol a plena potencia. Sol = radiación del día en el campo, medida por satélite (GOES-19, vía Open-Meteo). Rendimiento = (generado + recorte) ÷ (kWp × sol), corregido a 25 °C de panel: si baja en días despejados (en azul) con el mismo sol, los paneles pueden estar sucios. "Al tope" = tiempo con los inversores en su máximo (${num(limiteKw(), 0)} kW); el recorte es la energía estimada que se perdió por ese tope. Al anotar el medidor, el botón «⚡ Del robot» pone solo el total de FusionSolar de esa fecha y hora.</div></div>`;
+    <div class="hint" style="margin-top:6px">Lo guarda solo el robot del PC de la oficina, cada hora. "kWh/kWp" = horas de sol a plena potencia. Sol = radiación del día ${txtPanel()}, medida por satélite (GOES-19, vía Open-Meteo). Rendimiento = (generado + recorte) ÷ (kWp × sol), corregido a 25 °C de panel: si baja en días despejados (en azul) con el mismo sol, los paneles pueden estar sucios. "Al tope" = tiempo con los inversores en su máximo (${num(limiteKw(), 0)} kW); el recorte es la energía estimada que se perdió por ese tope. Al anotar el medidor, el botón «⚡ Del robot» pone solo el total de FusionSolar de esa fecha y hora.</div></div>`;
 }
 
 // ── 🌤️ Clima de cada día y rendimiento (JC, 10-12-2026: "me imagino que día a día guardará registro también de las
@@ -823,6 +823,51 @@ function cosZ(t) {
   const ha = (((18.697374558 + 24.06570982441908 * n) % 24) * 15 + CLIMA_LL[1]) * rad - ra, la = CLIMA_LL[0] * rad;
   return Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(ha);
 }
+
+// ── 📐 Sol sobre los paneles (JC, 12-12-2026: "¿o se puede estimar según el potencial de los paneles, orientación, ángulo?";
+//    "son fijos, miran al norte, la inclinación la tendría que sacar"). Con la inclinación, el rendimiento se calcula con el sol
+//    que cae sobre el plano de los paneles y no sobre el suelo: así no cambia con la época del año (en invierno el sol bajo
+//    llega mucho mejor a un panel inclinado al norte). Radiación del satélite → difusa con Erbs → plano inclinado con cielo
+//    isotrópico y 20 % de reflejo del suelo, cada 10 min dentro de cada hora. ──
+function solVec(t) {
+  const n = t / 86400000 + 2440587.5 - 2451545, rad = Math.PI / 180;
+  const g = ((357.528 + 0.9856003 * n) % 360) * rad, lam = ((280.46 + 0.9856474 * n) % 360 + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * rad, eps = (23.439 - 4e-7 * n) * rad;
+  const dec = Math.asin(Math.sin(eps) * Math.sin(lam)), ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam));
+  const ha = (((18.697374558 + 24.06570982441908 * n) % 24) * 15 + CLIMA_LL[1]) * rad - ra, la = CLIMA_LL[0] * rad;
+  return { e: -Math.cos(dec) * Math.sin(ha), n: Math.cos(la) * Math.sin(dec) - Math.sin(la) * Math.cos(dec) * Math.cos(ha), u: Math.sin(la) * Math.sin(dec) + Math.cos(la) * Math.cos(dec) * Math.cos(ha), doy: n };
+}
+const panelCfg = () => { const c = S.fsCfg || {}; return c.tilt != null && isFinite(c.tilt) ? { tilt: +c.tilt, az: c.az != null ? +c.az : 0 } : null; }; // az: grados desde el norte (0 = norte, 90 = oriente)
+// W/m² sobre el panel a partir de la radiación horizontal (W/m²) en el instante t
+function poaDe(t, ghi, P = panelCfg()) {
+  if (!P) return ghi; const s = solVec(t); if (s.u <= 0.02 || !(ghi > 0)) return 0;
+  const rad = Math.PI / 180, I0 = 1367 * (1 + 0.033 * Math.cos(2 * Math.PI * ((s.doy % 365.25) + 365.25) / 365.25)), kt = Math.min(1, ghi / (I0 * s.u));
+  const fd = kt <= 0.22 ? 1 - 0.09 * kt : kt <= 0.8 ? 0.9511 - 0.1604 * kt + 4.388 * kt ** 2 - 16.638 * kt ** 3 + 12.336 * kt ** 4 : 0.165;
+  const dhi = ghi * fd, dni = Math.min(1100, (ghi - dhi) / s.u), b = P.tilt * rad, a = P.az * rad;
+  const ct = s.e * Math.sin(b) * Math.sin(a) + s.n * Math.sin(b) * Math.cos(a) + s.u * Math.cos(b);
+  return Math.max(0, dni * Math.max(0, ct) + dhi * (1 + Math.cos(b)) / 2 + ghi * 0.2 * (1 - Math.cos(b)) / 2);
+}
+// kWh/m² del día sobre los paneles (con la radiación por hora guardada); sin inclinación anotada = la horizontal
+const _poa = new Map();
+function radSol(c) {
+  if (!c) return null; const P = panelCfg();
+  if (!P || !Array.isArray(c.radH) || c.radH.length !== 24 || !c.dia) return c.rad;
+  const k = `${c.dia}|${P.tilt}|${P.az}|${c.rad}|${c.fuenteRad || ''}`; if (_poa.has(k)) return _poa.get(k);
+  let tot = 0;
+  for (let h = 0; h < 24; h++) {
+    const g = c.radH[h]; if (!(g > 0)) continue;
+    const ts = Array.from({ length: 6 }, (_, j) => tDia(c.dia, h * 60 + j * 10 + 5)), cs = ts.map(ghiCS), sc = cs.reduce((a, v) => a + v, 0);
+    tot += ts.reduce((a, t, j) => a + poaDe(t, sc > 1 ? g * 6 * cs[j] / sc : g, P), 0) / 6;
+  }
+  const r = Math.round(tot / 10) / 100; _poa.set(k, r); return r;
+}
+const txtPanel = () => { const P = panelCfg(); return P ? `sobre los paneles (fijos, ${P.az === 0 ? 'al norte' : 'orientación ' + num(P.az, 0) + '°'}, ${num(P.tilt, 0)}° de inclinación)` : 'horizontal (falta anotar la inclinación de los paneles)'; };
+window.guardarPanelSolar = async function () {
+  const v = parseNum(($('pn-tilt') || {}).value);
+  if (v == null || v < 0 || v > 60) { toast('Anota la inclinación en grados, entre 0 y 60'); return; }
+  const datos = { tilt: v, az: 0, ts: Date.now(), por: (USER && USER.nombre) || '' };
+  try { await setDoc(doc(db, 'energia_fusionsolar', '_config'), datos, { merge: true }); S.fsCfg = { ...(S.fsCfg || {}), ...datos }; _rec.clear(); _poa.clear(); render(); toast('Inclinación guardada: el rendimiento ahora usa el sol sobre los paneles', true); }
+  catch (e) { toast('No se pudo guardar: ' + e.message); }
+};
 const ghiCS = t => { const c = cosZ(t); return c > 0.02 ? 1098 * c * Math.exp(-0.057 / c) : 0; };
 const tzOffMin = t => { const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Santiago', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(t)).map(x => [x.type, x.value])); return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - t) / 60000); };
 const tDia = (dia, min) => { const [y, m, d] = dia.split('-').map(Number), b = Date.UTC(y, m - 1, d) + min * 60000; return b - tzOffMin(b + 4 * 3600000) * 60000; };
@@ -845,7 +890,7 @@ async function satAhora() {
 function potencialDia(x) {
   if (!x || !Array.isArray(x.curva) || x.curva.length < 288) return null;
   const L = limiteKw(), kwp = (S.fsEst && S.fsEst.kwp) || 420, kh = kcHoras(x.id), esHoy = x.id === hoyStr();
-  const e = x.curva.map((_, i) => { const t = tDia(x.id, i * 5), g = ghiCS(t); if (!g) return 0; const f = (esHoy ? kcSat(t) : null) ?? (kh && kh[Math.floor(i / 12)] != null ? kh[Math.floor(i / 12)] : 1); return g * f; });
+  const PC = panelCfg(), e = x.curva.map((_, i) => { const t = tDia(x.id, i * 5), g = ghiCS(t); if (!g) return 0; const f = (esHoy ? kcSat(t) : null) ?? (kh && kh[Math.floor(i / 12)] != null ? kh[Math.floor(i / 12)] : 1); return poaDe(t, g * f, PC); });
   const r = []; x.curva.forEach((p, i) => { if (p != null && p >= 0.15 * L && p <= 0.95 * L && e[i] > 150) r.push(p / e[i]); });
   if (r.length < 6) return null;
   r.sort((a, b) => a - b); const k = r[Math.floor(r.length / 2)];
@@ -853,7 +898,7 @@ function potencialDia(x) {
 }
 function recorteDe(x) {
   if (!x || !Array.isArray(x.curva) || x.curva.length < 288) return null;
-  const c = climaDe(x.id), clave = x.id + '|' + (x.actualizado || x.kwh) + '|' + (c && c.radH ? c.fuenteRad || 1 : 0) + '|' + (x.id === hoyStr() && S._sat10 ? S._sat10.pts.length : 0);
+  const c = climaDe(x.id), clave = x.id + '|' + (x.actualizado || x.kwh) + '|' + (c && c.radH ? c.fuenteRad || 1 : 0) + '|' + (x.id === hoyStr() && S._sat10 ? S._sat10.pts.length : 0) + '|' + ((S.fsCfg && S.fsCfg.tilt) ?? '');
   if (_rec.has(clave)) return _rec.get(clave);
   const L = limiteKw(), P = potencialDia(x); let n = 0, r = 0;
   x.curva.forEach((p, i) => { if (p != null && p >= 0.98 * L) { n++; if (P) r += Math.max(0, P.pot[i] - p) * 5 / 60; } });
@@ -865,7 +910,7 @@ const hTxt = m => m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ' ' + (m % 60) + 
 const fTemp = c => c && c.tCelda != null ? 1 + GAMMA * (c.tCelda - 25) : 1;
 // Lo que pudieron dar los paneles a 25 °C: (generado + recorte) ÷ factor de temperatura
 const genCorr = (x, c) => { const r = recorteDe(x); return ((x.kwh || 0) + (r && r.kwh ? r.kwh : 0)) / fTemp(c); };
-const prDe = (x, c) => { const kwp = S.fsEst && S.fsEst.kwp; if (!(x && c && kwp && c.rad > 0 && x.kwh > 0 && x.completo !== false)) return null; return genCorr(x, c) / (kwp * c.rad) * 100; };
+const prDe = (x, c) => { const kwp = S.fsEst && S.fsEst.kwp, rs = radSol(c); if (!(x && c && kwp && rs > 0 && x.kwh > 0 && x.completo !== false)) return null; return genCorr(x, c) / (kwp * rs) * 100; };
 const despejado = c => c && c.rad >= 6 && (c.nub == null || c.nub <= 35);
 // Fuente de la radiación (JC, 10-12-2026: "que consideraras los datos de radiación o climáticos según la fuente que tú
 // estimes"): radiación MEDIDA POR SATÉLITE (NOAA GOES-19, cada 10 min, ~2 km, vía la API de satélite de Open-Meteo) en vez
@@ -924,7 +969,7 @@ function acumuladoSolar(dias) {
   const kwp = S.fsEst && S.fsEst.kwp, M = {}, A = {};
   dias.forEach(x => { const c = climaDe(x.id);
     const r = recorteDe(x);
-    for (const [K, k] of [[M, x.id.slice(0, 7)], [A, x.id.slice(0, 4)]]) { const o = K[k] = K[k] || { kwh: 0, n: 0, rad: 0, genR: 0, max: 0, rec: 0, recN: 0, min: 0 }; o.kwh += x.kwh || 0; o.n++; o.max = Math.max(o.max, x.kwh || 0); if (r) { o.min += r.min; if (r.kwh != null) { o.rec += r.kwh; o.recN++; } } if (c && c.rad > 0 && x.completo !== false) { o.rad += c.rad; o.genR += genCorr(x, c); } } });
+    for (const [K, k] of [[M, x.id.slice(0, 7)], [A, x.id.slice(0, 4)]]) { const o = K[k] = K[k] || { kwh: 0, n: 0, rad: 0, genR: 0, max: 0, rec: 0, recN: 0, min: 0 }; o.kwh += x.kwh || 0; o.n++; o.max = Math.max(o.max, x.kwh || 0); if (r) { o.min += r.min; if (r.kwh != null) { o.rec += r.kwh; o.recN++; } } const rs = radSol(c); if (rs > 0 && x.completo !== false) { o.rad += rs; o.genR += genCorr(x, c); } } });
   let ac = 0;
   const fila = (k, o) => ({ k, kwh: o.kwh, n: o.n, prom: o.n ? o.kwh / o.n : null, max: o.max, kwhKwp: kwp ? o.kwh / kwp : null, rad: o.rad, pr: kwp && o.rad > 0 ? o.genR / (kwp * o.rad) * 100 : null, rec: o.recN ? o.rec : null, recPct: o.recN ? o.rec / (o.kwh + o.rec) * 100 : null, min: o.min });
   const meses = Object.keys(M).sort().map(k => { const f = fila(k, M[k]); ac += f.kwh; f.acum = ac; return f; });
@@ -1000,11 +1045,11 @@ function htmlVistaInforme(sid, d1, d2) {
     const prs = cl.map(o => prDe(o.x, o.c));
     if (prs.some(v => v != null)) {
       h += secT('📈 Rendimiento de los paneles', 'Cuánto generaron por el sol que hubo (corregido a 25 °C). Si baja en días despejados (azul), pueden estar sucios.');
-      h += svgBarras(cl.map((o, i) => ({ v: prs[i], c: despejado(o.c) ? COLS.desp : COLS.nub, e: dEtq(o.x.id), t: `${fCorta(o.x.id)}: ${prs[i] != null ? num(prs[i], 1) + ' %' : 'sin dato'} · sol ${o.c && o.c.rad != null ? num(o.c.rad, 1) + ' kWh/m²' : '–'}` })), { titulo: 'Rendimiento por día', fmt: v => num(v, 0), ref: sucio ? sucio.ref : 0, refTxt: sucio ? 'mejor momento ' + num(sucio.ref, 0) + ' %' : '' });
+      h += svgBarras(cl.map((o, i) => ({ v: prs[i], c: despejado(o.c) ? COLS.desp : COLS.nub, e: dEtq(o.x.id), t: `${fCorta(o.x.id)}: ${prs[i] != null ? num(prs[i], 1) + ' %' : 'sin dato'} · sol ${o.c && o.c.rad != null ? num(radSol(o.c), 1) + ' kWh/m²' : '–'}` })), { titulo: 'Rendimiento por día', fmt: v => num(v, 0), ref: sucio ? sucio.ref : 0, refTxt: sucio ? 'mejor momento ' + num(sucio.ref, 0) + ' %' : '' });
       h += leyendaS([[COLS.desp, 'Día despejado'], [COLS.nub, 'Día nublado'], sucio ? ['ref', 'Mejor momento ' + num(sucio.ref, 0) + ' %'] : null]);
     }
     // Los números de cada día
-    h += `<div class="tw" style="margin-top:6px"><table class="tinf"><thead><tr><th>Día</th><th class="n">Generado<div class="hint">kWh</div></th><th class="n">Recorte<div class="hint">kWh</div></th><th class="n">Sol<div class="hint">kWh/m²</div></th><th class="n">Rendim.</th></tr></thead><tbody>${cl.slice().reverse().map(({ x, c }) => { const r = recorteDe(x), p = prDe(x, c); return `<tr><td style="white-space:nowrap">${DSEM[new Date(x.id + 'T12:00:00').getDay()]} ${dEtq(x.id)}${x.completo === false ? '<div class="hint">en curso</div>' : ''}</td><td class="n"><b>${num(x.kwh)}</b></td><td class="n">${r && r.kwh >= 1 ? num(r.kwh) : '–'}${r && r.min ? '<div class="hint">' + hTxt(r.min) + '</div>' : ''}</td><td class="n">${c && c.rad != null ? num(c.rad, 1) : '–'}${c ? `<div class="hint" style="white-space:nowrap">${c.nub != null ? '☁️' + num(c.nub) + '%' : ''}${c.tmax != null ? ' ' + num(c.tmax, 0) + '°' : ''}</div>${c.lluvia ? `<div class="hint">💧${num(c.lluvia, 1)} mm</div>` : ''}` : ''}</td><td class="n">${p != null ? `<b style="color:${despejado(c) ? COLS.desp : 'inherit'}">${num(p, 0)} %</b>` : '–'}</td></tr>`; }).join('')}
+    h += `<div class="tw" style="margin-top:6px"><table class="tinf"><thead><tr><th>Día</th><th class="n">Generado<div class="hint">kWh</div></th><th class="n">Recorte<div class="hint">kWh</div></th><th class="n">Sol<div class="hint">kWh/m²</div></th><th class="n">Rendim.</th></tr></thead><tbody>${cl.slice().reverse().map(({ x, c }) => { const r = recorteDe(x), p = prDe(x, c); return `<tr><td style="white-space:nowrap">${DSEM[new Date(x.id + 'T12:00:00').getDay()]} ${dEtq(x.id)}${x.completo === false ? '<div class="hint">en curso</div>' : ''}</td><td class="n"><b>${num(x.kwh)}</b></td><td class="n">${r && r.kwh >= 1 ? num(r.kwh) : '–'}${r && r.min ? '<div class="hint">' + hTxt(r.min) + '</div>' : ''}</td><td class="n">${c && c.rad != null ? num(radSol(c), 1) : '–'}${c ? `<div class="hint" style="white-space:nowrap">${c.nub != null ? '☁️' + num(c.nub) + '%' : ''}${c.tmax != null ? ' ' + num(c.tmax, 0) + '°' : ''}</div>${c.lluvia ? `<div class="hint">💧${num(c.lluvia, 1)} mm</div>` : ''}` : ''}</td><td class="n">${p != null ? `<b style="color:${despejado(c) ? COLS.desp : 'inherit'}">${num(p, 0)} %</b>` : '–'}</td></tr>`; }).join('')}
       <tr style="font-weight:800;background:#F1F8E9"><td>Total</td><td class="n">${num(tot)}</td><td class="n">${recN ? num(recKwh) : '–'}</td><td class="n">${radTot > 0 ? num(radTot, 1) : '–'}</td><td class="n">${prPer != null ? num(prPer, 0) + ' %' : '–'}</td></tr></tbody></table></div>`;
     // Por hora
     if (compl.length) {
@@ -1037,7 +1082,7 @@ function htmlVistaInforme(sid, d1, d2) {
   }
   const recM = f => f.rec != null && f.min ? num(f.rec) + `<div class="hint">${num(f.recPct, 1)} %</div>` : '–';
   if (AC.meses.length) h += `${AC.meses.length > 1 ? '' : secT('🗓️ Por mes')}<div class="tw" style="margin-top:6px"><table class="tinf"><thead><tr><th>Mes</th><th class="n">Generado<div class="hint">kWh</div></th><th class="n">Por día<div class="hint">kWh</div></th><th class="n">Rendim.</th><th class="n">Recorte<div class="hint">kWh</div></th></tr></thead><tbody>${AC.meses.slice().reverse().map(f => `<tr><td style="white-space:nowrap">${nomMes(f.k)}<div class="hint">${f.n} días</div></td><td class="n"><b>${num(f.kwh)}</b></td><td class="n">${num(f.prom)}</td><td class="n">${f.pr != null ? num(f.pr, 0) + ' %' : '–'}</td><td class="n">${recM(f)}</td></tr>`).join('')}${AC.anos.map(f => `<tr style="font-weight:800;background:#F1F8E9"><td>Año ${f.k}</td><td class="n">${num(f.kwh)}</td><td class="n">${num(f.prom)}</td><td class="n">${f.pr != null ? num(f.pr, 0) + ' %' : '–'}</td><td class="n">${recM(f)}</td></tr>`).join('')}</tbody></table></div>`;
-  h += `<div class="hint" style="margin-top:8px">Sol: radiación medida por satélite (GOES-19) en el punto del campo; si no está, la estimada por el modelo de Open-Meteo. Rendimiento = (generado + recorte) ÷ (${num(kwp || 0, 0)} kWp × sol), corregido a 25 °C de panel. Toca o pasa el dedo sobre las barras para ver el detalle.</div>`;
+  h += `<div class="hint" style="margin-top:8px">Sol: radiación ${txtPanel()}, medida por satélite (GOES-19) en el punto del campo; si no está, la estimada por el modelo de Open-Meteo. Rendimiento = (generado + recorte) ÷ (${num(kwp || 0, 0)} kWp × sol), corregido a 25 °C de panel. Toca o pasa el dedo sobre las barras para ver el detalle.</div>`;
   return h;
 }
 window.rangoSolar = function (tipo, sid) {
@@ -1078,7 +1123,7 @@ function calcPeriodo(sid, d1, d2) {
   const orden = compl.slice().sort((a, b) => (b.kwh || 0) - (a.kwh || 0)), mejor = orden[0], peor = orden[orden.length - 1];
   const maxP = dias.reduce((m, x) => (x.maxKw || 0) > (m ? m.maxKw : -1) ? x : m, null);
   const cl = dias.map(x => ({ x, c: climaDe(x.id) })), conCl = cl.filter(o => o.c && o.c.rad != null && o.x.completo !== false);
-  const radTot = conCl.reduce((a, o) => a + o.c.rad, 0), genCl = conCl.reduce((a, o) => a + genCorr(o.x, o.c), 0), prPer = kwp && radTot > 0 ? genCl / (kwp * radTot) * 100 : null;
+  const radTot = conCl.reduce((a, o) => a + radSol(o.c), 0), genCl = conCl.reduce((a, o) => a + genCorr(o.x, o.c), 0), prPer = kwp && radTot > 0 ? genCl / (kwp * radTot) * 100 : null;
   const F = filasSolar(sid).filter(r => r.a && r.a.fecha >= d1 && r.l.fecha <= d2), pr = preciosSolar(s);
   const sumF = k => F.reduce((a, r) => a + (r[k] || 0), 0), Fa = F.filter(r => r.auto != null);
   const gA = Fa.reduce((a, r) => a + r.gen, 0), aA = Fa.reduce((a, r) => a + r.auto, 0), cA = Fa.reduce((a, r) => a + (r.cons || 0), 0);
@@ -1154,7 +1199,7 @@ window.informeSolar = async function (sid) {
       // 5. Tabla diaria
       sec('Detalle de cada día');
       tabla(['Día', 'Generado kWh', 'kWh/kWp', 'Potencia máx.', 'Recorte kWh', 'Radiación kWh/m2', 'Nubes', 'Lluvia mm', 'T° máx.', 'PR %'],
-        cl.map(({ x, c }, i) => [`${DSEM[new Date(x.id + 'T12:00:00').getDay()]} ${fCorta(x.id)}${x.completo === false ? ' (en curso)' : ''}`, num(x.kwh), kwp ? num((x.kwh || 0) / kwp, 2) : '–', x.maxKw != null ? `${num(x.maxKw, 1)} kW${x.horaMax ? ' ' + x.horaMax : ''}` : '–', recs[i] ? (recs[i].kwh != null ? num(recs[i].kwh) : '–') + (recs[i].min ? ' (' + hTxt(recs[i].min) + ')' : '') : '–', c && c.rad != null ? num(c.rad, 2) : '–', c && c.nub != null ? num(c.nub) + ' %' : '–', c && c.lluvia != null ? num(c.lluvia, 1) : '–', c && c.tmax != null ? num(c.tmax, 1) + '°' : '–', prDe(x, c) != null ? num(prDe(x, c), 1) : '–'])
+        cl.map(({ x, c }, i) => [`${DSEM[new Date(x.id + 'T12:00:00').getDay()]} ${fCorta(x.id)}${x.completo === false ? ' (en curso)' : ''}`, num(x.kwh), kwp ? num((x.kwh || 0) / kwp, 2) : '–', x.maxKw != null ? `${num(x.maxKw, 1)} kW${x.horaMax ? ' ' + x.horaMax : ''}` : '–', recs[i] ? (recs[i].kwh != null ? num(recs[i].kwh) : '–') + (recs[i].min ? ' (' + hTxt(recs[i].min) + ')' : '') : '–', c && c.rad != null ? num(radSol(c), 2) : '–', c && c.nub != null ? num(c.nub) + ' %' : '–', c && c.lluvia != null ? num(c.lluvia, 1) : '–', c && c.tmax != null ? num(c.tmax, 1) + '°' : '–', prDe(x, c) != null ? num(prDe(x, c), 1) : '–'])
           .concat([[{ content: 'Período', styles: { fontStyle: 'bold' } }, { content: num(tot), styles: { fontStyle: 'bold' } }, prom != null && kwp ? num(prom / kwp, 2) : '', maxP ? num(maxP.maxKw, 1) + ' kW' : '', recN ? num(recKwh) : '', radTot > 0 ? num(radTot, 1) : '', '', num(cl.reduce((a, o) => a + (o.c && o.c.lluvia || 0), 0), 1), '', prPer != null ? num(prPer, 1) : '']]),
         { columnStyles: der([1, 2, 3, 4, 5, 6, 7, 8, 9]), styles: { font: 'helvetica', fontSize: 7.2, cellPadding: 2.2, lineColor: [226, 226, 226], lineWidth: 0.4, textColor: 25 } });
       // Acumulado por mes y año (del período) y desde la conexión
@@ -1301,6 +1346,9 @@ function htmlTableroInner(sid) {
   g += secT('🧽 ¿Están limpios los paneles?', 'Compara el rendimiento de los días despejados con lo mejor que han hecho.');
   g += su ? svgLimpieza(su.caida) + `<div class="hint" style="text-align:center">Ahora rinden <b style="color:#111">${num(su.ahora, 1)} %</b> · su mejor momento <b style="color:#111">${num(su.ref, 1)} %</b> · ${su.caida >= 7 ? '<b style="color:#B45309">conviene lavarlos</b>' : 'no hace falta lavar'}</div>`
     : `<div class="hint">Todavía no hay suficientes días despejados para comparar (${nDesp} de 6). Mientras, mira el gráfico de abajo: las barras azules deberían mantenerse parejas.</div>`;
+  const PCf = panelCfg();
+  g += `<div class="hint" style="margin:6px 0;${PCf ? '' : 'padding:8px;border-radius:8px;background:#FFF7ED;border:1px solid #FED7AA'}">📐 ${PCf ? `Rendimiento calculado con el sol sobre los paneles: fijos, al norte, ${num(PCf.tilt, 0)}° de inclinación.` : '<b style="color:#B45309">Anota la inclinación de los paneles</b> para que el rendimiento no cambie con la época del año (por ahora usa el sol sobre suelo plano).'}
+    <div style="display:flex;gap:6px;align-items:center;margin-top:4px;flex-wrap:wrap">Inclinación <input id="pn-tilt" type="text" inputmode="decimal" style="width:64px;padding:4px 6px" value="${PCf ? String(PCf.tilt).replace('.', ',') : ''}" placeholder="°">° · fijos, mirando al norte <button class="btn" style="width:auto;padding:4px 10px" onclick="guardarPanelSolar()">Guardar</button></div></div>`;
   if (prs.some(v => v != null)) {
     g += svgBarras(U.map((x, i) => ({ v: prs[i], c: despejado(cl[i]) ? COLS.desp : COLS.nub, e: dEtq(x.id), t: `${fCorta(x.id)}: ${prs[i] != null ? num(prs[i], 1) + ' %' : 'sin dato'}` })), { titulo: 'Rendimiento de los últimos 14 días', ref: su ? su.ref : null, alto: 130, fmt: v => num(v, 0) });
     g += leyendaS([[COLS.desp, 'Rendimiento día despejado (%)'], [COLS.nub, 'Día nublado'], su ? ['ref', 'Mejor momento ' + num(su.ref, 0) + ' %'] : null]);
@@ -1313,7 +1361,7 @@ function htmlTableroInner(sid) {
     <button class="btn" style="margin-top:10px" onclick="document.getElementById('solar-informe').scrollIntoView({ behavior: 'smooth' })">📊 Ver el informe completo ↓</button>`;
 }
 const htmlTableroSolar = sid => (S.fsEst || (S.fsDias || []).length) ? `<div class="panel" id="solar-tablero">${htmlTableroInner(sid)}</div>` : '';
-const actTablero = () => { const el = $('solar-tablero'); if (el && S.solarSum) el.innerHTML = htmlTableroInner(S.solarSum); };
+const actTablero = () => { const el = $('solar-tablero'); if (!el || !S.solarSum) return; const inp = $('pn-tilt'); if (inp && document.activeElement === inp) return; const v = inp ? inp.value : null; el.innerHTML = htmlTableroInner(S.solarSum); if (v != null && $('pn-tilt')) $('pn-tilt').value = v; };
 function rSolar() {
   const SS = sumsSolar();
   if (!SS.length) {
