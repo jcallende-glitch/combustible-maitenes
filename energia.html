@@ -1233,7 +1233,7 @@ window.informeSolar = async function (sid) {
     sec('Ahorro estimado');
     tabla(['Concepto', 'kWh', 'Precio $/kWh (neto)', 'Monto'], [
       ['Autoconsumo (energía que no se compró)', num(aA), pr.ret != null ? num(pr.ret, 1) + (pr.retMano ? ' (a mano)' : pr.b ? ` (boleta ${mesTxt(pr.b.mes)})` : '') : 'falta', $A != null ? pesos($A) : '–'],
-      ['Inyección (lo que paga Copelec)', num(sumF('iny')), pr.iny != null ? num(pr.iny, 1) + (pr.inyEst ? ' (estimado de Renergy)' : '') : 'falta (de la primera boleta con inyección)', $I != null ? pesos($I) : '–'],
+      ['Inyección (lo que paga Copelec)', num(sumF('iny')), pr.iny != null ? num(pr.iny, 1) + (pr.inyEst ? ' (' + pr.inyTxt + ')' : '') : 'falta (de la primera boleta con inyección)', $I != null ? pesos($I) : '–'],
       [{ content: 'Total', styles: { fontStyle: 'bold' } }, '', '', { content: $A != null || $I != null ? pesos(($A || 0) + ($I || 0)) : '–', styles: { fontStyle: 'bold' } }]], { columnStyles: der([1, 2, 3]) });
     // 8. Cómo se calcula
     sec('Cómo se calcula');
@@ -1255,10 +1255,15 @@ function precioBoletaSolar(sid) {
   const d = desglose(f), v = (d.energia || 0) + (d.transporte || 0) + (d.noafecto || 0), p = v > 0 ? v / f.consumoKwh : precioKwh(f);
   return p ? { p, mes: f.mes, soloEnergia: !(v > 0) } : null;
 }
-const INY_RENERGY = 73.5; // $/kWh inyectado que estimó Renergy en su propuesta (07-04-2026), hasta tener la primera boleta con inyección
+// Precio de la energía inyectada (net billing, art. 149 bis DFL 4): Copelec, "Tarifas de suministro eléctrico, Decreto 8T", a contar
+// del 01-08-2026, $/kWh neto (no afecto a IVA). JC lo descargó de copelec.cl el 12-12-2026. Media tensión = opciones AT; la planta
+// inyecta en 13,2 kV. Se elige por la tarifa y la comuna de la dirección del suministro; si JC anota otro precio, manda el suyo.
+const INY_COPELEC = { desde: '2026-08-01', doc: 'Copelec, tarifas Decreto 8T desde el 01-08-2026', AT: { def: 85.709, bulnes: 79.988, ranquil: 76.332 }, BT: { def: 92.899, bulnes: 86.699, ranquil: 82.736 } };
+const inyCopelec = s => { const t = /^\s*bt/i.test((s && s.tarifa) || '') ? 'BT' : 'AT', d = normNom((s && s.direccion) || ''), c = /\bbulnes\b/.test(d) ? 'bulnes' : /\branquil\b/.test(d) ? 'ranquil' : 'def'; return { p: INY_COPELEC[t][c], t, c, txt: `tarifa de inyección Copelec ${t}${c === 'def' ? '' : ' ' + (c === 'bulnes' ? 'Bulnes' : 'Ránquil')} desde el 01-08-2026` }; };
 function preciosSolar(s) {
   const P = s.precioSolar || {}, b = precioBoletaSolar(s.id);
-  return { ret: P.ret != null ? P.ret : b ? b.p : null, iny: P.iny != null ? P.iny : INY_RENERGY, inyEst: P.iny == null, b, retMano: P.ret != null };
+  const ic = inyCopelec(s);
+  return { ret: P.ret != null ? P.ret : b ? b.p : null, iny: P.iny != null ? P.iny : ic.p, inyEst: P.iny == null, inyTxt: P.iny != null ? 'anotado' : ic.txt, b, retMano: P.ret != null };
 }
 const ahorroFila = (r, pr) => ({ a: r.auto != null && pr.ret != null ? r.auto * pr.ret : null, i: r.iny != null && pr.iny != null ? r.iny * pr.iny : null });
 window.guardarPreciosSolar = async function (sid) {
@@ -1278,7 +1283,7 @@ function htmlAhorroSolar(s, F) {
       <div class="panel" style="margin:0"><div class="hint">Por inyección</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${$I != null ? pesos($I) : '–'}</div><div class="hint">${num(kI)} kWh × ${pr.iny != null ? '$' + num(pr.iny, 1) : 'falta el precio'}</div></div>
       <div class="panel" style="margin:0"><div class="hint">Total en ${num(dias, 1)} días</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${$A != null || $I != null ? pesos(tot) : '–'}</div><div class="hint">${dias > 0 && ($A != null || $I != null) ? `≈ ${pesos(tot / dias)} por día · ≈ ${pesos(tot / dias * 30)} en 30 días con el sol de estos días` : ''}</div></div></div>
     <div class="grid"><div class="field"><label>Lo que te ahorras por kWh usado del sol ($/kWh neto)</label><input type="text" id="so-pret" inputmode="decimal" value="${fmtP(pr.retMano ? pr.ret : null)}" placeholder="${pr.b ? fmtP(pr.b.p) + ' (boleta ' + mesTxt(pr.b.mes) + ')' : 'de la boleta'}"></div>
-      <div class="field"><label>Lo que te paga Copelec por kWh inyectado ($/kWh neto)</label><input type="text" id="so-piny" inputmode="decimal" value="${fmtP(pr.inyEst ? null : pr.iny)}" placeholder="${pr.inyEst ? '73,5 (estimado de Renergy)' : 'de la boleta con inyección'}"></div></div>
+      <div class="field"><label>Lo que te paga Copelec por kWh inyectado ($/kWh neto)</label><input type="text" id="so-piny" inputmode="decimal" value="${fmtP(pr.inyEst ? null : pr.iny)}" placeholder="${pr.inyEst ? num(pr.iny, 3) + ' (' + pr.inyTxt + ')' : 'de la boleta con inyección'}"></div></div>
     <button class="btn" onclick="guardarPreciosSolar('${s.id}')">Guardar precios</button>
     <div class="hint" style="margin-top:6px">${pr.b && !pr.retMano ? `El precio por kWh usado sale de la boleta de ${mesTxt(pr.b.mes)}: ${pr.b.soloEnergia ? 'todo el neto' : '«electricidad consumida» + «transporte» + «servicio público» y «fondo de estabilización»'} ÷ kWh${pr.b.soloEnergia ? '' : ' (todo lo que se cobra por kWh y deja de pagarse por cada kWh que no se compra; no el cargo fijo, la demanda ni el factor de potencia)'}. ` : ''}La inyección se paga más barata que la energía que compras (es el precio de la energía sin la distribución): pon el valor de la primera boleta con inyección (monto de «energía inyectada» ÷ kWh). No incluye la demanda (potencia), que depende del máximo de cada mes. Es una estimación interna; la boleta de Copelec manda.</div></div>`;
 }
@@ -1400,7 +1405,7 @@ function htmlMesesAhorro(sid) {
       <td class="n">${pesos(x.cuota)}${x.enCurso && x.cuota ? `<div class="hint">${x.dHasta} días</div>` : ''}</td>
       <td class="n" style="font-weight:700;${col(x.dif)}">${pesos(x.dif)}</td></tr>`).join('')}
     <tr style="font-weight:800;background:#F1F8E9"><td>Total<div class="hint">${num(T.gen)} kWh</div></td><td class="n">${pesos(T.ah)}<div class="hint">Renergy: ${pesos(T.ren)}</div></td><td class="n">${pesos(T.cuota)}</td><td class="n" style="${col(T.ah - T.cuota)}">${pesos(T.ah - T.cuota)}</td></tr></tbody></table></div>
-    <div class="hint" style="margin-top:4px">Ahorro = kWh usados en el campo × ${pr.ret != null ? '$' + num(pr.ret, 1) : '(falta el precio)'} + kWh inyectados × $${num(pr.iny, 1)}${pr.inyEst ? ' (lo que estimó Renergy, hasta la primera boleta con inyección)' : ''}; neto, sin IVA. El % en el campo sale de las lecturas del medidor de Copelec de ese mes${M.some(x => !x.medidor) ? ' (* sin lecturas en el mes: se usa el % de todas las lecturas)' : ''}. "Renergy" es el ahorro que estimó en su propuesta para ese mes (proporcional a los días si el mes va en curso). La cuota sube cada año con el 50 % del IPC, máximo 2 %.</div>`;
+    <div class="hint" style="margin-top:4px">Ahorro = kWh usados en el campo × ${pr.ret != null ? '$' + num(pr.ret, 1) : '(falta el precio)'} + kWh inyectados × $${num(pr.iny, 1)} (${pr.inyEst ? pr.inyTxt : 'precio anotado'}); neto, sin IVA. El % en el campo sale de las lecturas del medidor de Copelec de ese mes${M.some(x => !x.medidor) ? ' (* sin lecturas en el mes: se usa el % de todas las lecturas)' : ''}. "Renergy" es el ahorro que estimó en su propuesta para ese mes (proporcional a los días si el mes va en curso). La cuota sube cada año con el 50 % del IPC, máximo 2 %.</div>`;
   return h;
 }
 function htmlTableroInner(sid) {
