@@ -18764,7 +18764,7 @@ window.cxpGuardarVariasInv = async function() {
 // facturas por pagar (crea el pago con desdeBanco) o con una cuenta contable.
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
 let bancoIaEstInv = null, bancoIaProcInv = false;
-let bancoMovsInv = null, bancoSubInv = false, bancoErrInv = '', bancoMesInv = '', bancoFiltroInv = 'pend', bancoReglasInv = [], bancoAliasMapInv = {}, bancoBuscaInv = '';
+let bancoMovsInv = null, bancoSubInv = false, bancoErrInv = '', bancoMesInv = '', bancoFiltroInv = 'pagos', bancoReglasInv = [], bancoAliasMapInv = {}, bancoBuscaInv = '';
 const bancoActivoInv = () => { const t = document.getElementById('tc-cont-banco'); return !!(t && t.classList.contains('active')); };
 function refrescarContBancoInv() {
   const act = id => { const t = document.getElementById(id); return !!(t && t.classList.contains('active')); };
@@ -18793,6 +18793,73 @@ const BANCO_CAMPOS = {
   abono: ['abono', 'credito', 'deposito', 'haber', 'ingreso'], monto: ['monto', 'importe', 'valor'], saldo: ['saldo'], suc: ['sucursal', 'canal', 'oficina'],
   coment: ['comentario', 'mensaje', 'referencia', 'observacion', 'glosa adicional', 'motivo']
 };
+// Detalle de transferencias: trae el RUT y el nombre del destinatario y el mensaje; se une a su cargo en la cartola
+const BANCO_TRANSF = {
+  rut: ['rut destinatario', 'rut del destinatario', 'rut beneficiario', 'rut destino', 'rut'],
+  nombre: ['nombre destinatario', 'nombre del destinatario', 'nombre beneficiario', 'destinatario', 'beneficiario', 'nombre destino', 'razon social', 'nombre'],
+  monto: ['monto transferido', 'monto', 'importe', 'valor', 'total'],
+  fecha: ['fecha transferencia', 'fecha de transferencia', 'fecha operacion', 'fecha'],
+  mensaje: ['mensaje', 'comentario', 'glosa', 'motivo', 'referencia', 'asunto', 'descripcion', 'detalle'],
+  banco: ['banco destino', 'banco destinatario', 'banco'],
+  estado: ['estado'],
+  nro: ['n operacion', 'numero operacion', 'n de operacion', 'operacion', 'n transferencia', 'n comprobante', 'comprobante', 'codigo', 'folio']
+};
+function bancoDetectarTransfInv(hojas) {
+  let mejor = null;
+  hojas.forEach((filas, h) => {
+    for (let r = 0; r < Math.min(filas.length, 80); r++) {
+      const cel = (filas[r] || []).map(c => normNom(String(c == null ? '' : c)));
+      if (cel.some(c => c === 'saldo' || c.startsWith('saldo '))) continue; // eso es una cartola
+      const usado = new Set(), col = {};
+      ['rut', 'nombre', 'monto', 'fecha', 'mensaje', 'banco', 'estado', 'nro'].forEach(k => {
+        col[k] = -1;
+        for (const p of BANCO_TRANSF[k]) {
+          const i = cel.findIndex((c, j) => c && !usado.has(j) && c.length <= 40 && !/\borigen\b|\bcargo\b|\bcuenta\b|\bcorreo\b|\bemail\b/.test(c) && (c === p || (p.includes(' ') ? c.includes(p) : c.split(' ').includes(p))));
+          if (i >= 0) { col[k] = i; usado.add(i); break; }
+        }
+      });
+      if (col.rut < 0 || col.monto < 0 || col.fecha < 0) continue;
+      const pts = Object.values(col).filter(i => i >= 0).length;
+      if (!mejor || pts > mejor.pts) mejor = { hoja: h, fila: r, col, pts };
+    }
+  });
+  return mejor;
+}
+function bancoExtraerTransfInv(filas, det) {
+  const c = det.col, out = [], txt = (f, i) => i >= 0 ? String(f[i] == null ? '' : f[i]).trim().replace(/\s+/g, ' ') : '';
+  for (let r = det.fila + 1; r < filas.length; r++) {
+    const f = filas[r] || [], fecha = bancoFechaInv(f[c.fecha]); if (!fecha) continue;
+    const monto = Math.round(Math.abs(bancoMontoInv(f[c.monto]) || 0)); if (!monto) continue;
+    if (/rechaz|anulad|fallid|revers|cancelad|devuelt|no realizad|error/.test(normNom(txt(f, c.estado)))) continue;
+    out.push({ fecha, monto, rut: normRutDte(txt(f, c.rut)), nombre: txt(f, c.nombre).slice(0, 80), mensaje: txt(f, c.mensaje).slice(0, 160), banco: txt(f, c.banco).slice(0, 40), nro: txt(f, c.nro).replace(/^0+(?=\d)/, '').slice(0, 30) });
+  }
+  return out;
+}
+function bancoIdsTransfInv(ts) {
+  const occ = {};
+  return ts.map(x => { const base = [x.fecha, x.monto, rutCuerpoInv(x.rut), x.nro, normNom(x.mensaje).replace(/\s+/g, '').slice(0, 40)].join('|'); const n = occ[base] = (occ[base] || 0) + 1; return 't' + x.fecha.replace(/-/g, '') + '_' + hashBancoInv(base + '#' + n); });
+}
+// Cargo de la cartola que corresponde a una transferencia: mismo monto, de 1 día antes a 4 días después
+const calzaTransfMovInv = (m, monto, fecha) => Math.abs((m.cargo || 0) - monto) <= 1 && (dd => dd >= -1 && dd <= 4)(diasBancoInv(m.fecha, fecha));
+async function bancoGuardarTransfInv(nombre, ts0) {
+  if (!ts0.length) { toast('No encontré transferencias en ' + nombre + '. Mándale el archivo a Claude para ajustar la lectura.', false); return; }
+  const ids = bancoIdsTransfInv(ts0), movs = bancoMovsInv || [], ya = new Set(movs.map(m => m.transfId).filter(Boolean)), ts = Date.now();
+  const nuevas = ts0.map((x, i) => ({ ...x, id: ids[i] })).filter(x => !ya.has(x.id));
+  const libres = movs.filter(m => m.cargo && !m.transf && m.fuente !== 'transf'), usados = new Set();
+  let lote = writeBatch(dbInv), n = 0, unidas = 0, solas = 0;
+  for (const x of nuevas) {
+    const transf = { fecha: x.fecha, rut: x.rut, nombre: x.nombre, mensaje: x.mensaje, banco: x.banco, nro: x.nro, archivo: nombre };
+    const m = libres.filter(m => !usados.has(m.id) && calzaTransfMovInv(m, x.monto, x.fecha)).sort((a, b) => Math.abs(diasBancoInv(a.fecha, x.fecha)) - Math.abs(diasBancoInv(b.fecha, x.fecha)))[0];
+    if (m) { usados.add(m.id); lote.update(doc(dbInv, 'banco_movs', m.id), { transf, transfId: x.id }); unidas++; }
+    else { lote.set(doc(dbInv, 'banco_movs', x.id), { fecha: x.fecha, glosa: 'Transferencia a ' + (x.nombre || rutFmtDte(x.rut)), nro: x.nro, cargo: x.monto, abono: 0, saldo: null, ord: 0, fuente: 'transf', transf, transfId: x.id, archivo: nombre, subido: ts, por: currentUser || '' }); solas++; }
+    n++; if (n % 400 === 0) { await lote.commit(); lote = writeBatch(dbInv); }
+  }
+  if (n % 400) await lote.commit();
+  const rep = ts0.length - nuevas.length;
+  bancoMesInv = ts0.map(x => x.fecha).sort().pop().slice(0, 7); bancoFiltroInv = 'pagos';
+  toast(`✓ ${nombre}: ${nuevas.length} transferencia${nuevas.length === 1 ? '' : 's'} nueva${nuevas.length === 1 ? '' : 's'}${unidas ? ` · ${unidas} unida${unidas === 1 ? '' : 's'} a su cargo de la cartola` : ''}${solas ? ` · ${solas} todavía sin cartola` : ''}${rep ? ` · ${rep} ya estaba${rep === 1 ? '' : 'n'}` : ''}`, true, 6000);
+  renderBancoInv();
+}
 const padBanco = n => String(n).padStart(2, '0');
 function bancoMontoInv(v) {
   if (v == null || v === '') return null;
@@ -18876,6 +18943,7 @@ window.bancoSubirInv = async function(inp) {
     let hojas; try { hojas = await bancoLeerArchivoInv(file); } catch (e) { toast('No pude leer ' + file.name + ': ' + e.message, false); continue; }
     let det = null;
     try { const g = JSON.parse(localStorage.getItem('bancoMapeo') || 'null'); if (g && hojas[g.hoja] && JSON.stringify((hojas[g.hoja][g.fila] || []).map(String)) === g.firma) det = g; } catch (e) {}
+    if (!det) { const dt = bancoDetectarTransfInv(hojas); if (dt) { await bancoGuardarTransfInv(file.name, bancoExtraerTransfInv(hojas[dt.hoja], dt)); continue; } }
     det = det || bancoDetectarInv(hojas);
     if (!det) { bancoMapeoInv(file.name, hojas); return; }
     await bancoGuardarMovsInv(file.name, bancoExtraerInv(hojas[det.hoja], det));
@@ -18883,13 +18951,21 @@ window.bancoSubirInv = async function(inp) {
 };
 async function bancoGuardarMovsInv(nombre, movs) {
   if (!movs.length) { toast('No encontré movimientos en ' + nombre + '. Mándale el archivo a Claude para ajustar la lectura.', false); return; }
-  const ids = bancoIdsInv(movs), exist = new Set((bancoMovsInv || []).map(m => m.id)), ts = Date.now();
+  const ids = bancoIdsInv(movs), exist = new Set((bancoMovsInv || []).flatMap(m => [m.id, m.idCartola].filter(Boolean))), ts = Date.now();
   const nuevos = movs.map((m, i) => ({ ...m, id: ids[i] })).filter(m => !exist.has(m.id));
-  const mismos = new Set((bancoMovsInv || []).map(x => x.fecha + '|' + x.cargo + '|' + x.abono));
-  let lote = writeBatch(dbInv), n = 0, auto = 0;
+  const mismos = new Set((bancoMovsInv || []).filter(x => x.fuente !== 'transf').map(x => x.fecha + '|' + x.cargo + '|' + x.abono));
+  const soloTransf = (bancoMovsInv || []).filter(x => x.fuente === 'transf' && !x.idCartola), usadosT = new Set();
+  let lote = writeBatch(dbInv), n = 0, auto = 0, unidas = 0;
   for (const m of nuevos) {
+    const t = m.cargo ? soloTransf.filter(x => !usadosT.has(x.id) && calzaTransfMovInv(m, x.cargo, (x.transf && x.transf.fecha) || x.fecha)).sort((a, b) => Math.abs(diasBancoInv(m.fecha, a.fecha)) - Math.abs(diasBancoInv(m.fecha, b.fecha)))[0] : null;
+    if (t) {
+      usadosT.add(t.id); unidas++;
+      lote.update(doc(dbInv, 'banco_movs', t.id), { idCartola: m.id, fecha: m.fecha, glosa: m.glosa, nro: m.nro || t.nro || '', saldo: m.saldo, suc: m.suc, ord: m.ord, archivo: nombre, subido: ts, ...(m.coment ? { coment: m.coment } : {}) });
+      n++; if (n % 400 === 0) { await lote.commit(); lote = writeBatch(dbInv); }
+      continue;
+    }
     const regla = bancoReglaParaInv(m);
-    const d = { fecha: m.fecha, glosa: m.glosa, nro: m.nro, cargo: m.cargo, abono: m.abono, saldo: m.saldo, suc: m.suc, ord: m.ord, archivo: nombre, subido: ts, por: currentUser || '' };
+    const d = { fecha: m.fecha, glosa: m.glosa, nro: m.nro, cargo: m.cargo, abono: m.abono, saldo: m.saldo, suc: m.suc, ord: m.ord, archivo: nombre, subido: ts, por: currentUser || '', ...(m.coment ? { coment: m.coment } : {}) };
     if (mismos.has(m.fecha + '|' + m.cargo + '|' + m.abono)) d.dudaRep = true; // misma fecha y monto que uno ya subido, con otra glosa
     if (regla) { d.conc = { tipo: 'cuenta', cuenta: regla.cuenta, nombreCuenta: regla.nombre || '', nota: regla.nota || '', regla: regla.txt, auto: true, ts, por: 'regla' }; auto++; }
     lote.set(doc(dbInv, 'banco_movs', m.id), d); n++;
@@ -18898,7 +18974,7 @@ async function bancoGuardarMovsInv(nombre, movs) {
   if (n % 400) await lote.commit();
   const rep = movs.length - nuevos.length;
   bancoMesInv = movs[movs.length - 1].fecha.slice(0, 7);
-  toast(`✓ ${nombre}: ${nuevos.length} nuevo${nuevos.length === 1 ? '' : 's'}${rep ? ` · ${rep} ya estaba${rep === 1 ? '' : 'n'} (no se repite${rep === 1 ? '' : 'n'})` : ''}${auto ? ` · ${auto} con cuenta por regla` : ''}`, true);
+  toast(`✓ ${nombre}: ${nuevos.length} nuevo${nuevos.length === 1 ? '' : 's'}${unidas ? ` (${unidas} unido${unidas === 1 ? '' : 's'} a su detalle de transferencia)` : ''}${rep ? ` · ${rep} ya estaba${rep === 1 ? '' : 'n'} (no se repite${rep === 1 ? '' : 'n'})` : ''}${auto ? ` · ${auto} con cuenta por regla` : ''}`, true);
   renderBancoInv();
 }
 // Si no se reconocen las columnas: elegirlas a mano (queda recordado para las próximas cartolas)
@@ -18933,7 +19009,7 @@ const provDteInv = d => `${d.razonSocial || 'Sin nombre'} · ${abrevTipoDte(d.ti
 // N° de factura escritos en la glosa o en el comentario de la transferencia: "FACT 5082", "F5082 5083", "Facturas 101-102 y 105", "N° 5082"
 function foliosGlosaInv(m) {
   if (m._fol) return m._fol;
-  const t = ` ${m.glosa || ''} ${m.coment || ''} `.toUpperCase(), out = new Set();
+  const t = ` ${m.glosa || ''} ${m.coment || ''} ${(m.transf && m.transf.mensaje) || ''} `.toUpperCase(), out = new Set();
   const re = /(?<![A-ZÁÉÍÓÚÑ0-9])(?:FACTURAS?|FACTS?|FACS?|FCTS?|FTS?|FAC|F|N°|Nº|NRO|NUM|#)\.?\s*[:.]?\s*(\d{1,10}(?:\s*(?:[,;\/\-&+]|\bY\b|\s)\s*\d{1,10})*)/g;
   let x; while ((x = re.exec(t))) (x[1].match(/\d+/g) || []).forEach(n => { n = n.replace(/^0+/, ''); if (n && n.length <= 10) out.add(n); });
   Object.defineProperty(m, '_fol', { value: out, enumerable: false, configurable: true });
@@ -18941,14 +19017,29 @@ function foliosGlosaInv(m) {
 }
 const folioNumInv = d => String(d.folio || '').replace(/\D/g, '').replace(/^0+/, '');
 function senalesTxtBancoInv(m, d) {
-  const out = { pts: 0, por: [] }, glosa = String(m.glosa || '') + (m.coment ? ' ' + m.coment : ''), dig = glosa.replace(/\./g, '').match(/\d{7,9}/g) || [];
-  const rc = rutCuerpoInv(d.rutEmisor);
-  if (rc.length >= 7 && dig.some(x => x === rc || x.startsWith(rc))) { out.pts += 45; out.por.push('RUT del proveedor en la glosa'); }
+  const out = { pts: 0, por: [] }, tr = m.transf || null;
+  const glosa = String(m.glosa || '') + (m.coment ? ' ' + m.coment : '') + (tr ? ' ' + (tr.nombre || '') + ' ' + (tr.mensaje || '') : ''), dig = glosa.replace(/\./g, '').match(/\d{7,9}/g) || [];
+  const rc = rutCuerpoInv(d.rutEmisor), rProv = normRutDte(d.rutEmisor), trc = tr && tr.rut ? rutCuerpoInv(tr.rut) : '';
+  // RUT: el del detalle de transferencias manda; un RUT distinto que ya se usó para pagarle a este proveedor (factoring, empresa relacionada, el dueño) también vale
+  if (trc && rc && trc === rc) { out.pts += 60; out.por.push('RUT del destinatario de la transferencia'); }
+  else if (trc && bancoAliasMapInv['rut:' + trc] === rProv) { out.pts += 55; out.por.push('ese RUT ya se usó para pagarle a este proveedor'); }
+  else if (rc.length >= 7 && dig.some(x => x === rc || x.startsWith(rc))) { out.pts += 45; out.por.push('RUT del proveedor en la glosa'); }
+  // Nombre: palabras iguales o abreviadas ("SOPROCAL CAL IND"), escrito junto ("AGROSUR" = "AGRO SUR") o siglas
   const tg = tokensBancoInv(glosa), tk = tokensBancoInv(d.razonSocial);
   const hits = tk.filter(w => tg.some(x => x === w || (x.length >= 4 && w.length >= 4 && (w.startsWith(x) || x.startsWith(w)))));
-  if (hits.length) { out.pts += hits.length >= 2 ? 40 : hits[0].length >= 5 ? 20 : 14; out.por.push('nombre: ' + hits.join(' ')); }
-  const al = bancoAliasMapInv[coreGlosaInv(glosa)];
-  if (al && al === normRutDte(d.rutEmisor)) { out.pts += 35; out.por.push('esta glosa ya se usó con este proveedor'); }
+  const abrev = tk.filter(w => !hits.includes(w) && w.length >= 5 && tg.some(x => x.length === 3 && w.startsWith(x)));
+  let nP = 0, nT = '';
+  if (hits.length) { nP = hits.length + (abrev.length ? 1 : 0) >= 2 ? 40 : hits[0].length >= 5 ? 20 : 14; nT = 'nombre: ' + hits.concat(abrev.map(w => w + ' (abreviado)')).join(' '); }
+  if (nP < 30) {
+    const junto = normNom(glosa).replace(/ /g, ''), pares = tk.slice(0, -1).map((w, i) => w + tk[i + 1]).concat(tk.length > 1 ? [tk.join('')] : []);
+    const sig = normNom(d.razonSocial).split(' ').filter(w => w && !/\d/.test(w)).map(w => w[0]).join('');
+    if (pares.some(p => p.length >= 6 && junto.includes(p))) { nP = 30; nT = 'nombre escrito junto o abreviado'; }
+    else if (!nP && sig.length >= 3 && normNom(glosa).split(' ').includes(sig)) { nP = 20; nT = 'siglas del proveedor (' + sig.toUpperCase() + ')'; }
+  }
+  if (nP) { out.pts += nP; out.por.push(nT); }
+  const al = bancoAliasMapInv[coreGlosaInv(m.glosa)], alN = tr && tr.nombre ? bancoAliasMapInv['nom:' + coreGlosaInv(tr.nombre)] : '';
+  if ((al && al === rProv) || (alN && alN === rProv)) { out.pts += 35; out.por.push('ese nombre ya se usó con este proveedor'); }
+  if (trc && rc && trc !== rc && bancoAliasMapInv['rut:' + trc] !== rProv && out.pts < 30) { out.pts -= 20; out.por.push('la transferencia fue a otro RUT'); }
   const fn = folioNumInv(d);
   if (fn && foliosGlosaInv(m).has(fn)) { out.pts += 40; out.por.push(`N° ${fn} escrito en la transferencia`); }
   else if (fn.length >= 3 && new RegExp('(^|\\D)0*' + fn + '(\\D|$)').test(glosa + ' ' + (m.nro || ''))) { out.pts += 25; out.por.push('N° de la factura en la glosa'); }
@@ -19093,8 +19184,14 @@ async function bancoAplicarInv(m, c, motivo) {
   const conc = c.tipo === 'cuenta' ? { tipo: 'cuenta', cuenta: c.cuenta, nombreCuenta: c.nombre || '', nota: c.nota || '', ts, por, motivo: motivo || '' } : { tipo: 'pago', items, ts, por, motivo: motivo || '' };
   await updateDoc(doc(dbInv, 'banco_movs', m.id), { conc, dudaRep: false });
   // Aprende: esta glosa → este proveedor
-  const rut = items[0] && normRutDte(items[0].rut), core = coreGlosaInv(m.glosa);
-  if (rut && core && bancoAliasMapInv[core] !== rut && [...new Set(items.map(x => normRutDte(x.rut)))].length === 1) await setDoc(doc(dbInv, 'banco_movs', '_reglas'), { alias: { ...bancoAliasMapInv, [core]: rut } }, { merge: true }).catch(() => {});
+  const rut = items[0] && normRutDte(items[0].rut), core = coreGlosaInv(m.glosa), tr = m.transf, nuevo = {};
+  if (rut && [...new Set(items.map(x => normRutDte(x.rut)))].length === 1) {
+    if (core && bancoAliasMapInv[core] !== rut) nuevo[core] = rut;
+    const trc = tr && tr.rut ? rutCuerpoInv(tr.rut) : '', cn = tr && tr.nombre ? coreGlosaInv(tr.nombre) : '';
+    if (trc && trc !== rutCuerpoInv(rut) && bancoAliasMapInv['rut:' + trc] !== rut) nuevo['rut:' + trc] = rut; // pagado a otro RUT: queda aprendido
+    if (cn && bancoAliasMapInv['nom:' + cn] !== rut) nuevo['nom:' + cn] = rut;
+  }
+  if (Object.keys(nuevo).length) await setDoc(doc(dbInv, 'banco_movs', '_reglas'), { alias: { ...bancoAliasMapInv, ...nuevo } }, { merge: true }).catch(() => {});
 }
 window.bancoAceptarInv = async function(id, k) {
   const m = (bancoMovsInv || []).find(x => x.id === id); if (!m) return;
@@ -19190,7 +19287,7 @@ function cajaSugBancoInv(x, aqui) {
   }
   const k = (c.tipo === 'pago' ? 'p:' : 'f:') + aqui, B2 = 'padding:5px 10px;font-size:12px';
   return `<div onclick="event.stopPropagation()" style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:7px 9px;font-size:12px;display:flex;flex-direction:column;gap:6px;cursor:default;margin-top:2px">
-    <div style="overflow-wrap:anywhere">🏦 <b>¿Es este cargo del banco?</b> ${fmtFechaInv(m.fecha)} · <b>${pesoInv(m.cargo)}</b> · ${escA(String(m.glosa || '').slice(0, 45))}<br><span style="color:var(--acero)">Sería ${que} · ${c.s >= 85 ? 'muy probable' : 'probable'}</span></div>
+    <div style="overflow-wrap:anywhere">🏦 <b>¿Es este cargo del banco?</b> ${fmtFechaInv(m.fecha)} · <b>${pesoInv(m.cargo)}</b> · ${escA(String(m.glosa || '').slice(0, 45))}${m.transf && m.transf.mensaje ? ' · «' + escA(m.transf.mensaje.slice(0, 50)) + '»' : ''}<br><span style="color:var(--acero)">Sería ${que} · ${c.s >= 85 ? 'muy probable' : 'probable'}</span></div>
     <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-add" style="${B2}" onclick="event.stopPropagation();bancoSiContInv('${m.id}')">✓ Sí, es este</button><button class="btn-add" style="${B2};background:var(--fondo);color:var(--negro)" onclick="event.stopPropagation();bancoNoEsInv('${m.id}','${k}')">✕ No</button><button class="btn-add" style="${B2};background:var(--fondo);color:var(--negro)" onclick="event.stopPropagation();bancoConciliarInv('${m.id}')">Ver opciones</button></div>
   </div>`;
 }
@@ -19240,7 +19337,7 @@ window.bancoConciliarInv = function(id, provSel) {
   const m = (bancoMovsInv || []).find(x => x.id === id); if (!m) return;
   activarDteTodosInv(); bkSelInv = new Map();
   const B = baseBancoInv(), cands = candidatosBancoInv(m, B), M = m.cargo || m.abono, esC = !!m.cargo;
-  const cab = `<div style="font-size:13px;margin-bottom:8px">${fmtFechaInv(m.fecha)} · ${escA(m.glosa || '(sin glosa)')}${m.coment ? ' · «' + escA(m.coment) + '»' : ''}${m.nro ? ' · N° ' + escA(m.nro) : ''}<br><b style="font-size:18px;color:${esC ? 'var(--rojo)' : 'var(--verde)'}">${esC ? '−' : '+'}${pesoInv(M)}</b>${m.saldo != null ? ` <span style="color:var(--acero)">· saldo ${pesoInv(m.saldo)}</span>` : ''}</div>`;
+  const cab = `<div style="font-size:13px;margin-bottom:8px">${fmtFechaInv(m.fecha)} · ${escA(m.glosa || '(sin glosa)')}${m.coment ? ' · «' + escA(m.coment) + '»' : ''}${m.nro ? ' · N° ' + escA(m.nro) : ''}${htmlTransfInv(m)}<br><b style="font-size:18px;color:${esC ? 'var(--rojo)' : 'var(--verde)'}">${esC ? '−' : '+'}${pesoInv(M)}</b>${m.saldo != null ? ` <span style="color:var(--acero)">· saldo ${pesoInv(m.saldo)}</span>` : ''}</div>`;
   const filas = [cab];
   if (m.conc) filas.push(`<div style="padding:8px;border-radius:8px;background:#E8F5E9;margin-bottom:8px;font-size:13px">✅ ${txtConcBancoInv(m)}${m.conc.motivo ? `<div style="font-size:11px;color:var(--acero)">${escA(m.conc.motivo)}</div>` : ''}<div style="margin-top:6px"><button class="btn" style="width:auto;padding:5px 10px" onclick="bancoQuitarInv('${m.id}')">↩️ Quitar conciliación</button></div></div>`);
   if (m.dudaRep) filas.push(`<div style="padding:8px;border-radius:8px;background:#FFF7ED;margin-bottom:8px;font-size:13px">⚠️ Hay otro movimiento del mismo día y monto con otra glosa: ¿quedó repetido?<div style="margin-top:6px;display:flex;gap:6px"><button class="btn btn-rojo" style="width:auto;padding:5px 10px" onclick="bancoBorrarInv('${m.id}')">Borrar este</button><button class="btn" style="width:auto;padding:5px 10px" onclick="bancoNoRepInv('${m.id}');document.getElementById('dte-elegir').remove()">No, son distintos</button></div></div>`);
@@ -19313,7 +19410,7 @@ window.bancoIaInv = async function() {
   const pagos = B.pagos.filter(p => p.fecha && hace(p.fecha) <= 150).slice(0, 300).map(p => ({ id: p.key, prov: p.d.razonSocial || '', rut: rutFmtDte(p.d.rutEmisor), folio: String(p.d.folio || ''), fecha: p.fecha, monto: Math.round(p.monto), nro: p.nro || '', grupo: p.grupo || '' }));
   const cuentas = (planCuentasInv || []).filter(c => c.on !== false && c.g !== 'clasif').slice(0, 300).map(c => ({ c: String(c.c), n: c.n }));
   const ejemplos = (bancoMovsInv || []).filter(x => x.conc).slice(-60).map(x => ({ glosa: x.glosa, lado: x.cargo ? 'cargo' : 'abono', monto: x.cargo || x.abono, resultado: x.conc.tipo === 'cuenta' ? 'cuenta ' + x.conc.cuenta + ' ' + (x.conc.nombreCuenta || '') : 'pago a ' + [...new Set((x.conc.items || []).map(i => i.razon + ' ' + i.rut))].join(', ') }));
-  const movs = pend.map(m => ({ id: m.id, fecha: m.fecha, glosa: m.glosa, nro: m.nro || '', cargo: m.cargo, abono: m.abono }));
+  const movs = pend.map(m => ({ id: m.id, fecha: m.fecha, glosa: m.glosa, nro: m.nro || '', cargo: m.cargo, abono: m.abono, ...(m.coment ? { comentario: m.coment } : {}), ...(m.transf ? { destinatario: m.transf.nombre || '', rut_destinatario: rutFmtDte(m.transf.rut), mensaje: m.transf.mensaje || '' } : {}) }));
   const bt = document.getElementById('bk-ia-bt'); if (bt) { bt.disabled = true; bt.textContent = '🤖 Enviando…'; }
   try {
     await setDoc(doc(dbInv, 'banco_movs', '_ia'), { estado: 'pedido', inicio: Date.now(), fin: 0, error: '', por: currentUser || '', n: movs.length, procesado: false, sugerencias: [] });
@@ -19373,11 +19470,11 @@ window.renderBancoInv = function() {
   const el = document.getElementById('cont-banco-panel'); if (!el) return;
   if (!verValoresInv()) { el.innerHTML = '<div class="empty">Solo para administradores</div>'; return; }
   suscribirBancoInv(); activarDteTodosInv();
-  const subir = `<label class="btn btn-verde" style="display:inline-flex;cursor:pointer;width:auto">📤 Subir cartola<input type="file" accept=".xls,.xlsx,.csv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" multiple style="display:none" onchange="bancoSubirInv(this)"></label>`;
-  const cab = `<div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>🏦 Libro de banco</span>${subir}</div>
-    <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Descarga la cartola desde Banconexión (Excel o CSV) y súbela aquí; puedes subirla todos los días: lo que ya estaba no se repite. La app cruza cada movimiento con los pagos registrados, las facturas por pagar, el RUT, el nombre del proveedor y el N° de factura.</div>`;
+  const subir = `<label class="btn btn-verde" style="display:inline-flex;cursor:pointer;width:auto">📤 Subir cartola o transferencias<input type="file" accept=".xls,.xlsx,.csv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" multiple style="display:none" onchange="bancoSubirInv(this)"></label>`;
+  const cab = `<div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>🔗 Pagos del banco y facturas</span>${subir}</div>
+    <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Sube la <b>cartola</b> y el <b>detalle de transferencias</b> de Banconexión (Excel o CSV), en cualquier orden y las veces que quieras: nada se repite. La app busca a qué factura corresponde cada pago por el RUT, el nombre (aunque venga abreviado), el N° de factura escrito en el mensaje, el monto y la fecha. Tú solo confirmas, y lo que confirmas lo aprende.</div>`;
   if (bancoMovsInv === null) { el.innerHTML = cab + (bancoErrInv ? `<div class="empty">No se pudo cargar: ${escA(bancoErrInv)}</div>` : '<div class="empty">Cargando…</div>'); return; }
-  if (!bancoMovsInv.length) { el.innerHTML = cab + '<div class="empty">Todavía no hay movimientos. Sube la primera cartola.</div>'; return; }
+  if (!bancoMovsInv.length) { el.innerHTML = cab + '<div class="empty">Todavía no hay pagos. Sube la primera cartola o detalle de transferencias.</div>'; return; }
   const meses = [...new Set(bancoMovsInv.map(m => String(m.fecha).slice(0, 7)))].sort().reverse();
   if (!bancoMesInv || !meses.includes(bancoMesInv)) bancoMesInv = meses[0];
   const todos = movsMesBancoInv(), B = baseBancoInv();
@@ -19390,37 +19487,51 @@ window.renderBancoInv = function() {
   const avisoSaldo = saltos.length ? `<div style="font-size:12px;color:#B45309;margin:4px 0;padding:6px 8px;border-radius:8px;background:#FFF7ED">⚠️ El saldo no cuadra ${saltos.length === 1 ? 'en un punto' : `en ${saltos.length} puntos`}: ${saltos.slice(0, 3).map(([a, m]) => `entre el ${fmtFechaInv(a.fecha).slice(0, 5)} (${escA((a.glosa || '').slice(0, 24))}) y el ${fmtFechaInv(m.fecha).slice(0, 5)} (${escA((m.glosa || '').slice(0, 24))})`).join('; ')}. Puede faltar un movimiento (sube la cartola de esos días) o haber uno repetido.</div>` : '';
   const tile = (t, v, s, col) => `<div style="flex:1;min-width:130px;border:1px solid var(--borde);border-radius:10px;padding:8px 10px"><div style="font-size:11px;color:var(--acero)">${t}</div><div style="font-size:17px;font-weight:800;${col ? 'color:' + col : ''}">${v}</div>${s ? `<div style="font-size:11px;color:var(--acero)">${s}</div>` : ''}</div>`;
   const chipsMes = `<div class="centros-selector" style="margin:6px 0">${meses.slice(0, 12).map(mm => `<span class="cultivo-chip ${mm === bancoMesInv ? 'sel' : ''}" onclick="bancoMesSetInv('${mm}')">${nomMesCxpInv(mm)}</span>`).join('')}</div>`;
-  const resumen = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${tile('Saldo inicial', sIni != null ? pesoInv(sIni) : '–')}${tile('Cargos', '−' + pesoInv(tC), nMovBancoInv(todos.filter(m => m.cargo).length), 'var(--rojo)')}${tile('Abonos', '+' + pesoInv(tA), nMovBancoInv(todos.filter(m => m.abono).length), 'var(--verde)')}${tile('Saldo final', sFin != null ? pesoInv(sFin) : '–')}${tile('Conciliados', `${todos.length - pend.length} de ${todos.length}`, pend.length ? `faltan ${pesoInv(pendMonto)}` : '✓ todo conciliado', pend.length ? '#B45309' : 'var(--verde)')}</div>`;
-  const acciones = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${seguros.length ? `<button class="btn btn-verde" style="width:auto" onclick="bancoSegurosInv()">⚡ Conciliar ${seguros.length} con calce seguro</button>` : ''}${pend.length ? `<button class="btn" id="bk-ia-bt" style="width:auto" onclick="bancoIaInv()">🤖 Analizar los pendientes con IA</button>` : ''}<button class="btn" style="width:auto" onclick="bancoExcelInv()">📊 Excel del mes</button><button class="btn" style="width:auto" onclick="bancoReglasModalInv()">📏 Reglas (${bancoReglasInv.length})</button></div>`;
+  const pagos = todos.filter(m => m.cargo), pagosPend = pagos.filter(m => !m.conc), ingPend = pend.filter(m => m.abono), sumP = a => a.reduce((x, m) => x + (m.cargo || m.abono || 0), 0);
+  const topOk = m => { const t = (cand.get(m.id) || [])[0]; return t && t.s >= 60 && ['pago', 'factura'].includes(t.tipo); };
+  const conSug = pagosPend.filter(topOk), sinCart = todos.filter(m => m.fuente === 'transf' && !m.idCartola).length;
+  const resumen = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${tile('Pagos del mes', pesoInv(tC), nMovBancoInv(pagos.length))}${tile('Enlazados', `${pagos.length - pagosPend.length} de ${pagos.length}`, pagosPend.length ? `faltan ${pesoInv(sumP(pagosPend))}` : '✓ todos', pagosPend.length ? '#B45309' : 'var(--verde)')}${tile('Con factura sugerida', String(conSug.length), conSug.length ? 'revísalos y confirma' : 'nada pendiente', conSug.length ? '#1D4ED8' : '')}${ingPend.length ? tile('Ingresos por revisar', String(ingPend.length), pesoInv(sumP(ingPend)), 'var(--verde)') : ''}</div>
+    ${sIni != null || sFin != null ? `<div style="font-size:11px;color:var(--acero);margin:2px 0 4px">Saldo de la cuenta: al inicio ${sIni != null ? pesoInv(sIni) : '–'} · al final ${sFin != null ? pesoInv(sFin) : '–'}${tA ? ` · entró ${pesoInv(tA)}` : ''}</div>` : ''}
+    ${sinCart ? `<div style="font-size:12px;color:var(--acero);margin:2px 0 4px">🧾 ${sinCart} transferencia${sinCart === 1 ? '' : 's'} todavía sin la cartola de su día (se unen solas al subirla)</div>` : ''}`;
+  const acciones = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${seguros.length ? `<button class="btn btn-verde" style="width:auto" onclick="bancoSegurosInv()">⚡ Enlazar ${seguros.length} con calce seguro</button>` : ''}${pend.length ? `<button class="btn" id="bk-ia-bt" style="width:auto" onclick="bancoIaInv()">🤖 Buscar con IA los que faltan</button>` : ''}<button class="btn" style="width:auto" onclick="bancoExcelInv()">📊 Excel del mes</button><button class="btn" style="width:auto" onclick="bancoReglasModalInv()">📏 Reglas (${bancoReglasInv.length})</button></div>`;
   const IE = bancoIaEstInv, iaTxt = IE && ['pedido', 'en curso'].includes(IE.estado) && Date.now() - (IE.inicio || 0) < 20 * 60000 ? `<div style="font-size:12px;color:#4338CA;margin:4px 0">🤖 La IA está revisando ${IE.n || ''} movimiento${IE.n === 1 ? '' : 's'}… (uno o dos minutos)</div>`
     : IE && IE.estado === 'error' && Date.now() - (IE.fin || 0) < 3600000 ? `<div style="font-size:12px;color:var(--rojo);margin:4px 0">🤖 La IA no pudo: ${escA(IE.error || '')}</div>` : '';
   const F = bancoFiltroInv, chip = (k, t) => `<span class="cultivo-chip ${F === k ? 'sel' : ''}" onclick="bancoFiltroSetInv('${k}')">${t}</span>`;
-  const filtros = `<div class="centros-selector" style="margin:6px 0">${chip('pend', `⏳ Por conciliar (${pend.length})`)}${chip('todos', `Todos (${todos.length})`)}${chip('conc', `✅ Conciliados (${todos.length - pend.length})`)}${reps.length ? chip('rep', `⚠️ ¿Repetidos? (${reps.length})`) : ''}</div>`;
-  const lista = (F === 'pend' ? pend : F === 'conc' ? todos.filter(m => m.conc) : F === 'rep' ? reps : todos).slice().reverse();
+  const filtros = `<div class="centros-selector" style="margin:6px 0">${chip('pagos', `💸 Pagos por enlazar (${pagosPend.length})`)}${ingPend.length || F === 'ingresos' ? chip('ingresos', `💰 Ingresos por revisar (${ingPend.length})`) : ''}${chip('conc', `✅ Enlazados (${todos.length - pend.length})`)}${chip('todos', `Todos (${todos.length})`)}${reps.length ? chip('rep', `⚠️ ¿Repetidos? (${reps.length})`) : ''}</div>`;
+  // Primero lo que ya tiene factura sugerida (lo seguro arriba), después el resto, lo más nuevo primero
+  const prio = m => m.conc ? 0 : seguroBancoInv(cand.get(m.id) || []) ? 3 : topOk(m) ? 2 : (cand.get(m.id) || []).length ? 1 : 0;
+  const lista = (F === 'pagos' || F === 'pend' ? pagosPend : F === 'ingresos' ? ingPend : F === 'conc' ? todos.filter(m => m.conc) : F === 'rep' ? reps : todos).slice().reverse().sort((a, b) => F === 'pagos' || F === 'pend' ? prio(b) - prio(a) : 0);
   const card = m => {
     const c = cand.get(m.id) || [], top = c[0], seg = !m.conc && seguroBancoInv(c), M = m.cargo || m.abono;
     const estado = m.conc ? `<div style="font-size:12px;color:var(--verde)">✅ ${txtConcBancoInv(m)}</div>`
-      : seg ? `<div style="font-size:12px;color:var(--verde)">⚡ Calza: ${escA(top.txt)} <button class="btn btn-verde" style="width:auto;padding:3px 8px;font-size:12px" onclick="event.stopPropagation();bancoAceptarInv('${m.id}',0)">✓ Confirmar</button></div>`
+      : seg ? `<div style="font-size:12px;color:var(--verde)">⚡ Calza: ${escA(top.txt)} <button class="btn btn-verde" style="width:auto;padding:3px 8px;font-size:12px" onclick="event.stopPropagation();bancoAceptarInv('${m.id}',0)">✓ Enlazar</button></div>`
       : m.ia && m.ia.aplicable ? `<div style="font-size:12px;color:#4338CA">🤖 IA (${escA(m.ia.confianza || '')}): ${escA(m.ia.txt)}</div>`
       : top ? `<div style="font-size:12px;color:#B45309">⏳ ${top.s >= 60 ? 'Probable' : 'Posible'}: ${escA(top.txt)}</div>`
-      : `<div style="font-size:12px;color:var(--acero)">⏳ Por conciliar</div>`;
+      : `<div style="font-size:12px;color:var(--acero)">⏳ Sin factura sugerida: toca para buscarla</div>`;
     return `<div class="config-item" style="flex-direction:column;align-items:stretch;gap:2px;cursor:pointer${m.dudaRep ? ';border-left:3px solid #F59E0B' : ''}" onclick="bancoConciliarInv('${m.id}')">
       <div style="display:flex;justify-content:space-between;gap:8px"><span style="font-size:13px;min-width:0;overflow-wrap:anywhere"><b>${fmtFechaInv(m.fecha).slice(0, 5)}</b> · ${escA(m.glosa || '(sin glosa)')}${m.coment ? ' · «' + escA(m.coment) + '»' : ''}${m.nro ? ` <span style="color:var(--acero)">N° ${escA(m.nro)}</span>` : ''}</span><b style="white-space:nowrap;color:${m.cargo ? 'var(--rojo)' : 'var(--verde)'}">${m.cargo ? '−' : '+'}${pesoInv(M)}</b></div>
-      ${m.saldo != null ? `<div style="font-size:11px;color:var(--acero);text-align:right">saldo ${pesoInv(m.saldo)}</div>` : ''}${estado}${m.dudaRep ? '<div style="font-size:11px;color:#B45309">⚠️ ¿Repetido? Hay otro del mismo día y monto</div>' : ''}</div>`;
+      ${htmlTransfInv(m, true)}${m.fuente === 'transf' && !m.idCartola ? '<div style="font-size:11px;color:var(--acero)">Solo en el detalle de transferencias: falta la cartola de ese día</div>' : ''}${estado}${m.dudaRep ? '<div style="font-size:11px;color:#B45309">⚠️ ¿Repetido? Hay otro del mismo día y monto</div>' : ''}</div>`;
   };
-  el.innerHTML = cab + chipsMes + resumen + avisoSaldo + acciones + iaTxt + filtros + (lista.length ? lista.map(card).join('') : '<div class="empty">' + (F === 'pend' ? '✓ No quedan movimientos por conciliar en este mes' : 'Sin movimientos') + '</div>');
+  el.innerHTML = cab + chipsMes + resumen + avisoSaldo + acciones + iaTxt + filtros + (lista.length ? lista.map(card).join('') : '<div class="empty">' + (F === 'pagos' || F === 'pend' ? '✓ Todos los pagos del mes están enlazados' : 'Sin movimientos') + '</div>');
 };
+// Destinatario y mensaje del detalle de transferencias
+function htmlTransfInv(m, linea) {
+  const t = m.transf; if (!t) return '';
+  const txt = `🧾 ${escA(t.nombre || '')}${t.rut ? ' · ' + rutFmtDte(t.rut) : ''}${t.mensaje ? ' · «' + escA(t.mensaje) + '»' : ''}`;
+  return linea ? `<div style="font-size:12px;overflow-wrap:anywhere">${txt}</div>` : '<br>' + txt;
+}
 window.bancoExcelInv = function() {
   if (typeof XLSX === 'undefined') { toast('Todavía está cargando la herramienta de Excel; intenta en unos segundos', false); return; }
   const filas = movsMesBancoInv().map(m => {
     const c = m.conc, it = (c && c.items) || [];
-    return { Fecha: fmtFechaInv(m.fecha), Glosa: m.glosa || '', 'N° documento': m.nro || '', Cargo: m.cargo || 0, Abono: m.abono || 0, Saldo: m.saldo == null ? '' : m.saldo,
+    const t = m.transf || {};
+    return { Fecha: fmtFechaInv(m.fecha), Glosa: m.glosa || '', 'N° documento': m.nro || '', Destinatario: t.nombre || '', 'RUT destinatario': t.rut ? rutFmtDte(t.rut) : '', Mensaje: t.mensaje || m.coment || '', Cargo: m.cargo || 0, Abono: m.abono || 0, Saldo: m.saldo == null ? '' : m.saldo,
       Estado: c ? 'Conciliado' : 'Por conciliar', Proveedor: [...new Set(it.map(x => x.razon))].join(', '), RUT: [...new Set(it.map(x => rutFmtDte(x.rut)))].join(', '), 'Facturas N°': it.map(x => x.folio).join(', '),
       Cuenta: c && c.tipo === 'cuenta' ? c.cuenta : '', 'Nombre cuenta': c && c.tipo === 'cuenta' ? c.nombreCuenta || '' : '', Nota: c ? c.nota || '' : '', Cartola: m.archivo || '' };
   });
-  const ws = XLSX.utils.json_to_sheet(filas); ws['!cols'] = [10, 40, 12, 12, 12, 14, 12, 30, 14, 14, 8, 24, 24, 20].map(w => ({ wch: w }));
-  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Libro de banco');
-  XLSX.writeFile(wb, `libro-banco-${bancoMesInv}.xlsx`);
+  const ws = XLSX.utils.json_to_sheet(filas); ws['!cols'] = [10, 40, 12, 30, 14, 30, 12, 12, 14, 12, 30, 14, 14, 8, 24, 24, 20].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Pagos y facturas');
+  XLSX.writeFile(wb, `banco-pagos-facturas-${bancoMesInv}.xlsx`);
 };
 
 window.exportarCxpInv = function() {
@@ -23338,7 +23449,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
     <button class="tab" id="tab-config-gps" style="display:none" onclick="setTab('config-gps',this)">📡 Config. GPS</button>
     <button class="tab" id="tab-cont-docs" style="display:none" onclick="setTab('cont-docs',this)">📨 Facturas y guías</button>
     <button class="tab" id="tab-cont-pagar" style="display:none" onclick="setTab('cont-pagar',this)">💳 Cuentas por pagar</button>
-    <button class="tab" id="tab-cont-banco" style="display:none" onclick="setTab('cont-banco',this)">🏦 Libro de banco</button>
+    <button class="tab" id="tab-cont-banco" style="display:none" onclick="setTab('cont-banco',this)">🔗 Pagos y facturas</button>
     <button class="tab" id="tab-cont-flujo" style="display:none" onclick="setTab('cont-flujo',this)">📈 Flujo de caja</button>
     <button class="tab" id="tab-cont-cultivos" style="display:none" onclick="setTab('cont-cultivos',this)">🌾 Cultivos y supuestos</button>
     <button class="tab" id="tab-cont-avellana" style="display:none" onclick="setTab('cont-avellana',this)">🌰 Avellana</button>
