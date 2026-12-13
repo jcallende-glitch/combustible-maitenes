@@ -46,7 +46,7 @@ const PROMPT = `Eres asistente contable de una empresa agrícola chilena (Agríc
 
 Para CADA movimiento sugiere con qué se relaciona. Llama UNA vez a la herramienta sugerir_conciliacion con todas las sugerencias:
 - pagos_registrados: el cargo corresponde a uno o más pagos ya registrados (la suma de los montos debe ser igual al cargo, con ±2 pesos).
-- facturas: el cargo paga una o más facturas por pagar (la suma de los saldos debe cubrir el cargo; si es un abono parcial, una sola factura del proveedor).
+- facturas: el cargo paga una o más facturas por pagar, completas o con abono (la suma de los saldos debe cubrir el cargo). Si es un abono, indica las facturas del proveedor a las que se abona: la app reparte el monto desde la que vence primero. Si la glosa trae N° de factura, úsalos.
 - cuenta: no hay factura. Por ejemplo: sueldos o anticipos (glosas con nombres de personas o "REMUNERACIONES"), Previred (leyes sociales), Tesorería o SII (F29 e impuestos), cuotas de créditos o leasing, comisiones e intereses del banco, traspasos entre cuentas propias, cobros de clientes en los abonos (Carozzi, Agrichile, Orafti/Beneo, Alifrut, Curimapu, compradores de cereza…). Usa el código del plan de cuentas que corresponda; si dudas entre dos, elige la más probable y dilo en el motivo.
 - ninguna: si no hay forma razonable de saberlo.
 
