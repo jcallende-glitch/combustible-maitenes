@@ -4859,6 +4859,29 @@ function textoDesconectadoDesde(seg) {
   return `hace ${dias} día${dias !== 1 ? 's' : ''}`;
 }
 
+// La app no ve cuándo escribió el Shelly por última vez (el doc trae solo horasTotal); la API REST de Firestore sí (updateTime).
+// Sin esto, al abrir el formulario el semáforo quedaba en verde y el horómetro se precargaba con un valor congelado.
+const frescuraHorCache = {};
+async function frescuraHorometro(docId, forzar) {
+  const c = frescuraHorCache[docId];
+  if (!forzar && c && Date.now() - c.leido < 60000) return c;
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/horometros/${encodeURIComponent(docId)}?key=${firebaseConfig.apiKey}`, { signal: ctl.signal });
+    clearTimeout(t);
+    if (!r.ok) return null;
+    const j = await r.json(), ms = Date.parse(j.updateTime || '');
+    const corr = j.fields && j.fields.correccion && j.fields.correccion.mapValue && j.fields.correccion.mapValue.fields;
+    const corrTs = corr && corr.ts ? Number(corr.ts.integerValue || corr.ts.doubleValue || 0) : 0;
+    // Si lo último que se escribió fue la corrección desde Configurar, no se sabe cuándo habló el sensor
+    const out = { ms: isNaN(ms) ? null : ms, soloCorreccion: !!(corrTs && !isNaN(ms) && Math.abs(ms - corrTs) < 15000), leido: Date.now() };
+    frescuraHorCache[docId] = out; return out;
+  } catch (e) { return null; }
+}
+const fechaHoraCortaMs = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${p(d.getDate())}-${p(d.getMonth() + 1)}-${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+let sensorDetenido = null; // { equipo, desdeMs, horasSensor } cuando el Shelly dejó de mandar datos
+let ultimoRegistroListo = Promise.resolve();
+
 let unsubEstadoShelly = null;
 let shellyUltimaRecepcionMs = null;
 let equipoSensorActual = null;
@@ -4875,8 +4898,13 @@ function suscribirEstadoShelly(equipo) {
   const tieneShelly = equipo && fuenteHorometroDe(equipo) === 'shelly';
   if (tieneShelly) {
     const docId = equipoADocIdHorometro(equipo);
+    let primero = true;
     unsubEstadoShelly = onSnapshot(doc(db, 'horometros', docId), snap => {
-      if (snap.exists()) shellyUltimaRecepcionMs = Date.now();
+      // La primera lectura no es un dato nuevo del sensor: su hora real viene de la API REST
+      if (primero) {
+        primero = false;
+        frescuraHorometro(docId, true).then(f => { if (f && f.ms && !f.soloCorreccion && equipoSensorActual === equipo && shellyUltimaRecepcionMs == null) { shellyUltimaRecepcionMs = f.ms; renderEstadoShelly(); } });
+      } else if (snap.exists() && !(snap.metadata && snap.metadata.hasPendingWrites)) shellyUltimaRecepcionMs = Date.now();
       renderEstadoShelly();
     }, err => console.warn('Error escuchando estado del sensor:', err));
   }
@@ -4908,7 +4936,7 @@ function renderEstadoShelly() {
   }
 
   const seg = Math.floor((Date.now() - shellyUltimaRecepcionMs) / 1000);
-  if (seg > SHELLY_UMBRAL_RECONECTAR_SEG && (Date.now() - shellyUltimoIntentoReconexionMs) > SHELLY_COOLDOWN_RECONEXION_MS) {
+  if (seg > SHELLY_UMBRAL_RECONECTAR_SEG && seg < 3600 && (Date.now() - shellyUltimoIntentoReconexionMs) > SHELLY_COOLDOWN_RECONEXION_MS) {
     shellyUltimoIntentoReconexionMs = Date.now();
     suscribirEstadoShelly(equipo);
     return;
@@ -4917,45 +4945,91 @@ function renderEstadoShelly() {
   let html;
   if (seg <= SHELLY_UMBRAL_VERDE_SEG) html = `<span style="color:var(--verde);font-size:12px">🟢 ${nombreShelly} conectado</span>`;
   else if (seg <= SHELLY_UMBRAL_AMARILLO_SEG) html = `<span style="color:#92400E;font-size:12px">🟡 ${nombreShelly} — ${textoDesconectadoDesde(seg)}</span>`;
-  else html = `<span style="color:var(--rojo);font-size:12px">🔴 ${nombreShelly} desconectado — ${textoDesconectadoDesde(seg)}</span>`;
+  else if (seg <= 12 * 3600) html = `<span style="color:var(--acero);font-size:12px">⚪ ${nombreShelly} — último dato ${textoDesconectadoDesde(seg)} (normal si el equipo estaba apagado)</span>`;
+  else html = `<span style="color:var(--rojo);font-size:12px">🔴 ${nombreShelly} sin datos desde el ${fechaHoraCortaMs(shellyUltimaRecepcionMs)} (${textoDesconectadoDesde(seg)})</span>`;
   el.innerHTML = html;
 }
 
 async function cargarHorometroShelly(equipo) {
   const info = document.getElementById('shelly-horas-info');
   if (info) info.innerHTML = '';
-  medidorFuenteActual = 'manual';
+  medidorFuenteActual = 'manual'; sensorDetenido = null;
   suscribirEstadoShelly(equipo);
   if (!equipo || fuenteHorometroDe(equipo) !== 'shelly') return;
   try {
     const docId = equipoADocIdHorometro(equipo);
-    const snap = await getDoc(doc(db, 'horometros', docId));
+    const [snap, fr] = await Promise.all([getDoc(doc(db, 'horometros', docId)), frescuraHorometro(docId, true)]);
     if (snap.exists() && snap.data().horasTotal != null) {
       const data = snap.data();
       const horas = data.horasTotal;
+      await Promise.race([ultimoRegistroListo, new Promise(r => setTimeout(r, 4000))]);
+      if (document.getElementById('equipo').value && document.getElementById('equipo').value !== equipo) return;
+      const prev = ultimoRegistroEquipo && ultimoRegistroEquipo.equipo === equipo && ultimoRegistroEquipo.medidor_valor != null ? ultimoRegistroEquipo : null;
+      const datoMs = fr && fr.ms && !fr.soloCorreccion ? fr.ms : null, ahora = Date.now();
       const mvInput = document.getElementById('medidor-valor');
+      // Sensor detenido: la última carga ya se hizo sin dato nuevo del sensor, o sigue en el mismo valor de una carga de otro día
+      const sinDatoEnCarga = !!(prev && prev.ts && datoMs && datoMs < prev.ts - 30 * 60000);
+      const sinAvance = !!(prev && Math.abs(horas - prev.medidor_valor) < 0.02 && prev.fecha && prev.fecha < getNow().fecha && !(datoMs && ahora - datoMs < 12 * 3600000));
+      const menor = !!(prev && horas < prev.medidor_valor - 0.05);
+      if (sinDatoEnCarga || sinAvance || menor) {
+        if (mvInput) mvInput.value = '';
+        medidorFuenteActual = 'manual';
+        const msDesde = datoMs || (fr && fr.ms) || null;
+        if (!menor) sensorDetenido = { equipo, desdeMs: msDesde, horasSensor: horas };
+        const desde = msDesde ? ` desde el ${fechaHoraCortaMs(msDesde).slice(0, 10)} (${textoDesconectadoDesde(Math.floor((ahora - msDesde) / 1000))})` : '';
+        const txt = menor
+          ? `⚠️ <b>El sensor marca ${horas.toFixed(1)} hr, menos que la última carga (${prev.medidor_valor.toFixed(1)} hr).</b> Falta corregirlo en Configurar.`
+          : `⚠️ <b>El sensor de horas de este equipo no está enviando datos</b>${desde}: sigue en ${horas.toFixed(1)} hr${prev ? `, igual que en la carga del ${prev.fecha}` : ''}.`;
+        if (info) info.innerHTML = `<div style="background:#FEF2F2;border:1px solid #FECACA;color:#991B1B;border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.35">${txt}<br><b>Anota el horómetro que marca el tablero.</b></div>`;
+        validarPaso1();
+        return;
+      }
       if (mvInput) mvInput.value = horas.toFixed(1);
       medidorFuenteActual = 'shelly';
-      let estadoTxt = '';
-      if (data.ts) {
-        const segTranscurridos = Math.floor(Date.now() / 1000) - data.ts;
-        estadoTxt = ` · <span style="color:var(--acero)">${textoTiempoTranscurrido(segTranscurridos)}</span>`;
-      }
+      const estadoTxt = datoMs ? ` · <span style="color:var(--acero)">${textoTiempoTranscurrido(Math.floor((ahora - datoMs) / 1000))}</span>` : '';
       if (info) info.innerHTML = `<span style="color:#2D7D46;font-size:12px">🔌 Horas desde sensor conectado: <strong>${horas.toFixed(1)} hr</strong>${estadoTxt}</span>`;
       validarPaso1();
     }
   } catch(e) { console.warn('Error leyendo horómetro del sensor:', e); }
 }
+// Aviso por WhatsApp al administrador: una vez por día y equipo en cada celular
+function avisarSensorDetenido(eq, op, mv) {
+  const s = sensorDetenido; if (!s || s.equipo !== eq) return;
+  const k = 'avisoSensor_' + eq + '_' + getNow().fecha;
+  try { if (localStorage.getItem(k)) return; localStorage.setItem(k, '1'); } catch (e) {}
+  const desde = s.desdeMs ? fechaHoraCortaMs(s.desdeMs).slice(0, 10) : 'hace tiempo';
+  enviarAlertaWsp(`⚠️ *SENSOR DE HORAS · Los Maitenes*\n\nEquipo: *${eq}*\nEl Shelly no envía datos desde el ${desde} (quedó en ${Number(s.horasSensor).toFixed(1)} hr).\n${op} anotó a mano *${mv} hr* en la carga de hoy.\n\nRevisar el Shelly del equipo y después corregir el horómetro en Configurar.`);
+}
 
 function renderPanelCorreccionHorometro() {
   const sel = document.getElementById('correccion-horometro-equipo-sel');
   if (!sel) return;
+  renderEstadoSensoresHorometro();
   const cur = sel.value;
   const lista = equiposHr().filter(e => fuenteHorometroDe(e) === 'shelly');
   sel.innerHTML = '<option value="" disabled selected>Seleccionar equipo</option>' +
     lista.map(e => `<option value="${e}" ${e===cur?'selected':''}>${e}</option>`).join('');
 }
 
+// Estado de cada sensor: último dato del Shelly y si hubo cargas de petróleo después (señal de que se detuvo)
+async function renderEstadoSensoresHorometro() {
+  const el = document.getElementById('estado-sensores-horometro'); if (!el) return;
+  const lista = equiposHr().filter(e => fuenteHorometroDe(e) === 'shelly');
+  if (!lista.length) { el.innerHTML = ''; return; }
+  el.innerHTML = '<div style="font-size:12px;color:var(--acero)">Revisando los sensores…</div>';
+  const filas = await Promise.all(lista.map(async e => {
+    const id = equipoADocIdHorometro(e);
+    const [sn, f, rq] = await Promise.all([
+      getDoc(doc(db, 'horometros', id)).catch(() => null), frescuraHorometro(id, true),
+      getDocs(query(collection(db, 'registros'), where('equipo', '==', e), orderBy('ts', 'desc'), limit(1))).catch(() => null)]);
+    const h = sn && sn.exists() ? sn.data().horasTotal : null, ult = rq && !rq.empty ? rq.docs[0].data() : null, ms = f && f.ms ? f.ms : null;
+    const detenido = !!(ult && ult.ts && ms && ms < ult.ts - 30 * 60000) || !!(ult && ult.sensor_detenido);
+    const dias = ms ? (Date.now() - ms) / 86400000 : null;
+    const ic = !ms ? '⚪' : detenido ? '🔴' : dias > 7 ? '🟡' : '🟢';
+    return `<div style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--borde);font-size:13px"><span>${ic}</span><span style="flex:1;min-width:0"><b>${escA(e)}</b>${h != null ? ` · ${Number(h).toFixed(1)} hr` : ''}<br><span style="font-size:12px;color:${detenido ? 'var(--rojo)' : 'var(--acero)'}">${ms ? `Último dato del sensor: ${fechaHoraCortaMs(ms)}${f.soloCorreccion ? ' (corrección enviada, esperando al sensor)' : ''}` : 'Sin dato del sensor'}${detenido && ult ? ` · cargó petróleo el ${ult.fecha} sin dato nuevo: revisar el Shelly` : ''}</span></span></div>`;
+  }));
+  el.innerHTML = `<div style="font-size:12px;font-weight:700;margin:10px 0 2px">Estado de los sensores</div>${filas.join('')}`;
+}
 window.aplicarCorreccionHorometro = async function() {
   const eq = document.getElementById('correccion-horometro-equipo-sel').value;
   const valor = parseFloat(document.getElementById('correccion-horometro-valor').value);
@@ -4970,6 +5044,10 @@ window.aplicarCorreccionHorometro = async function() {
 }
 
 async function cargarUltimoRegistro(equipo) {
+  let listo; ultimoRegistroListo = new Promise(r => listo = r);
+  try { await cargarUltimoRegistroInterno(equipo); } finally { listo(); }
+}
+async function cargarUltimoRegistroInterno(equipo) {
   ultimoRegistroEquipo = null;
   document.getElementById('info-anterior').innerHTML = '<span style="color:#9CA3AF;font-size:12px">Buscando...</span>';
   try {
@@ -5046,7 +5124,9 @@ window.calcularEficiencia = function() {
     const mvPrev = ultimoRegistroEquipo.medidor_valor;
     const diff = mv - mvPrev;
 
-    if (diff > 0) {
+    if (diff > 0 && ultimoRegistroEquipo.alerta_trabajado) {
+      html += `<div class="preview-row" style="background:#EFF6FF;color:#1D4ED8">⏱ ${diff.toFixed(medidor === 'km' ? 0 : 1)} ${medidor} desde la última carga con ${medidor === 'km' ? 'km' : 'horas'}: la carga anterior quedó en 0, así que esta no calcula eficiencia</div>`;
+    } else if (diff > 0) {
       const esKm = medidor === 'km';
       const ef = esKm ? (diff / lt) : (lt / diff);
       const efStr = esKm ? `${ef.toFixed(2)} km/L` : `${ef.toFixed(2)} L/hr`;
@@ -5235,7 +5315,7 @@ window.registrarCargaManual = async function() {
   if (mv != null && manualUltimoRegistroEquipo?.medidor_valor != null) {
     diffMedidor = mv - manualUltimoRegistroEquipo.medidor_valor;
     if (diffMedidor <= 0) alertaTrabajado = true;
-    if (diffMedidor > 0 && lt > 0) eficiencia = tipoMedidor === 'km' ? diffMedidor / lt : lt / diffMedidor;
+    if (diffMedidor > 0 && lt > 0 && !manualUltimoRegistroEquipo.alerta_trabajado) eficiencia = tipoMedidor === 'km' ? diffMedidor / lt : lt / diffMedidor;
   }
 
   let alertaTotalizador = false, difTot = 0;
@@ -5323,11 +5403,12 @@ async function registrarInterno() {
     alertaTotalizador = false; difTot = 0; // sin control contra el Samoa
   }
 
-  let eficiencia = null; let diffMedidor = null; let alertaTrabajado = false;
+  let eficiencia = null; let diffMedidor = null; let alertaTrabajado = false, horasAcumuladas = false;
   if (mv != null && ultimoRegistroEquipo?.medidor_valor != null) {
     diffMedidor = mv - ultimoRegistroEquipo.medidor_valor;
     if (diffMedidor <= 0) alertaTrabajado = true;
-    if (diffMedidor > 0 && lt > 0) eficiencia = medidor==='km' ? diffMedidor/lt : lt/diffMedidor;
+    horasAcumuladas = diffMedidor > 0 && !!ultimoRegistroEquipo.alerta_trabajado;
+    if (diffMedidor > 0 && lt > 0 && !horasAcumuladas) eficiencia = medidor==='km' ? diffMedidor/lt : lt/diffMedidor;
   }
 
   let alertaEficiencia = false; let promedioEfHist = null; let desviacionEf = null;
@@ -5375,6 +5456,8 @@ async function registrarInterno() {
       apero_detalle: (aperosGuardar.includes(OTRO) || aperosGuardar.includes('LIBRE')) ? aperoObsTexto : null,
       litros: lt, medidor_tipo: medidor, medidor_valor: mv,
       medidor_fuente: medidorFuenteActual, litros_fuente: litrosFuenteActual,
+      ...(sensorDetenido && sensorDetenido.equipo === eq ? { sensor_detenido: { desde: sensorDetenido.desdeMs || null, horas_sensor: sensorDetenido.horasSensor } } : {}),
+      ...(horasAcumuladas ? { horas_acumuladas: true } : {}),
       razon_social: razonSocialSeleccionada,
       totalizador: tot, diff_medidor: diffMedidor, eficiencia,
       alerta_totalizador: alertaTotalizador, dif_totalizador: difTot,
@@ -5389,6 +5472,7 @@ async function registrarInterno() {
       restrCarga = null;
     }
     sincronizarHextraConCombustible(operadorRegistro, fecha);
+    try { avisarSensorDetenido(eq, operadorRegistro, mv); } catch (e) {}
     await updateDoc(doc(db,'estanque','saldo'), { litros: increment(-lt) });
     totalizadorGlobal = tot;
     await guardarTotalizadorGlobal();
@@ -5644,7 +5728,9 @@ window.recalcularEficiencia = async function() {
           diffMedidor = actual.medidor_valor - anterior.medidor_valor;
           const lt = actual.litros || 0;
           if (diffMedidor <= 0) alertaTrabajado = true;
-          if (diffMedidor > 0 && lt > 0) {
+          // Si la carga anterior quedó en 0 (sensor detenido o dos cargas seguidas), estas horas abarcan varias cargas
+          const anteriorSinHoras = i > 1 && anterior.medidor_valor - registrosEq[i - 2].medidor_valor <= 0;
+          if (diffMedidor > 0 && lt > 0 && !anteriorSinHoras) {
             const tipo = actual.medidor_tipo || 'hr';
             eficiencia = tipo === 'km' ? diffMedidor / lt : lt / diffMedidor;
           }
@@ -23875,6 +23961,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
           <input type="number" id="correccion-horometro-valor" min="0" step="0.1" placeholder="Ej: 4520.5">
         </div>
         <button class="btn btn-verde btn-full" onclick="aplicarCorreccionHorometro()">✓ Enviar corrección</button>
+        <div id="estado-sensores-horometro"></div>
       </div>
 
       <div class="panel">
