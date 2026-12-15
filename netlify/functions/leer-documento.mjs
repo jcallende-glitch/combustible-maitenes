@@ -458,6 +458,16 @@ Si hay proceso: ¿calza con lo estimado en la recepción y con lo que se vio en 
 // 💰 Cotizaciones: respuesta de un proveedor (texto copiado de WhatsApp y/o foto o PDF). JC, 15-12-2026: "debería tener IA,
 // para que le pueda copiar no más los valores que me envían por WhatsApp", "también puede ser que le suba una foto o archivo".
 // La IA copia el precio tal como viene (por envase o por litro/kilo, con o sin IVA) y la app hace la cuenta a neto por L o kg.
+// Equivalencia del producto ofrecido con el pedido (JC, 15-12-2026: "cuando le ponen un nombre comercial que equivale al ingrediente
+// activo, debería revisar la app que sea equivalente y en concentración, y solo identificar a qué producto equivale de los demás cotizados")
+const CAMPOS_EQUIV = {
+  ingrediente_activo: { type: 'string', description: 'Ingrediente(s) activo(s) del producto ofrecido, ej. "protioconazol + tebuconazol"' },
+  concentracion: { type: 'string', description: 'Concentración del producto ofrecido, ej. "125 + 125 g/L"; vacío si no se sabe' },
+  equivalente: { type: 'string', enum: ['mismo', 'si', 'distinta_concentracion', 'no', 'dudoso'], description: 'mismo = el mismo producto pedido (aunque cambie la escritura o el sufijo, ej. "DASH HC" = "Dash"); si = otro nombre comercial con los mismos ingredientes activos y la misma concentración; distinta_concentracion = mismos ingredientes activos con otra concentración; no = otros ingredientes activos o no sirve para lo mismo; dudoso = no se sabe la composición de alguno de los dos' },
+  factor: { type: 'number', description: 'Solo si distinta_concentracion: litros o kilos del producto ofrecido que reemplazan 1 L o 1 kg del pedido (ej. pedido 250 g/L y ofrecido 500 g/L → 0.5)' },
+  equivalencia: { type: 'string', description: 'Explicación corta de la equivalencia (qué tiene cada uno), en español' },
+};
+const REGLAS_EQUIV = `Equivalencia (campo equivalente): compara el producto ofrecido con el pedido por ingrediente activo y concentración, con lo que sabes de los productos registrados en Chile (SAG) y lo que digan el mensaje o el documento. Si es el mismo producto con otra escritura o sufijo ("DASH HC" por "Dash", "Prosaro 250 EC" por "Prosaro"), es "mismo". Si tiene los mismos ingredientes activos con otra concentración, calcula factor (cuántos L o kg del ofrecido reemplazan 1 L o kg del pedido) solo si las dos concentraciones están claras y la proporción entre los ingredientes es la misma. No inventes concentraciones: si no conoces la composición de alguno, "dudoso". Coadyuvantes, aceites y fertilizantes foliares también: compara su función y composición.`;
 const HERRAMIENTA_COTIZACION = {
   name: 'registrar_cotizacion',
   description: 'Registra los precios que cotizó un proveedor para los productos pedidos.',
@@ -486,8 +496,9 @@ const HERRAMIENTA_COTIZACION = {
             ofrecido: { type: 'string', description: 'Producto o marca que ofrece, si es distinto del pedido' },
             nota: { type: 'string', description: 'Algo importante de este producto, corto (otra alternativa, stock, mínimo)' },
             texto_original: { type: 'string', description: 'La parte del mensaje o documento con este precio, corta' },
+            ...CAMPOS_EQUIV,
           },
-          required: ['item_id', 'precio', 'por'],
+          required: ['item_id', 'precio', 'por', 'equivalente'],
         },
       },
     },
@@ -504,7 +515,22 @@ Registra lo cotizado llamando UNA vez a la herramienta registrar_cotizacion:
 - Los productos que no cotizó no van.
 - proveedor: si coincide con uno de la lista de proveedores conocidos, usa ese nombre exacto; si no, el que aparece en el mensaje o el documento (membrete, firma, correo); vacío si no se sabe.
 - Si las trae: condición de pago, entrega, tipo de cambio, fecha; y en nota otras condiciones importantes (validez, flete, mínimos, descuentos) en una frase.
-- texto_original: la parte del mensaje que trae ese precio, corta, para que la persona lo revise.`;
+- texto_original: la parte del mensaje que trae ese precio, corta, para que la persona lo revise.
+- ${REGLAS_EQUIV}`;
+const HERRAMIENTA_EQUIV = {
+  name: 'revisar_equivalencias',
+  description: 'Registra qué tiene cada producto pedido y si cada producto ofrecido es equivalente.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      pedidos: { type: 'array', items: { type: 'object', properties: { item_id: { type: 'string' }, ingrediente_activo: { type: 'string' }, concentracion: { type: 'string' } }, required: ['item_id'] } },
+      ofertas: { type: 'array', items: { type: 'object', properties: { clave: { type: 'string', description: 'clave de la oferta, tal como viene' }, corresponde_a: { type: 'string', description: 'item_id del producto pedido al que de verdad corresponde, si no es el asignado' }, ...CAMPOS_EQUIV }, required: ['clave', 'equivalente'] } },
+    },
+    required: ['ofertas'],
+  },
+};
+const PROMPT_EQUIV = `Eres asesor técnico de compras de una empresa agrícola chilena (avellanos, cerezos, cultivos). Se pidió cotizar ciertos productos (agroquímicos, coadyuvantes, fertilizantes) y algunos proveedores ofrecieron otro nombre comercial. Para cada producto pedido indica su ingrediente activo y concentración, y para cada oferta llama UNA vez a la herramienta revisar_equivalencias diciendo si equivale al producto pedido al que fue asignada. Si la oferta corresponde claramente a OTRO de los productos pedidos (por ejemplo, el proveedor la puso en otro orden), indica ese item_id en corresponde_a y evalúa la equivalencia contra ese producto.
+${REGLAS_EQUIV}`;
 
 export const config = { path: '/api/leer-documento' };
 
@@ -603,7 +629,7 @@ export default async function handler(request) {
       let r8;
       try {
         r8 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-          body: JSON.stringify({ model: MODELO, max_tokens: 6000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_COTIZACION], tool_choice: { type: 'auto' }, messages: msgs }) });
+          body: JSON.stringify({ model: MODELO, max_tokens: 14000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_COTIZACION], tool_choice: { type: 'auto' }, messages: msgs }) });
       } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
       if (!r8.ok) { let d = ''; try { const e = await r8.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r8.status + ')' + d }, 502); }
       const d8 = await r8.json(), u8 = (d8.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_cotizacion');
@@ -611,6 +637,24 @@ export default async function handler(request) {
       msgs = [...msgs, { role: 'assistant', content: d8.content || [] }, { role: 'user', content: 'Registra lo cotizado llamando a la herramienta registrar_cotizacion.' }];
     }
     return json({ error: 'No se pudo leer la cotización' }, 502);
+  }
+  if (body.modo === 'equivalencias') {
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 60).map(x => ({ item_id: String((x && x.id) || '').slice(0, 20), nombre: String((x && x.nombre) || '').slice(0, 120), ingrediente_activo: String((x && x.ia) || '').slice(0, 120), unidad: String((x && x.unidad) || '').slice(0, 20) })).filter(x => x.item_id);
+    const ofertas = (Array.isArray(body.ofertas) ? body.ofertas : []).slice(0, 120).map(x => ({ clave: String((x && x.clave) || '').slice(0, 60), item_id: String((x && x.item_id) || '').slice(0, 20), ofrecido: String((x && x.ofrecido) || '').slice(0, 160), proveedor: String((x && x.proveedor) || '').slice(0, 80), envase: String((x && x.envase) || '').slice(0, 60) })).filter(x => x.clave && x.ofrecido);
+    if (!items.length || !ofertas.length) return json({ error: 'No hay productos ofrecidos para revisar' }, 400);
+    let msgs = [{ role: 'user', content: PROMPT_EQUIV + '\n\nProductos pedidos (JSON):\n' + JSON.stringify(items) + '\n\nOfertas con otro nombre (JSON):\n' + JSON.stringify(ofertas) }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r9;
+      try {
+        r9 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 14000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_EQUIV], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r9.ok) { let d = ''; try { const e = await r9.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r9.status + ')' + d }, 502); }
+      const d9 = await r9.json(), u9 = (d9.content || []).find(b => b.type === 'tool_use' && b.name === 'revisar_equivalencias');
+      if (u9) return json({ ok: true, equivalencias: u9.input });
+      msgs = [...msgs, { role: 'assistant', content: d9.content || [] }, { role: 'user', content: 'Registra el resultado llamando a la herramienta revisar_equivalencias.' }];
+    }
+    return json({ error: 'No se pudieron revisar las equivalencias' }, 502);
   }
   if (body.modo === 'ingredientes') {
     const prods = (Array.isArray(body.productos) ? body.productos : []).map(x => String((x && x.nombre) || '').trim().slice(0, 120)).filter(Boolean).slice(0, 8);
