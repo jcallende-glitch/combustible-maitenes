@@ -21867,6 +21867,7 @@ function htmlEditorCotInv() {
   const items = (D.items || []).map((it, i) => htmlItemCotInv(it, i, D)).join('');
   return `${dl('cot-dl-nom', noms)}${dl('cot-dl-ia', ias)}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><button class="btn" style="width:auto" onclick="cotVolverInv()">← Cotizaciones</button><span style="font-size:12px;color:var(--acero)">N° ${D.n} · <span id="cot-estado"></span></span></div>
+    <div id="cot-comp-top">${htmlCompTopCotInv()}</div>
     <div class="field"><label>Qué se cotiza</label><input type="text" data-k="titulo" value="${escA(D.titulo || '')}" placeholder="Ej.: Fungicidas avellanos enero" onchange="cotCambioInv(this)"></div>
     <div class="field"><label>Facturar a (cantidad y fecha de pago de cada una)</label>${raz}<a href="#" style="font-size:12px" onclick="event.preventDefault();cotRazonesCfgInv()">⚙️ Agregar o editar razones sociales (nombre y RUT)</a></div>
     <div class="cultivos-label" style="margin-top:10px">Productos</div>
@@ -21926,7 +21927,7 @@ window.cotCambioInv = function(el) {
     else { q.cant = numCotInv(val); q.manual = q.cant != null; }
     recalcItemCotInv(it);
   }
-  if (k[0] !== 'mensaje') { cotizPdfInv = null; const pb = document.getElementById('cot-pdf'); if (pb) pb.innerHTML = htmlPdfBoxCotInv(); const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv(); }
+  if (k[0] !== 'mensaje') { cotizPdfInv = null; const pb = document.getElementById('cot-pdf'); if (pb) pb.innerHTML = htmlPdfBoxCotInv(); refrescarRespCotInv(); }
   cotRefrescarTodoInv(); cotGuardarLuegoInv();
 };
 // Nombre conocido: trae el ingrediente activo y la unidad del inventario, y la dosis de la última cotización de ese producto
@@ -22069,50 +22070,72 @@ function diasPagoCotInv(t) {
   const x = String(t || '').toLowerCase(); if (!x) return null; if (/contado|al d[ií]a|anticipad|transferencia inmediata/.test(x)) return 0;
   const n = (x.match(/\d{1,3}/g) || []).map(Number).filter(v => v > 0 && v <= 365); return n.length ? Math.round(n.reduce((a, b) => a + b, 0) / n.length) : null;
 }
+function otroProdCotInv(it, q) {
+  if (!q || !q.ofrecido) return false; const a = normNom(q.ofrecido), b = normNom(it.nombre || it.ia || '');
+  return !!a && !!b && !a.includes(b) && !b.includes(a);
+}
+function baseCotInv(D) {
+  const R = D.respuestas || [], dh = dolarHoyCotInv(), mon = r => r.moneda === 'US$' ? 'US$' : '$';
+  const ms = new Set(R.filter(r => Object.values(r.precios || {}).some(q => q && q.precio != null)).map(mon)), base = ms.size === 1 ? [...ms][0] : '$';
+  const conv = (m, dol, p) => { p = Number(p); if (!(p > 0)) return null; if (m === base) return p; const d = Number(dol) > 0 ? Number(dol) : dh; if (!d) return null; return base === '$' ? p * d : p / d; };
+  return { base, dh, fmt: p => fmtPrecioCotInv(base, p), val: (r, q) => q && q.precio != null ? conv(mon(r), r.dolar, q.precio) : null, conv,
+    hoy: base === '$' && R.some(r => mon(r) === 'US$' && !r.dolar) && !!dh, faltaDol: base === '$' && !dh ? R.filter(r => mon(r) === 'US$' && !r.dolar).map(r => r.proveedor) : [] };
+}
 // Comparación automática: por producto el más barato y cuánto más caros los demás; totales (mezcla vs todo a uno); plazo de pago; vs última compra
 function compCotInv(D) {
-  const R = D.respuestas || [], its = (D.items || []).filter(it => it.nombre || it.ia);
+  const R = D.respuestas || [], its = (D.items || []).filter(it => it.nombre || it.ia), B = baseCotInv(D);
   const prods = its.map(it => {
-    const cant = totalItemCotInv(D, it), ofs = R.map(r => { const q = (r.precios || {})[it.id]; const c = q && q.precio != null ? clpCotInv(r.moneda, r.dolar, q.precio) : null; return c != null && c > 0 ? { r, q, c } : null; }).filter(Boolean).sort((a, b) => a.c - b.c);
+    const cant = totalItemCotInv(D, it), todos = R.map(r => { const q = (r.precios || {})[it.id]; const c = B.val(r, q); return c != null && c > 0 ? { r, q, c } : null; }).filter(Boolean).sort((a, b) => a.c - b.c);
+    // Un precio muy distinto a los demás (más de 3 veces o menos de un tercio de la mediana) suele ser otra moneda, otra unidad o un error: no entra al ranking
+    const med = todos.length >= 3 ? todos[Math.floor((todos.length - 1) / 2)].c : null, raros = med ? todos.filter(o => o.c > med * 3 || o.c < med / 3) : [];
+    const ofs = todos.filter(o => !raros.includes(o));
     ofs.forEach(o => { o.pct = ofs.length > 1 ? (o.c / ofs[0].c - 1) * 100 : null; });
-    let ult = null; try { const u = ultimoPrecioCotInv(it, cotizEditIdInv); if (u && (u.unidad || it.unidad) === it.unidad) { const uc = u.moneda === 'US$' ? (dolarHoyCotInv() ? u.precio * dolarHoyCotInv() : null) : u.precio; if (uc > 0) ult = { ...u, c: uc }; } } catch (e) {}
-    const sin = R.filter(r => !ofs.some(o => o.r === r)).map(r => r.proveedor);
-    return { it, cant, ofs, best: ofs[0] || null, ult, sin, ahorro: ofs.length > 1 && cant ? (ofs[1].c - ofs[0].c) * cant : null };
+    let ult = null; try { const u = ultimoPrecioCotInv(it, cotizEditIdInv); if (u && (u.unidad || it.unidad) === it.unidad) { const uc = B.conv(u.moneda === 'US$' ? 'US$' : '$', null, u.precio); if (uc > 0) ult = { ...u, c: uc }; } } catch (e) {}
+    const sin = R.filter(r => !todos.some(o => o.r === r)).map(r => r.proveedor);
+    return { it, cant, ofs, raros, best: ofs[0] || null, ult, sin, ahorro: ofs.length > 1 && cant ? (ofs[1].c - ofs[0].c) * cant : null };
   });
   const conPrecio = prods.filter(x => x.best), mezcla = conPrecio.reduce((a, x) => a + x.best.c * (x.cant || 0), 0);
-  const unos = R.map(r => { const ps = prods.map(x => x.ofs.find(o => o.r === r)); const completo = conPrecio.length && conPrecio.every(x => x.ofs.some(o => o.r === r)); return { r, completo, t: prods.reduce((a, x, k) => a + (ps[k] ? ps[k].c * (x.cant || 0) : 0), 0), dias: diasPagoCotInv(r.pago) }; }).filter(u => u.completo).sort((a, b) => a.t - b.t);
-  return { R, its, prods, conPrecio, mezcla, unos };
+  const unos = R.map(r => { const ps = prods.map(x => x.ofs.find(o => o.r === r) || x.raros.find(o => o.r === r)); const completo = conPrecio.length && conPrecio.every(x => x.ofs.some(o => o.r === r)); return { r, completo, t: prods.reduce((a, x, k) => a + (ps[k] ? ps[k].c * (x.cant || 0) : 0), 0), dias: diasPagoCotInv(r.pago) }; }).filter(u => u.completo).sort((a, b) => a.t - b.t);
+  return { R, its, prods, conPrecio, mezcla, unos, B };
 }
 function htmlCompCotInv(D) {
-  const C = compCotInv(D); if (!C.conPrecio.length) return '';
-  const P = n => pesoInv(Math.round(n)), U = it => unidadSingCotInv(it.unidad), cuantos = C.R.length;
+  const C = compCotInv(D); if (!C.conPrecio.length && !C.prods.some(x => x.raros.length)) return '';
+  const P = n => C.B.base === 'US$' ? C.B.fmt(n) : pesoInv(Math.round(n)), U = it => unidadSingCotInv(it.unidad), cuantos = C.R.length;
   const lineas = C.prods.map(x => {
     const nom = `<b>${escA(x.it.nombre || x.it.ia)}</b>${x.cant ? ` <span style="color:var(--acero)">(${fmtCotInv(x.cant)} ${escA(x.it.unidad || '')})</span>` : ''}`;
-    if (!x.best) return `<div style="margin:5px 0">${nom}: <span style="color:var(--acero)">nadie lo ha cotizado todavía</span></div>`;
+    const raro = x.raros.length ? `<div style="font-size:11.5px;color:#B45309">⚠️ Revisa ${x.raros.map(o => `${escA(o.r.proveedor)} (${escA(fmtPrecioCotInv(o.r.moneda, o.q.precio))}${o.q.ofrecido ? ', ' + escA(o.q.ofrecido) : ''})`).join(', ')}: muy distinto a los demás, ¿otra moneda, unidad o envase? No entra en la comparación.</div>` : '';
+    if (!x.best) return `<div style="margin:5px 0">${nom}: <span style="color:var(--acero)">nadie lo ha cotizado todavía</span>${raro}</div>`;
     const b = x.best, otros = x.ofs.slice(1).map(o => `${escA(o.r.proveedor)} <b style="color:#B91C1C">${pctTxtInv(o.pct)}</b>`).join(' · ');
     const vsUlt = x.ult ? (() => { const d = (b.c / x.ult.c - 1) * 100; return ` · vs ${x.ult.fuente === 'factura' ? 'última factura' : 'último cotizado'} (${escA(x.ult.prov)}, ${fmtFechaInv(x.ult.fecha).slice(0, 5)}${String(x.ult.fecha).slice(0, 4) !== hoyIsoInv().slice(0, 4) ? '-' + String(x.ult.fecha).slice(2, 4) : ''}: ${P(x.ult.c)}) <b style="color:${d > 0.5 ? '#B91C1C' : d < -0.5 ? 'var(--verde)' : 'var(--acero)'}">${pctTxtInv(d)}</b>`; })() : '';
-    return `<div style="margin:5px 0;line-height:1.45">${nom}: 🥇 <b style="color:var(--verde)">${escA(b.r.proveedor)} ${P(b.c)}/${escA(U(x.it))}</b>${b.q.ofrecido ? ` <span style="color:#1D4ED8">(${escA(b.q.ofrecido)})</span>` : ''}${otros ? ' · ' + otros : ''}${x.ahorro ? ` · ahorras <b>${P(x.ahorro)}</b> frente al 2°` : ''}${vsUlt}${x.sin.length && cuantos > 1 ? `<div style="font-size:11.5px;color:var(--acero)">Sin precio de: ${escA(x.sin.join(', '))}</div>` : ''}</div>`;
+    return `<div style="margin:5px 0;line-height:1.45">${nom}: 🥇 <b style="color:var(--verde)">${escA(b.r.proveedor)} ${P(b.c)}/${escA(U(x.it))}</b>${otroProdCotInv(x.it, b.q) ? ` <span style="color:#1D4ED8">(${escA(b.q.ofrecido)})</span>` : ''}${otros ? ' · ' + otros : ''}${x.ahorro ? ` · ahorras <b>${P(x.ahorro)}</b> frente al 2°` : ''}${vsUlt}${x.sin.length && cuantos > 1 ? `<div style="font-size:11.5px;color:var(--acero)">Sin precio de: ${escA(x.sin.join(', '))}</div>` : ''}${raro}</div>`;
   }).join('');
   let tot = '';
   if (cuantos > 1 && C.mezcla > 0) {
-    tot += `<div style="border-top:1px solid #D1FAE5;margin-top:6px;padding-top:6px"><b>Comprando lo más barato de cada uno:</b> ${P(C.mezcla)} neto${C.conPrecio.length < C.its.length ? ` <span style="color:var(--acero)">(${C.conPrecio.length} de ${C.its.length} productos)</span>` : ''}</div>`;
+    tot += `<div style="border-top:1px solid #D1FAE5;margin-top:6px;padding-top:6px"><b>Comprando lo más barato de cada uno:</b> ${C.B.hoy ? '≈ ' : ''}${P(C.mezcla)} neto${C.conPrecio.length < C.its.length ? ` <span style="color:var(--acero)">(${C.conPrecio.length} de ${C.its.length} productos)</span>` : ''}</div>`;
     if (C.unos.length) tot += C.unos.map(u => `<div>Todo a ${escA(u.r.proveedor)}: ${P(u.t)} <b style="color:${u.t > C.mezcla + 1 ? '#B91C1C' : 'var(--verde)'}">${u.t > C.mezcla + 1 ? pctTxtInv((u.t / C.mezcla - 1) * 100) + ' (' + P(u.t - C.mezcla) + ' más)' : '= lo más barato'}</b>${u.r.pago ? ` <span style="color:var(--acero)">· pago ${escA(u.r.pago)}</span>` : ''}</div>`).join('');
     else tot += '<div style="color:var(--acero)">Ningún proveedor cotizó todos los productos.</div>';
     const ds = C.R.map(r => ({ r, d: diasPagoCotInv(r.pago) })).filter(x => x.d != null);
     if (ds.length > 1 && Math.max(...ds.map(x => x.d)) - Math.min(...ds.map(x => x.d)) >= 30) tot += `<div style="color:#B45309;margin-top:4px">⚠️ Los plazos de pago son distintos (${ds.sort((a, b) => b.d - a.d).map(x => `${escA(x.r.proveedor)} ${x.d ? x.d + ' días' : 'contado'}`).join(', ')}): un precio un poco más alto con más plazo puede convenir.</div>`;
-    const otro = C.prods.filter(x => x.ofs.some(o => o.q.ofrecido)).map(x => x.it.nombre || x.it.ia);
+    const otro = C.prods.filter(x => x.ofs.some(o => otroProdCotInv(x.it, o.q))).map(x => x.it.nombre || x.it.ia);
     if (otro.length) tot += `<div style="color:#B45309;margin-top:4px">⚠️ En ${escA(otro.join(', '))} algún proveedor ofrece otro producto: revisa que sea equivalente (ingrediente activo y concentración).</div>`;
   }
-  const faltaDol = C.R.filter(r => r.moneda === 'US$' && !r.dolar).map(r => r.proveedor);
-  if (faltaDol.length) tot += `<div style="color:#B45309;margin-top:4px">⚠️ ${escA(faltaDol.join(', '))} cotizó en US$ sin dólar anotado: no entra en la comparación.</div>`;
+  if (C.B.faltaDol.length) tot += `<div style="color:#B45309;margin-top:4px">⚠️ ${escA(C.B.faltaDol.join(', '))} cotizó en US$ y no hay dólar para pasarlo a pesos: no entra en la comparación.</div>`;
+  else if (C.B.hoy) tot += `<div style="color:var(--acero);margin-top:4px">Los precios en US$ sin dólar anotado se pasaron a pesos con el dólar de hoy (${pesoInv(C.B.dh)}).</div>`;
+  if (C.B.base === 'US$') tot += `<div style="color:var(--acero);margin-top:4px">Todos cotizaron en US$: se compara en dólares.</div>`;
   const yaEleg = C.prods.every(x => !x.best || x.it.elegida === x.best.r.id);
   return `<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px;font-size:12.5px;margin:4px 0 8px">
     <div style="font-weight:800;font-size:13.5px;margin-bottom:2px">📊 ${cuantos > 1 ? `Comparación de ${cuantos} respuestas` : 'Precio cotizado'}</div>${lineas}${tot}
+    <a href="#" style="font-size:12px;display:inline-block;margin-top:6px" onclick="event.preventDefault();const t=document.getElementById('cot-resp-box');if(t)t.scrollIntoView({behavior:'smooth'})">Ver la tabla y las respuestas ↓</a>
     ${cuantos > 1 && !yaEleg ? `<button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:8px;padding:8px" onclick="cotElegirMejoresInv()">✓ Elegir los más baratos</button>` : ''}</div>`;
+}
+function htmlCompTopCotInv() { const D = cotizDocInv; return D && (D.respuestas || []).length ? htmlCompCotInv(D) : ''; }
+function refrescarRespCotInv() {
+  const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv();
+  const ct = document.getElementById('cot-comp-top'); if (ct) ct.innerHTML = htmlCompTopCotInv();
 }
 window.cotElegirMejoresInv = function() {
   const D = cotizDocInv; if (!D) return; compCotInv(D).prods.forEach(x => { if (x.best) x.it.elegida = x.best.r.id; });
-  const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv(); cotGuardarLuegoInv(); toast('✓ Elegido el más barato de cada producto', true);
+  refrescarRespCotInv(); cotGuardarLuegoInv(); toast('✓ Elegido el más barato de cada producto', true);
 };
 function htmlRespuestasCotInv() {
   const D = cotizDocInv; if (!D) return '';
@@ -22120,23 +22143,24 @@ function htmlRespuestasCotInv() {
   let h = `<div class="cultivos-label" style="margin-top:16px">💰 Respuestas de los proveedores</div>`;
   if (!R.length) h += `<div style="font-size:12px;color:var(--acero);margin-bottom:6px">Cuando te respondan, anota el precio de cada uno: queda guardado y se compara con los demás.</div>`;
   else {
+    const C0 = compCotInv(D);
     const th = 'padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:11px;vertical-align:bottom;background:#F3F4F6;color:var(--negro);font-family:inherit;text-transform:none;letter-spacing:0';
     const cab = `<tr><th style="${th};text-align:left">Producto</th>${R.map(r => `<th style="${th};min-width:84px"><div style="font-size:12px;overflow-wrap:anywhere">${escA(r.proveedor)}</div><div style="font-weight:400;color:var(--acero)">${fmtFechaInv(r.fecha).slice(0, 5)}${r.moneda === 'US$' ? ` · US$${r.dolar ? ' a ' + pesoInv(r.dolar) : ''}` : ''}</div><a href="#" style="font-weight:400" onclick="event.preventDefault();cotRespuestaInv('${r.id}')">✏️ editar</a></th>`).join('')}</tr>`;
     const filas = its.map(it => {
-      const cl = R.map(r => { const q = (r.precios || {})[it.id]; return q && q.precio != null ? clpCotInv(r.moneda, r.dolar, q.precio) : null; }), vs = cl.filter(x => x != null && x > 0), min = vs.length > 1 ? Math.min(...vs) : null;
+      const cp = (C0.prods.find(x => x.it.id === it.id) || { ofs: [] }), cl = R.map(r => { const o = cp.ofs.find(o => o.r === r); return o ? o.c : null; }), vs = cl.filter(x => x != null && x > 0), min = vs.length > 1 ? Math.min(...vs) : null;
       return `<tr><td style="padding:6px;border-bottom:1px solid var(--borde);font-size:12px;overflow-wrap:anywhere"><b>${escA(it.nombre || it.ia)}</b><div style="color:var(--acero)">${fmtCotInv(totalItemCotInv(D, it))} ${escA(it.unidad || '')}</div></td>${R.map((r, j) => { const q = (r.precios || {})[it.id], el = it.elegida === r.id;
         if (!q || q.precio == null) return `<td style="padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:12px;color:var(--acero)">${q && q.ofrecido ? escA(q.ofrecido) : '–'}</td>`;
-        return `<td style="padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:12px;${cl[j] === min ? 'background:#ECF1E8;' : ''}${el ? 'outline:2px solid var(--verde);outline-offset:-2px;' : ''}"><b style="${cl[j] === min ? 'color:var(--verde)' : ''}">${fmtPrecioCotInv(r.moneda, q.precio)}</b>${r.moneda === 'US$' && cl[j] ? `<div style="color:var(--acero)">≈ ${pesoInv(cl[j])}</div>` : ''}${min && cl[j] ? (cl[j] === min ? '<div style="color:var(--verde);font-weight:700">🥇 mejor</div>' : `<div style="color:#B91C1C;font-weight:700">${pctTxtInv((cl[j] / min - 1) * 100)}</div>`) : ''}${q.ofrecido ? `<div style="color:#1D4ED8;overflow-wrap:anywhere">${escA(q.ofrecido)}</div>` : ''}${q.envase ? `<div style="color:var(--acero)">${escA(q.envase)}</div>` : ''}<div><a href="#" style="font-size:11px;${el ? 'color:var(--verde);font-weight:700' : ''}" onclick="event.preventDefault();cotElegirInv('${it.id}','${r.id}')">${el ? '✓ elegido' : 'elegir'}</a></div></td>`; }).join('')}</tr>`;
+        return `<td style="padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:12px;${min != null && cl[j] === min ? 'background:#ECF1E8;' : ''}${el ? 'outline:2px solid var(--verde);outline-offset:-2px;' : ''}"><b style="${min != null && cl[j] === min ? 'color:var(--verde)' : ''}">${fmtPrecioCotInv(r.moneda, q.precio)}</b>${r.moneda === 'US$' && C0.B.base === '$' && cl[j] ? `<div style="color:var(--acero)">≈ ${pesoInv(cl[j])}</div>` : ''}${cl[j] == null && cp.raros && cp.raros.some(o => o.r === r) ? '<div style="color:#B45309">⚠️ revisar</div>' : ''}${min && cl[j] ? (cl[j] === min ? '<div style="color:var(--verde);font-weight:700">🥇 mejor</div>' : `<div style="color:#B91C1C;font-weight:700">${pctTxtInv((cl[j] / min - 1) * 100)}</div>`) : ''}${q.ofrecido ? `<div style="color:#1D4ED8;overflow-wrap:anywhere">${escA(q.ofrecido)}</div>` : ''}${q.envase ? `<div style="color:var(--acero)">${escA(q.envase)}</div>` : ''}<div><a href="#" style="font-size:11px;${el ? 'color:var(--verde);font-weight:700' : ''}" onclick="event.preventDefault();cotElegirInv('${it.id}','${r.id}')">${el ? '✓ elegido' : 'elegir'}</a></div></td>`; }).join('')}</tr>`;
     }).join('');
-    const tots = R.map(r => { let t = 0, n = 0, ok = true; its.forEach(it => { const q = (r.precios || {})[it.id]; if (q && q.precio != null) { const c = clpCotInv(r.moneda, r.dolar, q.precio); if (c == null) ok = false; else { t += c * totalItemCotInv(D, it); n++; } } }); return { t, n, ok }; });
-    const pie = `<tr><td style="padding:6px;font-size:12px;font-weight:700">Total neto</td>${tots.map((x, j) => `<td style="padding:6px;text-align:right;font-size:12px"><b>${x.n && x.ok ? (R[j].moneda === 'US$' ? '≈ ' : '') + pesoInv(x.t) : '–'}</b><div style="color:var(--acero)">${x.n} de ${its.length}</div></td>`).join('')}</tr>`;
+    const tots = R.map(r => { let t = 0, n = 0, ok = true; its.forEach(it => { const q = (r.precios || {})[it.id]; if (q && q.precio != null) { const c = C0.B.val(r, q); if (c == null) ok = false; else { t += c * totalItemCotInv(D, it); n++; } } }); return { t, n, ok, raro: C0.prods.some(x => x.raros.some(o => o.r === r)) }; });
+    const pie = `<tr><td style="padding:6px;font-size:12px;font-weight:700">Total neto</td>${tots.map((x, j) => `<td style="padding:6px;text-align:right;font-size:12px"><b>${x.n && x.ok ? (R[j].moneda === 'US$' && C0.B.base === '$' ? '≈ ' + pesoInv(x.t) : C0.B.fmt(x.t)) : '–'}</b><div style="color:var(--acero)">${x.n} de ${its.length}</div>${x.raro ? '<div style="color:#B45309">⚠️ incluye un precio a revisar</div>' : ''}</td>`).join('')}</tr>`;
     const cond = R.filter(r => r.pago || r.entrega || r.nota).map(r => `<div style="font-size:12px;overflow-wrap:anywhere"><b>${escA(r.proveedor)}:</b> ${[r.pago ? 'pago ' + r.pago : '', r.entrega ? 'entrega ' + r.entrega : '', r.nota].filter(Boolean).map(escA).join(' · ')}</div>`).join('');
-    h += htmlCompCotInv(D) + `<div style="overflow-x:auto;margin:4px 0 6px"><table style="border-collapse:collapse;width:100%;min-width:${140 + R.length * 92}px"><thead>${cab}</thead><tbody>${filas}${pie}</tbody></table></div>
-      <div style="font-size:11px;color:var(--acero);margin-bottom:4px">En verde el más barato de cada producto y, en rojo, cuánto más caro está cada uno${R.some(r => r.moneda === 'US$') ? ' (los en US$ pasados a pesos con el dólar anotado)' : ''}. "Elegir" marca con quién compras.</div>${cond}`;
+    h += `<div style="overflow-x:auto;margin:4px 0 6px"><table style="border-collapse:collapse;width:100%;min-width:${140 + R.length * 92}px"><thead>${cab}</thead><tbody>${filas}${pie}</tbody></table></div>
+      <div style="font-size:11px;color:var(--acero);margin-bottom:4px">En verde el más barato de cada producto y, en rojo, cuánto más caro está cada uno${C0.B.base === '$' && R.some(r => r.moneda === 'US$') ? ' (los en US$ pasados a pesos con el dólar anotado o el de hoy)' : ''}. "Elegir" marca con quién compras.</div>${cond}`;
   }
   return h + `<button class="btn" style="width:100%;justify-content:center;margin-top:6px" onclick="cotRespuestaInv()">➕ Anotar respuesta de un proveedor</button>`;
 }
-window.cotElegirInv = function(itemId, rid) { const it = (cotizDocInv.items || []).find(x => x.id === itemId); if (!it) return; it.elegida = it.elegida === rid ? null : rid; const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv(); cotGuardarLuegoInv(); };
+window.cotElegirInv = function(itemId, rid) { const it = (cotizDocInv.items || []).find(x => x.id === itemId); if (!it) return; it.elegida = it.elegida === rid ? null : rid; refrescarRespCotInv(); cotGuardarLuegoInv(); };
 // Proveedores para elegir en la respuesta: los que ya respondieron, los de los grupos y los de facturas elegidos (sin repetir)
 function provsCotInv() {
   const out = [], vistos = new Set(), add = n => { n = String(n || '').trim(); const k = normNom(n).split(' ')[0]; if (!n || !k || vistos.has(k)) return; vistos.add(k); out.push(n); };
@@ -22252,13 +22276,13 @@ window.cotGuardarRespuestaInv = async function(rid) {
   const mp = g('cot-r-ia-txt').trim();
   const r = { id: rid, proveedor: prov, fecha: g('cot-r-fecha') || hoyIsoInv(), moneda: mon, dolar: dol, pago: g('cot-r-pago').trim(), entrega: g('cot-r-ent').trim(), nota: g('cot-r-nota').trim(), precios, ...(mp ? { mensajeProv: mp.slice(0, 4000) } : {}), anotado: Date.now(), por: currentUser || '' };
   D.respuestas = (D.respuestas || []).filter(x => x.id !== rid).concat([r]).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
-  cerrarModalInvDin('cot-resp'); const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv();
+  cerrarModalInvDin('cot-resp'); refrescarRespCotInv();
   await cotGuardarYaInv(); toast('✓ Respuesta de ' + prov + ' guardada', true);
 };
 window.cotBorrarRespuestaInv = async function(rid) {
   const D = cotizDocInv; if (!D || !confirm('¿Borrar esta respuesta y sus precios?')) return;
   D.respuestas = (D.respuestas || []).filter(x => x.id !== rid); (D.items || []).forEach(it => { if (it.elegida === rid) it.elegida = null; });
-  cerrarModalInvDin('cot-resp'); const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv(); await cotGuardarYaInv();
+  cerrarModalInvDin('cot-resp'); refrescarRespCotInv(); await cotGuardarYaInv();
 };
 // 💲 Precios cotizados: la base de valores de todas las cotizaciones
 window.cotVistaInv = function(v) { cotizVistaInv = v; renderCotizInv(); };
