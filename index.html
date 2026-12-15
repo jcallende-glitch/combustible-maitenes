@@ -18315,6 +18315,64 @@ function filasCsvInv(txt) {
   const cab = partir(lineas[0]);
   return lineas.slice(1).map(l => { const v = partir(l), o = {}; cab.forEach((h, i) => o[h] = v[i] != null ? v[i] : ''); return o; });
 }
+// 🔍 Comparar con el Registro de Compras del SII: lo que el SII tiene a nombre de la empresa y la app no (por ejemplo,
+// proveedores con sistema propio que mandan el XML a otro correo y nunca llegan a la bandeja que lee el robot)
+let rcvFaltantesInv = [];
+const tipoRcvInv = v => { const n = parseInt(v, 10); if (n) return n; const t = normNom(String(v || '')); return /credito/.test(t) ? 61 : /debito/.test(t) ? 56 : /guia/.test(t) ? 52 : /compra/.test(t) ? 46 : /exent/.test(t) ? 34 : /factura/.test(t) ? 33 : 0; };
+window.rcvCompararInv = function() {
+  const fi = document.createElement('input'); fi.type = 'file'; fi.accept = '.csv,.xlsx,.xls'; fi.multiple = true;
+  fi.onchange = async () => {
+    const fs = [...(fi.files || [])]; if (!fs.length) return;
+    try {
+      toast('Comparando con el Registro de Compras…', true);
+      try { activarDteTodosInv(); } catch (e) {}
+      for (let i = 0; i < 50 && !dteTodosInv; i++) await new Promise(r => setTimeout(r, 200));
+      const enApp = new Map((dteTodosInv || dteRecibidosInv || []).map(d => [d.id, d]));
+      const desde = (robotSiiInv && robotSiiInv.desdeFecha) || '2026-11-01';
+      const filas = []; for (const f of fs) filas.push(...(await leerFilasArchivoInv(f)));
+      if (!filas.length || !esRcvInv(filas)) { toast('Ese archivo no parece el Registro de Compras del SII (Compras → Descargar detalles)', false); return; }
+      const vistos = new Set(), faltan = [], antes = [], conDetalle = [], sinDetalle = [];
+      for (const r of filas) {
+        const tipo = tipoRcvInv(colPrioInv(r, 'tipodoc', 'tipodocumento', 'tipo')), folio = String(colPrioInv(r, 'folio')).trim().replace(/^0+/, ''), rut = normRutDte(colPrioInv(r, 'rutproveedor', 'rutemisor', 'rut'));
+        const fecha = fechaCeldaInv(colPrioInv(r, 'fechadocto', 'fechadocumento', 'fechaemision', 'fechaemis', 'fecha'));
+        if (!tipo || !folio || !/^\d{6,8}-[\dK]$/.test(rut) || !fechaValidaInv(fecha)) continue;
+        const id = idDteInv(rut, tipo, folio); if (vistos.has(id)) continue; vistos.add(id);
+        const x = { id, tipo, folio: Number(folio) || folio, rutEmisor: rut, razonSocial: String(colPrioInv(r, 'razonsocial', 'proveedor', 'nombre') || '').trim(), fecha, fechaRecepcion: fechaCeldaInv(colPrioInv(r, 'fecharecepcion')) || '',
+          neto: Math.round(montoCeldaInv(colPrioInv(r, 'montoneto')) || 0), exento: Math.round(montoCeldaInv(colPrioInv(r, 'montoexento')) || 0), iva: Math.round(montoCeldaInv(colPrioInv(r, 'montoivarecuperable', 'montoiva')) || 0), total: Math.round(montoCeldaInv(colPrioInv(r, 'montototal', 'total')) || 0) };
+        if (fecha < desde) { antes.push(x); continue; }
+        const a = enApp.get(id);
+        if (!a) faltan.push(x); else if (a.sinXml || !(a.items || []).length) sinDetalle.push(x); else conDetalle.push(x);
+      }
+      rcvFaltantesInv = faltan;
+      const porProv = new Map(); faltan.forEach(x => { const k = x.rutEmisor; const o = porProv.get(k) || { nombre: x.razonSocial || rutFmtDte(k), n: 0, total: 0, folios: [] }; o.n++; o.total += x.total; if (o.folios.length < 6) o.folios.push(x.folio); porProv.set(k, o); });
+      const provs = [...porProv.values()].sort((a, b) => b.n - a.n || a.nombre.localeCompare(b.nombre, 'es'));
+      const tot = conDetalle.length + sinDetalle.length + faltan.length;
+      abrirModalInvDin('rcv-comp', `<div style="font-weight:700;font-size:16px;margin-bottom:6px">🔍 Registro de Compras vs la app</div>
+        <div style="font-size:13px;line-height:1.5;margin-bottom:8px">Desde el ${fmtFechaInv(desde)} el SII tiene <b>${tot}</b> documento${tot === 1 ? '' : 's'} a nombre de la empresa:<br>
+          ✅ ${conDetalle.length} en la app con su detalle${sinDetalle.length ? `<br>⏳ ${sinDetalle.length} en la app sin detalle (falta el XML)` : ''}<br>
+          ${faltan.length ? `<b style="color:#B91C1C">❌ ${faltan.length} que no están en la app</b>, de ${provs.length} proveedor${provs.length === 1 ? '' : 'es'}:` : '<b style="color:var(--verde)">✓ No falta ninguno</b>'}</div>
+        ${provs.length ? `<div style="max-height:44vh;overflow:auto;border-top:1px solid var(--borde)">${provs.map(o => `<div style="padding:6px 0;border-bottom:1px solid var(--borde);font-size:13px"><div style="display:flex;justify-content:space-between;gap:8px"><b style="overflow-wrap:anywhere">${escA(o.nombre)}</b><span style="white-space:nowrap">${o.n} · ${pesoInv(o.total)}</span></div><div style="font-size:11px;color:var(--acero)">N° ${o.folios.join(', ')}${o.n > o.folios.length ? '…' : ''}</div></div>`).join('')}</div>
+          <button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:8px" onclick="rcvAgregarFaltantesInv()">➕ Agregar los ${faltan.length} a Facturas y guías (sin detalle)</button>
+          <div style="font-size:11px;color:var(--acero);margin-top:4px;line-height:1.4">Quedan con "⏳ Falta el detalle (XML)", así entran a Cuentas por pagar y al cruce con el banco. Si después llega el XML (robot o 📂 Importar XML), se completan solos con sus productos.</div>` : ''}
+        ${antes.length ? `<div style="font-size:12px;color:var(--acero);margin-top:8px">${antes.length} documento${antes.length === 1 ? ' es anterior' : 's son anteriores'} al ${fmtFechaInv(desde)}: esos van en Cuentas por pagar → 📚 Anteriores.</div>` : ''}
+        <div style="font-size:11px;color:var(--acero);margin-top:6px">Las guías de despacho no están en el Registro de Compras.</div>`);
+    } catch (e) { toast('No se pudo leer el archivo: ' + e.message, false); }
+  };
+  fi.click();
+};
+window.rcvAgregarFaltantesInv = async function() {
+  const l = rcvFaltantesInv || []; if (!l.length) return;
+  try {
+    let lote = writeBatch(dbInv), n = 0; const ts = Date.now();
+    for (const x of l) {
+      const { id, ...d } = x;
+      lote.set(doc(dbInv, 'dte_recibidos', id), { ...d, origen: 'rcv', sinXml: true, items: [], refs: [], estado: 'pendiente', creado: ts, por: currentUser || '' });
+      n++; if (n % 400 === 0) { await lote.commit(); lote = writeBatch(dbInv); }
+    }
+    if (n % 400) await lote.commit();
+    rcvFaltantesInv = []; cerrarModalInvDin('rcv-comp'); toast(`✓ ${n} documento${n === 1 ? '' : 's'} agregado${n === 1 ? '' : 's'} (sin detalle)`, true);
+  } catch (e) { toast('Error al agregar: ' + e.message, false); }
+};
 window.histSubirRcvInv = function() {
   const fi = document.createElement('input'); fi.type = 'file'; fi.accept = '.csv,.xlsx,.xls'; fi.multiple = true;
   fi.onchange = () => importarRcvInv([...(fi.files || [])]);
@@ -22967,11 +23025,12 @@ function renderDteRecibidosInv(soloLista) {
       <label class="btn btn-secondary" id="btn-dte-importar" style="flex:1;min-width:160px;justify-content:center;cursor:pointer;text-transform:none;letter-spacing:normal;font-size:15px;margin:0">📂 Importar XML<input type="file" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple style="display:none" onchange="importarXmlDteInv(this)"></label>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-secondary" style="flex:1;min-width:160px;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px" onclick="abrirPlanCuentasInv()">📒 Plan de cuentas</button><button class="btn btn-secondary" style="flex:1;min-width:160px;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px" onclick="exportarCodificacionInv()">⬇️ Exportar mes (Excel)</button></div>
+    <button class="btn btn-secondary" style="width:100%;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px;margin-bottom:8px" onclick="rcvCompararInv()">🔍 Comparar con el Registro de Compras del SII</button>
     ${lineaRobotInv()}
     <details style="font-size:12px;color:var(--acero);margin-bottom:8px"><summary style="cursor:pointer">¿De dónde saco el XML?</summary>
       <div style="margin-top:6px;line-height:1.5">
         • <strong>Del SII</strong> (todo lo que te facturan llega ahí): sii.cl → Servicios online → Factura electrónica → Sistema de facturación gratuito → Historial de DTE y respuesta a documentos recibidos → <em>Ver documentos recibidos</em> → filtra por fechas → <em>Archivo Respaldo</em> (hasta 20 por vez) y súbelo aquí.<br>
-        • <strong>Del correo</strong>: el .xml que manda el proveedor junto al PDF.<br>
+        • <strong>Del correo</strong>: el .xml que manda el proveedor junto al PDF. Algunos proveedores con sistema propio (ej. Tattersall) lo mandan solo al correo registrado para recibir facturas y no llegan a la bandeja que lee el robot: 🔍 Comparar con el Registro de Compras muestra cuáles faltan.<br>
         ${conSii ? '• <strong>🔄 Traer del SII</strong> revisa los últimos días y baja los nuevos solo.' : siiDteConfig === null ? '' : '• La descarga automática desde el SII se activa con la función dte-recibidos en Netlify.'}<br>
         Las guías de despacho no salen en el Registro de Compras y Ventas: en "Ver documentos recibidos" elige el tipo Guía de despacho.
       </div></details>
