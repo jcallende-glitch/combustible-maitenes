@@ -14419,7 +14419,7 @@ window.setTab = function(id,el) {
   if(id==='cont-cultivos') { renderCultivosInv(); }
   if(id==='cont-avellana') { renderAvellanaInv(); }
   if(id==='mercados') { renderMercadosInv(); }
-  if(id==='cotiz') { suscribirCotizInv(); renderCotizInv(); try { if (!dolarHoyCotInv()) buscarDolarHoyInv(); } catch (e) {} }
+  if(id==='cotiz') { suscribirCotizInv(); renderCotizInv(); try { if (!dolarHoyCotInv()) buscarDolarHoyInv(); } catch (e) {} try { activarDteTodosInv(); } catch (e) {} }
   if(id==='inv-pendrec') { renderPendRecInv(); }
   if(id==='inv-movimientos') { initMovimientosInv(); }
   if(id==='cisterna') { initControlCisterna(); }
@@ -21740,7 +21740,7 @@ function renderCotizInv() {
   }).join('');
   const nP = preciosCotizadosInv().length, chip = (v, t) => `<span class="cultivo-chip ${cotizVistaInv === v ? 'sel' : ''}" onclick="cotVistaInv('${v}')">${t}</span>`;
   el.innerHTML = `<div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>📋 Cotizaciones</span><button class="btn btn-verde" style="width:auto" onclick="cotNuevaInv()">➕ Nueva cotización</button></div>
-    <div class="centros-selector" style="margin:4px 0 8px">${chip('lista', `📋 Cotizaciones (${cotizListaInv.length})`)}${chip('precios', `💲 Precios cotizados (${nP})`)}</div>
+    <div class="centros-selector" style="margin:4px 0 8px">${chip('lista', `📋 Cotizaciones (${cotizListaInv.length})`)}${chip('precios', `💲 Precios (${nP})`)}</div>
     ${cotizVistaInv === 'precios' ? htmlPreciosCotInv() : `<div style="font-size:12px;color:var(--acero);margin-bottom:8px">Escribe qué quieres cotizar (nombre comercial y/o ingrediente activo, dosis y cantidad para cada razón social, con su fecha de pago) y la app arma un PDF sencillo para reenviarlo a los grupos de WhatsApp de los proveedores. Después anotas lo que responde cada proveedor y queda en los precios cotizados.</div>
     ${cards || '<div class="empty">Todavía no hay cotizaciones.</div>'}`}`;
 }
@@ -21958,18 +21958,44 @@ const clpCotInv = (moneda, dolar, p) => p == null ? null : moneda === 'US$' ? (d
 const fmtPrecioCotInv = (moneda, p) => p == null ? '' : moneda === 'US$' ? 'US$ ' + Number(p).toLocaleString('es-CL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : pesoInv(p);
 const unidadSingCotInv = u => ({ unidades: 'unidad', sacos: 'saco', envases: 'envase' }[u] || u || 'unidad');
 const totalItemCotInv = (D, it) => (D.razones || []).reduce((a, r) => a + ((it.rs || {})[r.id] && it.rs[r.id].cant || 0), 0);
-// Todos los precios de todas las cotizaciones (la que se está editando, con sus cambios)
-function preciosCotizadosInv() {
+// Precios de las facturas registradas (XML del SII) de los proveedores elegidos: valor neto por unidad de cada línea
+const unidadFacturaCotInv = u => { const t = normNom(u || '').replace(/\s/g, ''); if (/^(l|lt|lts|ltr|litro|litros)$/.test(t)) return 'L'; if (/^(kg|kgs|k|kilo|kilos)$/.test(t)) return 'kg'; if (/^(un|uni|und|unid|unidad|unidades|cu|u)$/.test(t)) return 'unidades'; if (/^saco/.test(t)) return 'sacos'; return u ? String(u).trim().toLowerCase() : ''; };
+const coincideNombreCotInv = (a, b) => { const x = normNom(a), y = normNom(b); return !!x && !!y && (x === y || (x.length >= 4 && (' ' + y + ' ').includes(' ' + x + ' ')) || (y.length >= 4 && (' ' + x + ' ').includes(' ' + y + ' '))); };
+function iaDeNombreCotInv(n) {
+  const k = ' ' + normNom(n) + ' '; let mejor = null;
+  (productosInv || []).forEach(p => { const pn = normNom(p.nombre); if (p.ingredienteActivo && pn.length >= 4 && k.includes(' ' + pn + ' ') && (!mejor || pn.length > normNom(mejor.nombre).length)) mejor = p; });
+  return mejor ? mejor.ingredienteActivo : '';
+}
+let cotizFactCacheInv = null;
+function preciosFacturasCotInv() {
+  const ruts = new Set(((cotizCfgInv && cotizCfgInv.provFacturas) || []).map(normRutDte)); if (!ruts.size) return [];
+  const docs = dteTodosInv || dteRecibidosInv || [], key = [...ruts].join(',');
+  if (cotizFactCacheInv && cotizFactCacheInv.docs === docs && cotizFactCacheInv.key === key && cotizFactCacheInv.np === (productosInv || []).length) return cotizFactCacheInv.out;
+  const out = [];
+  docs.forEach(d => {
+    if (![33, 34, 46].includes(d.tipo) || !ruts.has(normRutDte(d.rutEmisor))) return;
+    (d.items || []).forEach(x => {
+      const neto = x.neto || (x.cantidad > 0 && x.montoNeto ? x.montoNeto / x.cantidad : x.precio);
+      if (!x.nombre || !(x.cantidad > 0) || !(neto > 0) || /\b(flete|fletes|despacho|transporte|servicio de)\b/i.test(x.nombre)) return;
+      out.push({ fuente: 'factura', prod: x.nombre, nombre: x.nombre, ia: iaDeNombreCotInv(x.nombre), prov: d.razonSocial || rutFmtDte(d.rutEmisor), precio: Math.round(neto * 100) / 100, moneda: '$', dolar: null, clp: neto, unidad: unidadFacturaCotInv(x.unidad), envase: '', fecha: d.fecha || '', folio: d.folio, dteId: d.id, cantidad: x.cantidad, elegido: false, pago: '', titulo: '' });
+    });
+  });
+  cotizFactCacheInv = { docs, key, np: (productosInv || []).length, out };
+  return out;
+}
+// Todos los precios: de las cotizaciones (la que se está editando, con sus cambios) y de las facturas elegidas
+function preciosCotizadosInv() { return preciosSoloCotizInv().concat(preciosFacturasCotInv()); }
+function preciosSoloCotizInv() {
   const lista = cotizListaInv.filter(c => c.id !== cotizEditIdInv).concat(cotizEditIdInv && cotizDocInv ? [{ id: cotizEditIdInv, ...cotizDocInv }] : []), out = [];
   lista.forEach(c => (c.respuestas || []).forEach(r => (c.items || []).forEach(it => {
     const q = (r.precios || {})[it.id]; if (!q || q.precio == null) return;
-    out.push({ prod: q.ofrecido || it.nombre || it.ia, nombre: it.nombre || '', ia: it.ia || '', prov: r.proveedor, precio: q.precio, moneda: r.moneda || '$', dolar: r.dolar || null, clp: clpCotInv(r.moneda, r.dolar, q.precio), unidad: it.unidad || '', envase: q.envase || '', fecha: r.fecha || c.fecha, n: c.n, cotId: c.id, itemId: it.id, elegido: it.elegida === r.id, pago: r.pago || '', titulo: c.titulo || '' });
+    out.push({ fuente: 'cotizacion', prod: q.ofrecido || it.nombre || it.ia, nombre: it.nombre || '', ia: it.ia || '', prov: r.proveedor, precio: q.precio, moneda: r.moneda || '$', dolar: r.dolar || null, clp: clpCotInv(r.moneda, r.dolar, q.precio), unidad: it.unidad || '', envase: q.envase || '', fecha: r.fecha || c.fecha, n: c.n, cotId: c.id, itemId: it.id, elegido: it.elegida === r.id, pago: r.pago || '', titulo: c.titulo || '' });
   })));
   return out;
 }
 function ultimoPrecioCotInv(it, sinCot) {
-  const kn = normNom(it.nombre || ''), ki = normNom(it.ia || '');
-  return preciosCotizadosInv().filter(x => x.cotId !== sinCot && ((kn && (normNom(x.nombre) === kn || normNom(x.prod) === kn)) || (!kn && ki && normNom(x.ia) === ki))).sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)))[0] || null;
+  const ki = normNom(it.ia || '');
+  return preciosCotizadosInv().filter(x => (x.fuente === 'factura' || x.cotId !== sinCot) && ((it.nombre && (coincideNombreCotInv(it.nombre, x.nombre) || coincideNombreCotInv(it.nombre, x.prod))) || (!it.nombre && ki && normNom(x.ia) === ki))).sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)))[0] || null;
 }
 function htmlRespuestasCotInv() {
   const D = cotizDocInv; if (!D) return '';
@@ -22004,7 +22030,7 @@ window.cotRespuestaInv = function(rid) {
     return `<div class="cot-rp" data-it="${it.id}" style="border-top:1px solid var(--borde);padding:8px 0"><div style="font-weight:700;font-size:13px;overflow-wrap:anywhere">${escA(it.nombre || it.ia)} <span style="font-weight:400;color:var(--acero)">· ${fmtCotInv(totalItemCotInv(D, it))} ${escA(it.unidad || '')}</span></div>
       <div style="display:flex;gap:6px;align-items:center;margin-top:4px"><input type="text" inputmode="decimal" class="cot-rp-p" value="${fmtCotInv(q.precio)}" placeholder="Precio" style="flex:1;min-width:0;margin:0"><span style="font-size:12px;white-space:nowrap">neto por ${escA(unidadSingCotInv(it.unidad))}</span></div>
       <div style="display:flex;gap:6px;margin-top:4px"><input type="text" class="cot-rp-o" value="${escA(q.ofrecido || '')}" placeholder="Producto que ofrece, si es otro" style="flex:1.6;min-width:0;margin:0"><input type="text" class="cot-rp-e" value="${escA(q.envase || '')}" placeholder="Envase" style="flex:1;min-width:0;margin:0"></div>
-      ${u ? `<div style="font-size:11px;color:var(--acero);margin-top:3px">Último cotizado: ${fmtPrecioCotInv(u.moneda, u.precio)}/${escA(unidadSingCotInv(u.unidad))} · ${escA(u.prov)} · ${fmtFechaInv(u.fecha)}${u.prod !== (it.nombre || it.ia) ? ' · ' + escA(u.prod) : ''}</div>` : ''}</div>`; }).join('');
+      ${u ? `<div style="font-size:11px;color:var(--acero);margin-top:3px">${u.fuente === 'factura' ? `Última factura (N° ${u.folio})` : 'Último cotizado'}: ${fmtPrecioCotInv(u.moneda, u.precio)}/${escA(unidadSingCotInv(u.unidad))} · ${escA(u.prov)} · ${fmtFechaInv(u.fecha)}${u.prod !== (it.nombre || it.ia) ? ' · ' + escA(u.prod) : ''}</div>` : ''}</div>`; }).join('');
   const dl = `<datalist id="cot-dl-prov">${[...provs].sort((a, b) => a.localeCompare(b, 'es')).map(x => `<option value="${escA(x)}">`).join('')}</datalist>`;
   abrirModalInvDin('cot-resp', `${dl}<div style="font-weight:700;font-size:16px;margin-bottom:8px">💰 Respuesta de un proveedor</div>
     <div class="field" style="margin-bottom:6px"><label>Proveedor</label><input type="text" id="cot-r-prov" list="cot-dl-prov" value="${escA(r.proveedor || '')}" placeholder="Ej.: Copeval"></div>
@@ -22038,11 +22064,44 @@ window.cotBorrarRespuestaInv = async function(rid) {
 // 💲 Precios cotizados: la base de valores de todas las cotizaciones
 window.cotVistaInv = function(v) { cotizVistaInv = v; renderCotizInv(); };
 function htmlPreciosCotInv() {
-  const n = preciosCotizadosInv().length;
-  if (!n) return '<div class="empty">Todavía no hay precios cotizados. Se llenan solos al anotar las respuestas de los proveedores en cada cotización.</div>';
-  return `<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px"><input type="search" id="cot-pq" value="${escA(cotizPrecioQInv)}" placeholder="🔍 Producto, ingrediente activo o proveedor" oninput="cotPrecioBuscarInv(this.value)" style="flex:1;min-width:0;margin:0"><button class="btn" style="width:auto" onclick="cotPreciosExcelInv()">📊 Excel</button></div>
+  const n = preciosCotizadosInv().length, pf = (cotizCfgInv && cotizCfgInv.provFacturas) || [], nomP = provFactNombresCotInv();
+  const fact = `<div style="background:#F9FAFB;border:1px solid var(--borde);border-radius:8px;padding:8px 10px;font-size:12px;margin-bottom:8px">${pf.length ? `🧾 Incluye lo facturado por: <b>${escA(nomP.join(', '))}</b>${dteTodosInv ? '' : ' <span style="color:var(--acero)">(cargando todas las facturas…)</span>'} · <a href="#" onclick="event.preventDefault();cotProvFacturasInv()">cambiar proveedores</a>` : `<div style="margin-bottom:6px">Para partir con datos, trae los precios de las facturas que ya tienes registradas de tus proveedores de insumos.</div><button class="btn btn-verde" style="width:100%;justify-content:center" onclick="cotProvFacturasInv()">📥 Traer precios de las facturas registradas</button>`}</div>`;
+  if (!n) return fact + '<div class="empty">Todavía no hay precios. Se llenan con las facturas de los proveedores que elijas y al anotar las respuestas de cada cotización.</div>';
+  return `${fact}<div style="display:flex;gap:6px;align-items:center;margin-bottom:6px"><input type="search" id="cot-pq" value="${escA(cotizPrecioQInv)}" placeholder="🔍 Producto, ingrediente activo o proveedor" oninput="cotPrecioBuscarInv(this.value)" style="flex:1;min-width:0;margin:0"><button class="btn" style="width:auto" onclick="cotPreciosExcelInv()">📊 Excel</button></div>
     <div id="cot-pres">${htmlPreciosResCotInv()}</div>`;
 }
+function provFactNombresCotInv() {
+  const pf = new Set(((cotizCfgInv && cotizCfgInv.provFacturas) || []).map(normRutDte)), m = new Map();
+  (dteTodosInv || dteRecibidosInv || []).forEach(d => { const k = normRutDte(d.rutEmisor); if (pf.has(k) && !m.has(k)) m.set(k, d.razonSocial || rutFmtDte(k)); });
+  return [...pf].map(k => m.get(k) || rutFmtDte(k));
+}
+// Elegir proveedores de insumos: sus facturas (las registradas y las que lleguen) entran a la base de precios
+window.cotProvFacturasInv = function(intento) {
+  try { activarDteTodosInv(); } catch (e) {}
+  const docs = dteTodosInv || dteRecibidosInv || [], m = new Map();
+  docs.forEach(d => { if (![33, 34, 46].includes(d.tipo)) return; const its = (d.items || []).filter(x => x.nombre && x.cantidad > 0); if (!its.length) return; const k = normRutDte(d.rutEmisor), o = m.get(k) || { rut: k, nombre: d.razonSocial || rutFmtDte(k), n: 0, l: 0, ult: '', muestra: [] }; o.n++; o.l += its.length; if ((d.fecha || '') > o.ult) o.ult = d.fecha || ''; if (o.muestra.length < 3) its.slice(0, 3 - o.muestra.length).forEach(x => o.muestra.push(x.nombre)); m.set(k, o); });
+  const guard = new Set(((cotizCfgInv && cotizCfgInv.provFacturas) || []).map(normRutDte));
+  const sug = gruposCfgInv().map(g => normNom(g.proveedor || g.nombre)).filter(x => x.length >= 4), esSug = o => sug.some(x => normNom(o.nombre).includes(x) || x.includes(normNom(o.nombre).split(' ')[0]));
+  const marcado = o => guard.size ? guard.has(o.rut) : esSug(o);
+  const l = [...m.values()].sort((a, b) => (marcado(b) - marcado(a)) || b.l - a.l);
+  const filas = l.map(o => `<label class="cot-pf" data-q="${escA(normNom(o.nombre + ' ' + o.muestra.join(' ')))}" style="display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-top:1px solid var(--borde);text-transform:none;letter-spacing:0;font-weight:500;margin:0;cursor:pointer"><input type="checkbox" value="${escA(o.rut)}" ${marcado(o) ? 'checked' : ''} style="width:auto;flex:none;margin-top:3px"><span style="min-width:0;overflow-wrap:anywhere;font-size:13px"><b>${escA(o.nombre)}</b><br><span style="font-size:11px;color:var(--acero)">${o.n} factura${o.n === 1 ? '' : 's'} · ${o.l} línea${o.l === 1 ? '' : 's'} · última ${fmtFechaInv(o.ult)}<br>${escA(o.muestra.join(' · '))}</span></span></label>`).join('');
+  abrirModalInvDin('cot-provf', `<div style="font-weight:700;font-size:16px;margin-bottom:6px">📥 Precios de las facturas registradas</div>
+    <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Marca tus proveedores de insumos. Sus facturas registradas (y las que vayan llegando) entran a la base de precios con el valor neto por unidad de cada producto. No se cambia nada en Contabilidad.</div>
+    ${dteTodosInv ? '' : '<div style="font-size:12px;color:#B45309;margin-bottom:6px">Cargando todas las facturas… la lista se completa sola.</div>'}
+    <input type="search" placeholder="🔍 Buscar proveedor o producto" oninput="const q = normNomG(this.value); document.querySelectorAll('#cot-provf .cot-pf').forEach(e => { e.style.display = !q || e.dataset.q.includes(q) ? '' : 'none'; })" style="margin-bottom:6px">
+    <div style="max-height:52vh;overflow:auto">${filas || '<div class="empty">No hay facturas con detalle de productos (XML del SII)</div>'}</div>
+    <button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:8px" onclick="cotGuardarProvFacturasInv()">💾 Usar los marcados</button>`);
+  if (!dteTodosInv && (intento || 0) < 8) setTimeout(() => { if (document.getElementById('cot-provf') && !document.querySelector('#cot-provf input[type=checkbox]:focus')) cotProvFacturasInv((intento || 0) + 1); }, 1500);
+};
+window.normNomG = t => normNom(t);
+window.cotGuardarProvFacturasInv = async function() {
+  const l = [...document.querySelectorAll('#cot-provf .cot-pf input[type=checkbox]:checked')].map(c => c.value);
+  try {
+    await setDoc(doc(dbInv, 'cotizaciones', '_config'), { provFacturas: l }, { merge: true }); cotizCfgInv = { ...(cotizCfgInv || {}), provFacturas: l };
+    cerrarModalInvDin('cot-provf'); cotizVistaInv = 'precios'; renderCotizInv();
+    toast(l.length ? `✓ ${preciosFacturasCotInv().length} precios de facturas de ${l.length} proveedor${l.length === 1 ? '' : 'es'}` : 'Sin proveedores de facturas', true);
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
 window.cotPrecioBuscarInv = function(q) { cotizPrecioQInv = q; const e = document.getElementById('cot-pres'); if (e) e.innerHTML = htmlPreciosResCotInv(); };
 function preciosFiltradosCotInv() {
   const q = normNom(cotizPrecioQInv);
@@ -22052,20 +22111,21 @@ function htmlPreciosResCotInv() {
   const l = preciosFiltradosCotInv(), g = new Map();
   l.forEach(x => { const k = normNom(x.prod) + '|' + x.unidad; if (!g.has(k)) g.set(k, []); g.get(k).push(x); });
   if (!g.size) return '<div class="empty">Nada con eso</div>';
-  return [...g.values()].sort((a, b) => a[0].prod.localeCompare(b[0].prod, 'es')).map(xs => {
+  const grupos = [...g.values()].sort((a, b) => a[0].prod.localeCompare(b[0].prod, 'es')), MAX = 80;
+  return (grupos.length > MAX ? `<div style="font-size:12px;color:var(--acero);margin-bottom:6px">${grupos.length} productos: se muestran los primeros ${MAX}; busca para encontrar el resto (el Excel trae todo).</div>` : '') + grupos.slice(0, MAX).map(xs => {
     xs.sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
     const cl = xs.filter(x => x.clp != null), min = cl.length ? cl.reduce((m, x) => x.clp < m.clp ? x : m) : null, ias = [...new Set(xs.map(x => x.ia).filter(Boolean))].join(', ');
     return `<div style="border:1px solid var(--borde);border-radius:10px;padding:8px 10px;margin-bottom:8px">
       <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div style="min-width:0;overflow-wrap:anywhere"><b>${escA(xs[0].prod)}</b>${ias ? `<div style="font-size:11px;color:var(--acero)">${escA(ias)}</div>` : ''}</div>${min && xs.length > 1 ? `<div style="font-size:11px;text-align:right;color:var(--verde);white-space:nowrap">Más barato<br><b>${pesoInv(min.clp)}/${escA(unidadSingCotInv(min.unidad))}</b></div>` : ''}</div>
-      ${xs.map(x => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:4px 0;border-top:1px solid #F3F4F6;cursor:pointer" onclick="cotAbrirInv('${x.cotId}')"><span style="min-width:0;overflow-wrap:anywhere">${fmtFechaInv(x.fecha)} · ${escA(x.prov)}${x.envase ? ' · ' + escA(x.envase) : ''}${x.pago ? ' · pago ' + escA(x.pago) : ''}<span style="color:var(--acero)"> · N° ${x.n}</span>${x.elegido ? ' <b style="color:var(--verde)">✓ elegido</b>' : ''}</span><span style="white-space:nowrap;text-align:right;${min && x === min ? 'color:var(--verde);font-weight:700' : ''}">${fmtPrecioCotInv(x.moneda, x.precio)}/${escA(unidadSingCotInv(x.unidad))}${x.moneda === 'US$' && x.clp ? `<br><span style="color:var(--acero);font-weight:400">≈ ${pesoInv(x.clp)}</span>` : ''}</span></div>`).join('')}
+      ${xs.map(x => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:4px 0;border-top:1px solid #F3F4F6;cursor:pointer" onclick="${x.fuente === 'factura' ? `dteVerInv('${x.dteId}')` : `cotAbrirInv('${x.cotId}')`}"><span style="min-width:0;overflow-wrap:anywhere">${fmtFechaInv(x.fecha)} · ${escA(x.prov)}${x.envase ? ' · ' + escA(x.envase) : ''}${x.pago ? ' · pago ' + escA(x.pago) : ''}<span style="color:var(--acero)"> · ${x.fuente === 'factura' ? `🧾 factura N° ${x.folio}${x.cantidad ? ' (' + fmtCotInv(x.cantidad) + ' ' + escA(x.unidad) + ')' : ''}` : `💬 cotización N° ${x.n}`}</span>${x.elegido ? ' <b style="color:var(--verde)">✓ elegido</b>' : ''}</span><span style="white-space:nowrap;text-align:right;${min && x === min ? 'color:var(--verde);font-weight:700' : ''}">${fmtPrecioCotInv(x.moneda, x.precio)}/${escA(unidadSingCotInv(x.unidad))}${x.moneda === 'US$' && x.clp ? `<br><span style="color:var(--acero);font-weight:400">≈ ${pesoInv(x.clp)}</span>` : ''}</span></div>`).join('')}
     </div>`;
   }).join('');
 }
 window.cotPreciosExcelInv = function() {
   if (typeof XLSX === 'undefined') { toast('Todavía está cargando la herramienta de Excel; intenta en unos segundos', false); return; }
-  const filas = preciosFiltradosCotInv().sort((a, b) => a.prod.localeCompare(b.prod, 'es') || String(b.fecha).localeCompare(String(a.fecha))).map(x => ({ Producto: x.prod, 'Nombre cotizado': x.nombre, 'Ingrediente activo': x.ia, Proveedor: x.prov, Fecha: fmtFechaInv(x.fecha), Moneda: x.moneda, 'Precio neto': x.precio, Unidad: unidadSingCotInv(x.unidad), Dólar: x.dolar || '', 'Precio neto en $': x.clp != null ? Math.round(x.clp) : '', Envase: x.envase, 'Condición de pago': x.pago, Elegido: x.elegido ? 'Sí' : '', 'N° cotización': x.n, Cotización: x.titulo }));
-  const ws = XLSX.utils.json_to_sheet(filas); ws['!cols'] = [28, 24, 24, 20, 11, 8, 12, 9, 8, 14, 14, 16, 8, 10, 28].map(w => ({ wch: w }));
-  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Precios cotizados'); XLSX.writeFile(wb, `precios-cotizados-${hoyIsoInv()}.xlsx`);
+  const filas = preciosFiltradosCotInv().sort((a, b) => a.prod.localeCompare(b.prod, 'es') || String(b.fecha).localeCompare(String(a.fecha))).map(x => ({ Producto: x.prod, Origen: x.fuente === 'factura' ? 'Factura N° ' + x.folio : 'Cotización N° ' + x.n, 'Nombre cotizado': x.fuente === 'factura' ? '' : x.nombre, 'Ingrediente activo': x.ia, Proveedor: x.prov, Fecha: fmtFechaInv(x.fecha), Moneda: x.moneda, 'Precio neto': x.precio, Unidad: unidadSingCotInv(x.unidad), Dólar: x.dolar || '', 'Precio neto en $': x.clp != null ? Math.round(x.clp) : '', Envase: x.envase, 'Condición de pago': x.pago, Elegido: x.elegido ? 'Sí' : '', 'Cantidad facturada': x.fuente === 'factura' ? x.cantidad : '', Cotización: x.titulo }));
+  const ws = XLSX.utils.json_to_sheet(filas); ws['!cols'] = [30, 18, 22, 24, 24, 11, 8, 12, 9, 8, 14, 14, 16, 8, 10, 28].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Precios'); XLSX.writeFile(wb, `precios-insumos-${hoyIsoInv()}.xlsx`);
 };
 // ── PDF sencillo para reenviar por WhatsApp ──
 function htmlPdfBoxCotInv() {
@@ -23099,6 +23159,7 @@ function suscribirDteInv() {
     try { renderRendCajaInv(); } catch (e) {}
     try { if (bancoActivoInv()) renderBancoInv(); } catch (e) {}
     try { if (verValoresInv()) { suscribirBancoInv(); avisoBancoNuevasInv(); } } catch (e) {}
+    try { const tc = document.getElementById('tc-cotiz'); if (tc && tc.classList.contains('active') && !cotizEditIdInv && cotizVistaInv === 'precios' && !(document.activeElement && document.activeElement.id === 'cot-pq')) renderCotizInv(); } catch (e) {}
     if (ab && ab.dataset.id) dteVerInv(ab.dataset.id);
   };
   dteMezclarInv = alCambiar;
