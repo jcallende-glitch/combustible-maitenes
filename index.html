@@ -21758,6 +21758,7 @@ window.merInformeInv = async function() {
   window.__merInforme = l;
 };
 // ══ 📋 Cotizaciones: lo que se quiere cotizar (nombre comercial y/o ingrediente activo, dosis, cantidad por razón social y fecha de pago) → PDF para los grupos de WhatsApp de cada proveedor ══
+let cotizEnvioMsgInv = '';
 let cotizListaInv = [], cotizCfgInv = null, cotizSubInv = false, cotizEditIdInv = null, cotizDocInv = null, cotizGuardarTInv = null, cotizPdfInv = null, cotizVistaInv = 'lista', cotizPrecioQInv = '';
 const COT_DOSIS_U = ['L/ha', 'kg/ha', 'cc/ha', 'g/ha', 'cc/100 L', 'g/100 L', 'L/100 L', 'kg/100 L', 'L total', 'kg total', 'sin dosis'];
 const COT_CANT_U = ['L', 'kg', 'unidades', 'sacos', 'envases'];
@@ -21788,7 +21789,7 @@ function suscribirCotizInv() {
 }
 function renderCotizInv() {
   const el = document.getElementById('cotiz-panel'); if (!el) return;
-  if (cotizEditIdInv && cotizDocInv) { el.innerHTML = htmlEditorCotInv(); cotRefrescarTodoInv(); return; }
+  if (cotizEditIdInv && cotizDocInv) { el.innerHTML = htmlEditorCotInv(); cotRefrescarTodoInv(); precargarPdfCotInv(); return; }
   const cards = cotizListaInv.map(c => {
     const nI = (c.items || []).filter(it => it.nombre || it.ia).length, rz = (c.razones || []).map(r => cortoRazonInv(r.nombre)).join(', ');
     return `<div class="config-item" style="flex-direction:column;align-items:stretch;gap:4px;cursor:pointer" onclick="cotAbrirInv('${c.id}')">
@@ -22190,10 +22191,14 @@ window.cotPreciosExcelInv = function() {
 };
 // ── PDF sencillo para reenviar por WhatsApp ──
 function htmlPdfBoxCotInv() {
-  if (cotizPdfInv) { const gs = nombresGruposCotInv(cotizDocInv || {});
-    return `<div style="background:#ECF1E8;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-top:6px">📄 <strong>${escA(cotizPdfInv.name)}</strong> listo</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-verde" style="flex:1;justify-content:center" onclick="cotCompartirInv()">📤 Enviar PDF y mensaje por WhatsApp</button><button class="btn" style="flex:1;justify-content:center" onclick="cotBajarInv()">⬇️ Descargar</button></div>
-      <div style="font-size:12px;margin-top:6px;line-height:1.35">${gs.length ? `En WhatsApp marca estos grupos: <b>${gs.map(escA).join(', ')}</b>.` : 'En WhatsApp puedes marcar varios grupos a la vez.'}</div>
-      <a href="#" style="font-size:12px" onclick="event.preventDefault();cotCopiarMsgInv()">📋 Copiar el mensaje</a>`; }
+  const gs0 = nombresGruposCotInv(cotizDocInv || {});
+  const guia = gs0.length ? `<div style="background:#FEF9C3;border:1px solid #FDE68A;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-top:8px;line-height:1.4">WhatsApp no deja que la app envíe sola: al tocar el botón se abre el menú de compartir → elige <b>WhatsApp</b> → marca <b>${gs0.map(escA).join(', ')}</b> → Enviar.</div>` : '<div style="font-size:12px;color:var(--acero);margin-top:6px">Marca arriba los grupos para que la app te recuerde a cuáles enviar.</div>';
+  if (!cotizPdfInv) return `${guia}<button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:8px;padding:14px;font-size:16px" onclick="cotEnviarInv()">📤 ${gs0.length ? `Enviar a ${gs0.length} grupo${gs0.length === 1 ? '' : 's'} por WhatsApp` : 'Armar PDF y enviar por WhatsApp'}</button><div style="text-align:center;margin-top:4px"><a href="#" style="font-size:12px" onclick="event.preventDefault();cotPdfSoloInv()">Solo armar el PDF</a></div>`;
+  if (cotizPdfInv) { const gs = gs0;
+    return `${guia}<div style="background:#ECF1E8;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-top:8px">📄 <strong>${escA(cotizPdfInv.name)}</strong> listo${cotizDocInv && cotizDocInv.enviada ? ` · <b style="color:var(--verde)">enviado ${new Date(cotizDocInv.enviada).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</b>` : ''}</div>
+      <button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:8px;padding:14px;font-size:16px" onclick="cotCompartirInv()">📤 ${gs.length ? `Enviar a ${gs.length} grupo${gs.length === 1 ? '' : 's'} por WhatsApp` : 'Enviar por WhatsApp'}</button>
+      ${cotizEnvioMsgInv ? `<div style="font-size:12px;margin-top:6px;color:#B45309;line-height:1.4">${cotizEnvioMsgInv}</div>` : ''}
+      <div style="display:flex;justify-content:center;flex-wrap:wrap;gap:6px 14px;margin-top:6px;font-size:12px"><a href="#" onclick="event.preventDefault();cotCompartirInv(true)">📄 Enviar solo el PDF (mensaje copiado)</a><a href="#" onclick="event.preventDefault();cotBajarInv()">⬇️ Descargar PDF</a><a href="#" onclick="event.preventDefault();cotCopiarMsgInv()">📋 Copiar el mensaje</a></div>`; }
   return `<button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:6px" onclick="cotPdfInv()">📄 Armar PDF para WhatsApp</button>`;
 }
 window.cotPdfInv = async function() {
@@ -22237,17 +22242,46 @@ window.cotPdfInv = async function() {
     const slug = normNom(D.titulo || '').replace(/\s+/g, '-').slice(0, 40);
     cotizPdfInv = new File([pdf.output('blob')], `cotizacion-${D.n}${slug ? '-' + slug : ''}.pdf`, { type: 'application/pdf' });
     if (box) box.innerHTML = htmlPdfBoxCotInv();
-  } catch (e) { if (box) box.innerHTML = htmlPdfBoxCotInv(); toast('No se pudo armar el PDF: ' + e.message, false); }
+    return true;
+  } catch (e) { if (box) box.innerHTML = htmlPdfBoxCotInv(); toast('No se pudo armar el PDF: ' + e.message, false); return false; }
 };
+window.cotPdfSoloInv = () => cotPdfInv();
+// Un toque: arma el PDF (las librerías ya quedaron cargadas al abrir la cotización) y abre el menú de compartir
+window.cotEnviarInv = async function() {
+  cotizEnvioMsgInv = '';
+  if (!cotizPdfInv) { const ok = await cotPdfInv(); if (!ok) return; }
+  await cotCompartirInv();
+};
+function precargarPdfCotInv() {
+  try {
+    const sig = () => { if (!(window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable)) cargarScriptUna('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js').catch(() => {}); };
+    if (!(window.jspdf && window.jspdf.jsPDF)) cargarScriptUna('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js').then(sig).catch(() => {}); else sig();
+  } catch (e) {}
+}
 async function marcarEnviadaCotInv() { const D = cotizDocInv; if (!D) return; D.enviada = Date.now(); D.envios = (D.envios || 0) + 1; D.enviosLog = (D.enviosLog || []).concat([{ ts: D.enviada, grupos: nombresGruposCotInv(D), por: currentUser || '' }]).slice(-20); await cotGuardarYaInv(); }
 const msgCotInv = () => cotizDocInv ? (cotizDocInv.mensaje || msgDefCotInv(cotizDocInv)) : '';
-window.cotCompartirInv = async function() {
-  const f = cotizPdfInv; if (!f) return; const text = msgCotInv();
+window.cotCompartirInv = async function(soloPdf) {
+  const f = cotizPdfInv; if (!f) return; const text = msgCotInv(), gs = nombresGruposCotInv(cotizDocInv || {});
+  const caja = m => { cotizEnvioMsgInv = m; const pb = document.getElementById('cot-pdf'); if (pb) pb.innerHTML = htmlPdfBoxCotInv(); };
+  const puede = d => { try { return !!(navigator.canShare && navigator.canShare(d)); } catch (e) { return false; } };
+  const datos = !soloPdf && puede({ files: [f], text }) ? { files: [f], text } : puede({ files: [f] }) ? { files: [f] } : null;
+  if (!datos) {
+    // Equipo sin menú de compartir archivos (ej. algunos computadores): se descarga y el mensaje queda copiado
+    cotBajarInv(); try { await navigator.clipboard.writeText(text); } catch (e) {}
+    toast('Este equipo no puede compartir archivos: se descargó el PDF y el mensaje quedó copiado para pegarlo en WhatsApp', true); return;
+  }
+  if (!datos.text) { try { await navigator.clipboard.writeText(text); } catch (e) {} }
   try {
-    if (navigator.canShare && navigator.canShare({ files: [f], text })) { await navigator.share({ files: [f], text }); marcarEnviadaCotInv(); return; }
-    if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.clipboard.writeText(text); toast('Mensaje copiado: pégalo junto al PDF', true); } catch (e) {} await navigator.share({ files: [f] }); marcarEnviadaCotInv(); return; }
-  } catch (e) { if (e && e.name === 'AbortError') return; }
-  cotBajarInv(); try { await navigator.clipboard.writeText(text); } catch (e) {}
+    await navigator.share(datos);
+    await marcarEnviadaCotInv();
+    caja(datos.text ? '' : 'El mensaje quedó copiado: pégalo en cada grupo junto al PDF.');
+    toast(gs.length ? `✓ Compartido. Revisa en WhatsApp que llegó a: ${gs.join(', ')}` : '✓ Compartido', true, 6000);
+  } catch (e) {
+    const n = (e && e.name) || 'Error';
+    if (n === 'AbortError') { caja('No se envió: el menú de compartir se cerró sin enviar. Si elegiste WhatsApp y no llegó, prueba con «Enviar solo el PDF».'); return; }
+    if (n === 'NotAllowedError') { caja('El PDF está listo: toca otra vez el botón verde para abrir WhatsApp.'); return; }
+    caja(`No se pudo abrir el menú de compartir (${escA(n + ': ' + ((e && e.message) || ''))}). Prueba con «Enviar solo el PDF» o «Descargar PDF».`);
+  }
 };
 window.cotCopiarMsgInv = async function() { try { await navigator.clipboard.writeText(msgCotInv()); toast('✓ Mensaje copiado', true); } catch (e) { toast('No se pudo copiar', false); } };
 window.cotBajarInv = function() { const f = cotizPdfInv; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); toast('✓ PDF descargado: reenvíalo desde WhatsApp', true); marcarEnviadaCotInv(); };
