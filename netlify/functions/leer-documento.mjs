@@ -455,6 +455,57 @@ Si hay proceso: ¿calza con lo estimado en la recepción y con lo que se vio en 
 ### Qué hacer en la próxima cosecha
 2 o 3 acciones concretas, cada una amarrada al número que la justifica.`;
 
+// 💰 Cotizaciones: respuesta de un proveedor (texto copiado de WhatsApp y/o foto o PDF). JC, 15-12-2026: "debería tener IA,
+// para que le pueda copiar no más los valores que me envían por WhatsApp", "también puede ser que le suba una foto o archivo".
+// La IA copia el precio tal como viene (por envase o por litro/kilo, con o sin IVA) y la app hace la cuenta a neto por L o kg.
+const HERRAMIENTA_COTIZACION = {
+  name: 'registrar_cotizacion',
+  description: 'Registra los precios que cotizó un proveedor para los productos pedidos.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      proveedor: { type: 'string', description: 'Nombre del proveedor: si coincide con uno de la lista de proveedores conocidos, ese nombre exacto; si no, el que aparece en el mensaje o documento; vacío si no se sabe' },
+      fecha: { type: 'string', description: 'Fecha de la cotización AAAA-MM-DD, solo si la trae' },
+      moneda: { type: 'string', enum: ['$', 'US$'], description: 'Moneda de la mayoría de los precios' },
+      dolar: { type: 'number', description: 'Tipo de cambio que indica el proveedor, si lo indica' },
+      pago: { type: 'string', description: 'Condición de pago, ej. "90 días", "30-60-90", "contado"' },
+      entrega: { type: 'string', description: 'Plazo o forma de entrega, ej. "inmediata", "stock", "48 h"' },
+      nota: { type: 'string', description: 'Otras condiciones importantes en una frase corta (validez, flete, mínimos, descuentos)' },
+      precios: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            item_id: { type: 'string', description: 'id del producto pedido al que corresponde' },
+            precio: { type: 'number', description: 'Precio TAL COMO VIENE, sin cálculos' },
+            moneda: { type: 'string', enum: ['$', 'US$'] },
+            por: { type: 'string', enum: ['unidad', 'envase'], description: 'unidad = por litro, kilo o unidad pedida; envase = por bidón, saco, caja, tambor, etc.' },
+            contenido_envase: { type: 'number', description: 'Litros o kilos que trae el envase (solo si por = envase)' },
+            envase: { type: 'string', description: 'Envase o presentación, ej. "bidón 20 L", "saco 25 kg"' },
+            iva_incluido: { type: 'boolean', description: 'true solo si el precio dice que incluye IVA' },
+            ofrecido: { type: 'string', description: 'Producto o marca que ofrece, si es distinto del pedido' },
+            nota: { type: 'string', description: 'Algo importante de este producto, corto (otra alternativa, stock, mínimo)' },
+            texto_original: { type: 'string', description: 'La parte del mensaje o documento con este precio, corta' },
+          },
+          required: ['item_id', 'precio', 'por'],
+        },
+      },
+    },
+    required: ['precios'],
+  },
+};
+const PROMPT_COTIZACION = `Eres asistente de compras de una empresa agrícola chilena. Recibes la respuesta de un proveedor a una cotización de insumos (agroquímicos, fertilizantes, etc.): un texto copiado de WhatsApp y/o fotos o PDF de la cotización. También recibes los productos que se pidieron cotizar (con su id, unidad y cantidad) y la lista de proveedores conocidos.
+
+Registra lo cotizado llamando UNA vez a la herramienta registrar_cotizacion:
+- Asocia cada precio al producto pedido que corresponde (item_id). Puede venir con otro nombre comercial, otra marca o un genérico con el mismo ingrediente activo: asócialo igual y pon en "ofrecido" el producto que ofrece. Si ofrece dos alternativas para un mismo producto, registra la más barata por litro o kilo y menciona la otra en la nota del producto.
+- Copia el precio TAL COMO VIENE, sin hacer cálculos. Si es por envase (bidón, saco, caja, tambor), por = "envase" y contenido_envase = litros o kilos que trae; si es por litro, por kilo o por la unidad pedida, por = "unidad". Si dice "+IVA", "neto" o no dice nada del IVA, iva_incluido = false; true solo si dice "IVA incluido", "c/IVA", "con IVA" o "total con IVA".
+- Formatos chilenos: el punto separa miles y la coma los decimales ("$12.500" = 12500; "US$ 8,5" = 8.5). "lt" o "L" = litros, "kg" = kilos, "cc" = mL, "gr" = gramos. "lc" o "luca" = mil pesos.
+- moneda: "US$" si el precio está en dólares (USD, US$, "dólares"); "$" si está en pesos.
+- Los productos que no cotizó no van.
+- proveedor: si coincide con uno de la lista de proveedores conocidos, usa ese nombre exacto; si no, el que aparece en el mensaje o el documento (membrete, firma, correo); vacío si no se sabe.
+- Si las trae: condición de pago, entrega, tipo de cambio, fecha; y en nota otras condiciones importantes (validez, flete, mínimos, descuentos) en una frase.
+- texto_original: la parte del mensaje que trae ese precio, corta, para que la persona lo revise.`;
+
 export const config = { path: '/api/leer-documento' };
 
 export default async function handler(request) {
@@ -531,6 +582,35 @@ export default async function handler(request) {
       msgs = [...msgs, { role: 'assistant', content: d7.content || [] }, { role: 'user', content: 'Registra los datos del documento llamando a la herramienta registrar_documento_fruta.' }];
     }
     return json({ error: 'No se pudo leer el documento' }, 502);
+  }
+  if (body.modo === 'cotizacion') {
+    const docs = Array.isArray(body.documentos) ? body.documentos : [], texto = String(body.texto || '').trim().slice(0, 20000);
+    if (!texto && !docs.length) return json({ error: 'Pega el mensaje del proveedor o sube la foto o el PDF' }, 400);
+    if (docs.length > 4) return json({ error: 'Sube hasta 4 fotos o PDF' }, 400);
+    let tot = 0; const cont = [];
+    for (const du of docs) {
+      const m = /^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(du || '');
+      if (!m) return json({ error: 'Formato no válido (PDF o imagen)' }, 400);
+      tot += m[2].length * 0.75; if (tot > MAX_BYTES_TOTAL) return json({ error: 'Los archivos pesan demasiado' }, 413);
+      cont.push(m[1] === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: m[1], data: m[2] } } : { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    }
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40).map(x => ({ id: String((x && x.id) || '').slice(0, 20), nombre: String((x && x.nombre) || '').slice(0, 120), ingrediente_activo: String((x && x.ia) || '').slice(0, 120), unidad: String((x && x.unidad) || '').slice(0, 20), cantidad: Number(x && x.cantidad) || null })).filter(x => x.id && (x.nombre || x.ingrediente_activo));
+    if (!items.length) return json({ error: 'La cotización no tiene productos' }, 400);
+    const provs = (Array.isArray(body.proveedores) ? body.proveedores : []).map(x => String(x || '').trim().slice(0, 80)).filter(Boolean).slice(0, 60);
+    cont.push({ type: 'text', text: PROMPT_COTIZACION + '\n\nProductos pedidos (JSON):\n' + JSON.stringify(items) + '\n\nProveedores conocidos: ' + (provs.join(', ') || 'ninguno') + '\nHoy: ' + String(body.hoy || '').slice(0, 10) + (texto ? '\n\nMensaje del proveedor (copiado de WhatsApp):\n' + texto : '\n\nLa respuesta del proveedor viene en los archivos adjuntos.') });
+    let msgs = [{ role: 'user', content: cont }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r8;
+      try {
+        r8 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 6000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_COTIZACION], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r8.ok) { let d = ''; try { const e = await r8.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r8.status + ')' + d }, 502); }
+      const d8 = await r8.json(), u8 = (d8.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_cotizacion');
+      if (u8) return json({ ok: true, cotizacion: u8.input });
+      msgs = [...msgs, { role: 'assistant', content: d8.content || [] }, { role: 'user', content: 'Registra lo cotizado llamando a la herramienta registrar_cotizacion.' }];
+    }
+    return json({ error: 'No se pudo leer la cotización' }, 502);
   }
   if (body.modo === 'ingredientes') {
     const prods = (Array.isArray(body.productos) ? body.productos : []).map(x => String((x && x.nombre) || '').trim().slice(0, 120)).filter(Boolean).slice(0, 8);

@@ -22064,6 +22064,56 @@ function ultimoPrecioCotInv(it, sinCot) {
   const ki = normNom(it.ia || '');
   return preciosCotizadosInv().filter(x => (x.fuente === 'factura' || x.cotId !== sinCot) && ((it.nombre && (coincideNombreCotInv(it.nombre, x.nombre) || coincideNombreCotInv(it.nombre, x.prod))) || (!it.nombre && ki && normNom(x.ia) === ki))).sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)))[0] || null;
 }
+// Plazo de pago en días a partir del texto ("90 días" → 90, "30-60-90" → 60, "contado" → 0)
+function diasPagoCotInv(t) {
+  const x = String(t || '').toLowerCase(); if (!x) return null; if (/contado|al d[ií]a|anticipad|transferencia inmediata/.test(x)) return 0;
+  const n = (x.match(/\d{1,3}/g) || []).map(Number).filter(v => v > 0 && v <= 365); return n.length ? Math.round(n.reduce((a, b) => a + b, 0) / n.length) : null;
+}
+// Comparación automática: por producto el más barato y cuánto más caros los demás; totales (mezcla vs todo a uno); plazo de pago; vs última compra
+function compCotInv(D) {
+  const R = D.respuestas || [], its = (D.items || []).filter(it => it.nombre || it.ia);
+  const prods = its.map(it => {
+    const cant = totalItemCotInv(D, it), ofs = R.map(r => { const q = (r.precios || {})[it.id]; const c = q && q.precio != null ? clpCotInv(r.moneda, r.dolar, q.precio) : null; return c != null && c > 0 ? { r, q, c } : null; }).filter(Boolean).sort((a, b) => a.c - b.c);
+    ofs.forEach(o => { o.pct = ofs.length > 1 ? (o.c / ofs[0].c - 1) * 100 : null; });
+    let ult = null; try { const u = ultimoPrecioCotInv(it, cotizEditIdInv); if (u && (u.unidad || it.unidad) === it.unidad) { const uc = u.moneda === 'US$' ? (dolarHoyCotInv() ? u.precio * dolarHoyCotInv() : null) : u.precio; if (uc > 0) ult = { ...u, c: uc }; } } catch (e) {}
+    const sin = R.filter(r => !ofs.some(o => o.r === r)).map(r => r.proveedor);
+    return { it, cant, ofs, best: ofs[0] || null, ult, sin, ahorro: ofs.length > 1 && cant ? (ofs[1].c - ofs[0].c) * cant : null };
+  });
+  const conPrecio = prods.filter(x => x.best), mezcla = conPrecio.reduce((a, x) => a + x.best.c * (x.cant || 0), 0);
+  const unos = R.map(r => { const ps = prods.map(x => x.ofs.find(o => o.r === r)); const completo = conPrecio.length && conPrecio.every(x => x.ofs.some(o => o.r === r)); return { r, completo, t: prods.reduce((a, x, k) => a + (ps[k] ? ps[k].c * (x.cant || 0) : 0), 0), dias: diasPagoCotInv(r.pago) }; }).filter(u => u.completo).sort((a, b) => a.t - b.t);
+  return { R, its, prods, conPrecio, mezcla, unos };
+}
+function htmlCompCotInv(D) {
+  const C = compCotInv(D); if (!C.conPrecio.length) return '';
+  const P = n => pesoInv(Math.round(n)), U = it => unidadSingCotInv(it.unidad), cuantos = C.R.length;
+  const lineas = C.prods.map(x => {
+    const nom = `<b>${escA(x.it.nombre || x.it.ia)}</b>${x.cant ? ` <span style="color:var(--acero)">(${fmtCotInv(x.cant)} ${escA(x.it.unidad || '')})</span>` : ''}`;
+    if (!x.best) return `<div style="margin:5px 0">${nom}: <span style="color:var(--acero)">nadie lo ha cotizado todavía</span></div>`;
+    const b = x.best, otros = x.ofs.slice(1).map(o => `${escA(o.r.proveedor)} <b style="color:#B91C1C">${pctTxtInv(o.pct)}</b>`).join(' · ');
+    const vsUlt = x.ult ? (() => { const d = (b.c / x.ult.c - 1) * 100; return ` · vs ${x.ult.fuente === 'factura' ? 'última factura' : 'último cotizado'} (${escA(x.ult.prov)}, ${fmtFechaInv(x.ult.fecha).slice(0, 5)}${String(x.ult.fecha).slice(0, 4) !== hoyIsoInv().slice(0, 4) ? '-' + String(x.ult.fecha).slice(2, 4) : ''}: ${P(x.ult.c)}) <b style="color:${d > 0.5 ? '#B91C1C' : d < -0.5 ? 'var(--verde)' : 'var(--acero)'}">${pctTxtInv(d)}</b>`; })() : '';
+    return `<div style="margin:5px 0;line-height:1.45">${nom}: 🥇 <b style="color:var(--verde)">${escA(b.r.proveedor)} ${P(b.c)}/${escA(U(x.it))}</b>${b.q.ofrecido ? ` <span style="color:#1D4ED8">(${escA(b.q.ofrecido)})</span>` : ''}${otros ? ' · ' + otros : ''}${x.ahorro ? ` · ahorras <b>${P(x.ahorro)}</b> frente al 2°` : ''}${vsUlt}${x.sin.length && cuantos > 1 ? `<div style="font-size:11.5px;color:var(--acero)">Sin precio de: ${escA(x.sin.join(', '))}</div>` : ''}</div>`;
+  }).join('');
+  let tot = '';
+  if (cuantos > 1 && C.mezcla > 0) {
+    tot += `<div style="border-top:1px solid #D1FAE5;margin-top:6px;padding-top:6px"><b>Comprando lo más barato de cada uno:</b> ${P(C.mezcla)} neto${C.conPrecio.length < C.its.length ? ` <span style="color:var(--acero)">(${C.conPrecio.length} de ${C.its.length} productos)</span>` : ''}</div>`;
+    if (C.unos.length) tot += C.unos.map(u => `<div>Todo a ${escA(u.r.proveedor)}: ${P(u.t)} <b style="color:${u.t > C.mezcla + 1 ? '#B91C1C' : 'var(--verde)'}">${u.t > C.mezcla + 1 ? pctTxtInv((u.t / C.mezcla - 1) * 100) + ' (' + P(u.t - C.mezcla) + ' más)' : '= lo más barato'}</b>${u.r.pago ? ` <span style="color:var(--acero)">· pago ${escA(u.r.pago)}</span>` : ''}</div>`).join('');
+    else tot += '<div style="color:var(--acero)">Ningún proveedor cotizó todos los productos.</div>';
+    const ds = C.R.map(r => ({ r, d: diasPagoCotInv(r.pago) })).filter(x => x.d != null);
+    if (ds.length > 1 && Math.max(...ds.map(x => x.d)) - Math.min(...ds.map(x => x.d)) >= 30) tot += `<div style="color:#B45309;margin-top:4px">⚠️ Los plazos de pago son distintos (${ds.sort((a, b) => b.d - a.d).map(x => `${escA(x.r.proveedor)} ${x.d ? x.d + ' días' : 'contado'}`).join(', ')}): un precio un poco más alto con más plazo puede convenir.</div>`;
+    const otro = C.prods.filter(x => x.ofs.some(o => o.q.ofrecido)).map(x => x.it.nombre || x.it.ia);
+    if (otro.length) tot += `<div style="color:#B45309;margin-top:4px">⚠️ En ${escA(otro.join(', '))} algún proveedor ofrece otro producto: revisa que sea equivalente (ingrediente activo y concentración).</div>`;
+  }
+  const faltaDol = C.R.filter(r => r.moneda === 'US$' && !r.dolar).map(r => r.proveedor);
+  if (faltaDol.length) tot += `<div style="color:#B45309;margin-top:4px">⚠️ ${escA(faltaDol.join(', '))} cotizó en US$ sin dólar anotado: no entra en la comparación.</div>`;
+  const yaEleg = C.prods.every(x => !x.best || x.it.elegida === x.best.r.id);
+  return `<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px;padding:10px;font-size:12.5px;margin:4px 0 8px">
+    <div style="font-weight:800;font-size:13.5px;margin-bottom:2px">📊 ${cuantos > 1 ? `Comparación de ${cuantos} respuestas` : 'Precio cotizado'}</div>${lineas}${tot}
+    ${cuantos > 1 && !yaEleg ? `<button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:8px;padding:8px" onclick="cotElegirMejoresInv()">✓ Elegir los más baratos</button>` : ''}</div>`;
+}
+window.cotElegirMejoresInv = function() {
+  const D = cotizDocInv; if (!D) return; compCotInv(D).prods.forEach(x => { if (x.best) x.it.elegida = x.best.r.id; });
+  const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv(); cotGuardarLuegoInv(); toast('✓ Elegido el más barato de cada producto', true);
+};
 function htmlRespuestasCotInv() {
   const D = cotizDocInv; if (!D) return '';
   const R = D.respuestas || [], its = (D.items || []).filter(it => it.nombre || it.ia);
@@ -22073,36 +22123,55 @@ function htmlRespuestasCotInv() {
     const th = 'padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:11px;vertical-align:bottom;background:#F3F4F6;color:var(--negro);font-family:inherit;text-transform:none;letter-spacing:0';
     const cab = `<tr><th style="${th};text-align:left">Producto</th>${R.map(r => `<th style="${th};min-width:84px"><div style="font-size:12px;overflow-wrap:anywhere">${escA(r.proveedor)}</div><div style="font-weight:400;color:var(--acero)">${fmtFechaInv(r.fecha).slice(0, 5)}${r.moneda === 'US$' ? ` · US$${r.dolar ? ' a ' + pesoInv(r.dolar) : ''}` : ''}</div><a href="#" style="font-weight:400" onclick="event.preventDefault();cotRespuestaInv('${r.id}')">✏️ editar</a></th>`).join('')}</tr>`;
     const filas = its.map(it => {
-      const cl = R.map(r => { const q = (r.precios || {})[it.id]; return q && q.precio != null ? clpCotInv(r.moneda, r.dolar, q.precio) : null; }), vs = cl.filter(x => x != null), min = vs.length > 1 ? Math.min(...vs) : null;
+      const cl = R.map(r => { const q = (r.precios || {})[it.id]; return q && q.precio != null ? clpCotInv(r.moneda, r.dolar, q.precio) : null; }), vs = cl.filter(x => x != null && x > 0), min = vs.length > 1 ? Math.min(...vs) : null;
       return `<tr><td style="padding:6px;border-bottom:1px solid var(--borde);font-size:12px;overflow-wrap:anywhere"><b>${escA(it.nombre || it.ia)}</b><div style="color:var(--acero)">${fmtCotInv(totalItemCotInv(D, it))} ${escA(it.unidad || '')}</div></td>${R.map((r, j) => { const q = (r.precios || {})[it.id], el = it.elegida === r.id;
         if (!q || q.precio == null) return `<td style="padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:12px;color:var(--acero)">${q && q.ofrecido ? escA(q.ofrecido) : '–'}</td>`;
-        return `<td style="padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:12px;${cl[j] === min ? 'background:#ECF1E8;' : ''}${el ? 'outline:2px solid var(--verde);outline-offset:-2px;' : ''}"><b style="${cl[j] === min ? 'color:var(--verde)' : ''}">${fmtPrecioCotInv(r.moneda, q.precio)}</b>${r.moneda === 'US$' && cl[j] ? `<div style="color:var(--acero)">≈ ${pesoInv(cl[j])}</div>` : ''}${q.ofrecido ? `<div style="color:#1D4ED8;overflow-wrap:anywhere">${escA(q.ofrecido)}</div>` : ''}${q.envase ? `<div style="color:var(--acero)">${escA(q.envase)}</div>` : ''}<div><a href="#" style="font-size:11px;${el ? 'color:var(--verde);font-weight:700' : ''}" onclick="event.preventDefault();cotElegirInv('${it.id}','${r.id}')">${el ? '✓ elegido' : 'elegir'}</a></div></td>`; }).join('')}</tr>`;
+        return `<td style="padding:6px;border-bottom:1px solid var(--borde);text-align:right;font-size:12px;${cl[j] === min ? 'background:#ECF1E8;' : ''}${el ? 'outline:2px solid var(--verde);outline-offset:-2px;' : ''}"><b style="${cl[j] === min ? 'color:var(--verde)' : ''}">${fmtPrecioCotInv(r.moneda, q.precio)}</b>${r.moneda === 'US$' && cl[j] ? `<div style="color:var(--acero)">≈ ${pesoInv(cl[j])}</div>` : ''}${min && cl[j] ? (cl[j] === min ? '<div style="color:var(--verde);font-weight:700">🥇 mejor</div>' : `<div style="color:#B91C1C;font-weight:700">${pctTxtInv((cl[j] / min - 1) * 100)}</div>`) : ''}${q.ofrecido ? `<div style="color:#1D4ED8;overflow-wrap:anywhere">${escA(q.ofrecido)}</div>` : ''}${q.envase ? `<div style="color:var(--acero)">${escA(q.envase)}</div>` : ''}<div><a href="#" style="font-size:11px;${el ? 'color:var(--verde);font-weight:700' : ''}" onclick="event.preventDefault();cotElegirInv('${it.id}','${r.id}')">${el ? '✓ elegido' : 'elegir'}</a></div></td>`; }).join('')}</tr>`;
     }).join('');
     const tots = R.map(r => { let t = 0, n = 0, ok = true; its.forEach(it => { const q = (r.precios || {})[it.id]; if (q && q.precio != null) { const c = clpCotInv(r.moneda, r.dolar, q.precio); if (c == null) ok = false; else { t += c * totalItemCotInv(D, it); n++; } } }); return { t, n, ok }; });
     const pie = `<tr><td style="padding:6px;font-size:12px;font-weight:700">Total neto</td>${tots.map((x, j) => `<td style="padding:6px;text-align:right;font-size:12px"><b>${x.n && x.ok ? (R[j].moneda === 'US$' ? '≈ ' : '') + pesoInv(x.t) : '–'}</b><div style="color:var(--acero)">${x.n} de ${its.length}</div></td>`).join('')}</tr>`;
     const cond = R.filter(r => r.pago || r.entrega || r.nota).map(r => `<div style="font-size:12px;overflow-wrap:anywhere"><b>${escA(r.proveedor)}:</b> ${[r.pago ? 'pago ' + r.pago : '', r.entrega ? 'entrega ' + r.entrega : '', r.nota].filter(Boolean).map(escA).join(' · ')}</div>`).join('');
-    h += `<div style="overflow-x:auto;margin:4px 0 6px"><table style="border-collapse:collapse;width:100%;min-width:${140 + R.length * 92}px"><thead>${cab}</thead><tbody>${filas}${pie}</tbody></table></div>
-      <div style="font-size:11px;color:var(--acero);margin-bottom:4px">En verde el más barato de cada producto${R.some(r => r.moneda === 'US$') ? ' (los en US$ pasados a pesos con el dólar anotado)' : ''}. "Elegir" marca con quién compras.</div>${cond}`;
+    h += htmlCompCotInv(D) + `<div style="overflow-x:auto;margin:4px 0 6px"><table style="border-collapse:collapse;width:100%;min-width:${140 + R.length * 92}px"><thead>${cab}</thead><tbody>${filas}${pie}</tbody></table></div>
+      <div style="font-size:11px;color:var(--acero);margin-bottom:4px">En verde el más barato de cada producto y, en rojo, cuánto más caro está cada uno${R.some(r => r.moneda === 'US$') ? ' (los en US$ pasados a pesos con el dólar anotado)' : ''}. "Elegir" marca con quién compras.</div>${cond}`;
   }
   return h + `<button class="btn" style="width:100%;justify-content:center;margin-top:6px" onclick="cotRespuestaInv()">➕ Anotar respuesta de un proveedor</button>`;
 }
 window.cotElegirInv = function(itemId, rid) { const it = (cotizDocInv.items || []).find(x => x.id === itemId); if (!it) return; it.elegida = it.elegida === rid ? null : rid; const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv(); cotGuardarLuegoInv(); };
+// Proveedores para elegir en la respuesta: los que ya respondieron, los de los grupos y los de facturas elegidos (sin repetir)
+function provsCotInv() {
+  const out = [], vistos = new Set(), add = n => { n = String(n || '').trim(); const k = normNom(n).split(' ')[0]; if (!n || !k || vistos.has(k)) return; vistos.add(k); out.push(n); };
+  cotizListaInv.forEach(c => (c.respuestas || []).forEach(x => add(x.proveedor))); if (cotizDocInv) (cotizDocInv.respuestas || []).forEach(x => add(x.proveedor));
+  gruposCfgInv().forEach(g => add(g.proveedor || String(g.nombre || '').split(/\s+/)[0]));
+  try { provFactNombresCotInv().forEach(add); } catch (e) {}
+  return out.sort((a, b) => a.localeCompare(b, 'es'));
+}
+const provIgualCotInv = (a, b) => { const x = normNom(a).split(' ')[0], y = normNom(b).split(' ')[0]; return !!x && x === y; };
+let cotRespArchivosInv = [];
 window.cotRespuestaInv = function(rid) {
   const D = cotizDocInv; if (!D) return; if (!dolarHoyCotInv()) try { buscarDolarHoyInv(); } catch (e) {}
   const r = rid ? (D.respuestas || []).find(x => x.id === rid) : { id: uidCotInv(), proveedor: '', fecha: hoyIsoInv(), moneda: '$', dolar: null, pago: '', entrega: '', nota: '', precios: {} };
-  if (!r) return;
-  const provs = new Set(); gruposCfgInv().forEach(g => { if (g.proveedor) provs.add(g.proveedor); }); cotizListaInv.forEach(c => (c.respuestas || []).forEach(x => { if (x.proveedor) provs.add(x.proveedor); }));
+  if (!r) return; cotRespArchivosInv = [];
+  const provs = provsCotInv(), enLista = provs.find(x => x === r.proveedor) || (r.proveedor ? provs.find(x => provIgualCotInv(x, r.proveedor)) : '');
   const its = (D.items || []).filter(it => it.nombre || it.ia);
   const filas = its.map(it => { const q = (r.precios || {})[it.id] || {}, u = ultimoPrecioCotInv(it, cotizEditIdInv);
     return `<div class="cot-rp" data-it="${it.id}" style="border-top:1px solid var(--borde);padding:8px 0"><div style="font-weight:700;font-size:13px;overflow-wrap:anywhere">${escA(it.nombre || it.ia)} <span style="font-weight:400;color:var(--acero)">· ${fmtCotInv(totalItemCotInv(D, it))} ${escA(it.unidad || '')}</span></div>
       <div style="display:flex;gap:6px;align-items:center;margin-top:4px"><input type="text" inputmode="decimal" class="cot-rp-p" value="${fmtCotInv(q.precio)}" placeholder="Precio" style="flex:1;min-width:0;margin:0"><span style="font-size:12px;white-space:nowrap">neto por ${escA(unidadSingCotInv(it.unidad))}</span></div>
       <div style="display:flex;gap:6px;margin-top:4px"><input type="text" class="cot-rp-o" value="${escA(q.ofrecido || '')}" placeholder="Producto que ofrece, si es otro" style="flex:1.6;min-width:0;margin:0"><input type="text" class="cot-rp-e" value="${escA(q.envase || '')}" placeholder="Envase" style="flex:1;min-width:0;margin:0"></div>
+      <div class="cot-rp-ia" style="font-size:11.5px;color:#5B21B6;margin-top:3px;line-height:1.35">${q.ia ? escA(q.ia) : ''}</div>
       ${u ? `<div style="font-size:11px;color:var(--acero);margin-top:3px">${u.fuente === 'factura' ? `Última factura (N° ${u.folio})` : 'Último cotizado'}: ${fmtPrecioCotInv(u.moneda, u.precio)}/${escA(unidadSingCotInv(u.unidad))} · ${escA(u.prov)} · ${fmtFechaInv(u.fecha)}${u.prod !== (it.nombre || it.ia) ? ' · ' + escA(u.prod) : ''}</div>` : ''}</div>`; }).join('');
-  const dl = `<datalist id="cot-dl-prov">${[...provs].sort((a, b) => a.localeCompare(b, 'es')).map(x => `<option value="${escA(x)}">`).join('')}</datalist>`;
-  abrirModalInvDin('cot-resp', `${dl}<div style="font-weight:700;font-size:16px;margin-bottom:8px">💰 Respuesta de un proveedor</div>
-    <div class="field" style="margin-bottom:6px"><label>Proveedor</label><input type="text" id="cot-r-prov" list="cot-dl-prov" value="${escA(r.proveedor || '')}" placeholder="Ej.: Copeval"></div>
+  const optProv = `<option value="">— Elige el proveedor —</option>${provs.map(x => `<option value="${escA(x)}" ${x === enLista ? 'selected' : ''}>${escA(x)}</option>`).join('')}<option value="__otro" ${r.proveedor && !enLista ? 'selected' : ''}>✏️ Otro (escribir)</option>`;
+  abrirModalInvDin('cot-resp', `<div style="font-weight:700;font-size:16px;margin-bottom:8px">💰 Respuesta de un proveedor</div>
+    <div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:10px;padding:10px;margin-bottom:10px">
+      <div style="font-weight:700;font-size:13.5px;margin-bottom:4px">🤖 Llenar con IA</div>
+      <textarea id="cot-r-ia-txt" rows="3" placeholder="Pega aquí lo que te mandó el proveedor por WhatsApp" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--borde);border-radius:6px">${escA(r.mensajeProv || '')}</textarea>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px"><label class="btn" style="margin:0;padding:7px 12px;font-size:13px;cursor:pointer;text-transform:none;letter-spacing:0">📎 Foto o PDF<input type="file" accept="image/*,application/pdf" multiple style="display:none" onchange="cotRespArchInv(this.files)"></label><span id="cot-r-ia-arch" style="font-size:12px;color:var(--acero);overflow-wrap:anywhere;flex:1;min-width:0">o sube la cotización que mandó en foto o PDF</span></div>
+      <button class="btn btn-verde" id="cot-r-ia-btn" style="width:100%;justify-content:center;margin-top:8px" onclick="cotRespIaInv()">🤖 Leer y llenar</button>
+      <div id="cot-r-ia-est" style="font-size:12.5px;margin-top:6px;line-height:1.4"></div>
+    </div>
+    <div class="field" style="margin-bottom:6px"><label>Proveedor</label><select id="cot-r-prov-sel" data-no-mejorar onchange="cotRespProvInv()">${optProv}</select>
+      <input type="text" id="cot-r-prov" value="${escA(enLista ? '' : r.proveedor || '')}" placeholder="Nombre del proveedor" style="margin-top:6px;display:${r.proveedor && !enLista ? '' : 'none'}"></div>
     <div style="display:flex;gap:6px"><div class="field" style="flex:1;margin-bottom:6px"><label>Fecha</label><input type="date" id="cot-r-fecha" value="${escA(r.fecha || hoyIsoInv())}"></div>
-      <div class="field" style="flex:1;margin-bottom:6px"><label>Moneda</label><select id="cot-r-mon" onchange="document.getElementById('cot-r-dol-w').style.display = this.value === 'US$' ? '' : 'none'"><option value="$" ${r.moneda !== 'US$' ? 'selected' : ''}>$ neto</option><option value="US$" ${r.moneda === 'US$' ? 'selected' : ''}>US$ neto</option></select></div></div>
+      <div class="field" style="flex:1;margin-bottom:6px"><label>Moneda</label><select id="cot-r-mon" data-no-mejorar onchange="document.getElementById('cot-r-dol-w').style.display = this.value === 'US$' ? '' : 'none'"><option value="$" ${r.moneda !== 'US$' ? 'selected' : ''}>$ neto</option><option value="US$" ${r.moneda === 'US$' ? 'selected' : ''}>US$ neto</option></select></div></div>
     <div class="field" id="cot-r-dol-w" style="margin-bottom:6px;display:${r.moneda === 'US$' ? '' : 'none'}"><label>Dólar para pasar a pesos</label><input type="text" inputmode="decimal" id="cot-r-dol" value="${fmtCotInv(r.dolar || dolarHoyCotInv())}" placeholder="Ej.: 940"></div>
     ${filas || '<div class="empty">La cotización no tiene productos</div>'}
     <div style="display:flex;gap:6px;border-top:1px solid var(--borde);padding-top:8px"><div class="field" style="flex:1;margin-bottom:6px"><label>Condición de pago</label><input type="text" id="cot-r-pago" value="${escA(r.pago || '')}" placeholder="Ej.: 90 días"></div><div class="field" style="flex:1;margin-bottom:6px"><label>Entrega</label><input type="text" id="cot-r-ent" value="${escA(r.entrega || '')}" placeholder="Ej.: inmediata"></div></div>
@@ -22110,15 +22179,78 @@ window.cotRespuestaInv = function(rid) {
     <button class="btn btn-verde" style="width:100%;justify-content:center" onclick="cotGuardarRespuestaInv('${r.id}')">💾 Guardar respuesta</button>
     ${rid ? `<button class="btn" style="width:100%;justify-content:center;margin-top:6px;color:#B91C1C" onclick="cotBorrarRespuestaInv('${r.id}')">🗑 Borrar esta respuesta</button>` : ''}`);
 };
+window.cotRespProvInv = function() {
+  const sel = document.getElementById('cot-r-prov-sel'), inp = document.getElementById('cot-r-prov'); if (!sel || !inp) return;
+  const otro = sel.value === '__otro'; inp.style.display = otro ? '' : 'none'; if (otro) inp.focus();
+};
+window.cotRespArchInv = function(files) {
+  cotRespArchivosInv = [...(files || [])].slice(0, 4); const e = document.getElementById('cot-r-ia-arch');
+  if (e) e.textContent = cotRespArchivosInv.length ? '📎 ' + cotRespArchivosInv.map(f => f.name).join(', ') : 'o sube la cotización que mandó en foto o PDF';
+};
+// Precio neto por L, kg o unidad pedida, a partir de lo que copió la IA (por envase, con o sin IVA)
+function netoIaCotInv(q, it) {
+  let p = Number(q && q.precio); if (!(p > 0)) return null; const pasos = [];
+  if (q.por === 'envase' && ['L', 'kg'].includes(it.unidad) && Number(q.contenido_envase) > 0) { p = p / Number(q.contenido_envase); pasos.push(`÷ ${fmtCotInv(q.contenido_envase)} ${it.unidad}`); }
+  if (q.iva_incluido) { p = p / 1.19; pasos.push('sin IVA'); }
+  return { p: Math.round(p * 100) / 100, pasos };
+}
+window.cotRespIaInv = async function() {
+  const D = cotizDocInv; if (!D) return; const est = document.getElementById('cot-r-ia-est'), btn = document.getElementById('cot-r-ia-btn'), g = id => document.getElementById(id);
+  const texto = (g('cot-r-ia-txt') || {}).value.trim(), arch = cotRespArchivosInv;
+  if (!texto && !arch.length) { est.innerHTML = '<span style="color:#B45309">Pega el mensaje del proveedor o sube la foto o el PDF.</span>'; return; }
+  const its = (D.items || []).filter(it => it.nombre || it.ia);
+  try {
+    if (!sesionPinIA) { sesionPinIA = (prompt('Ingresa tu PIN para usar la lectura con IA') || '').trim(); if (!sesionPinIA) return; }
+    if (btn) { btn.disabled = true; btn.textContent = '🤖 Leyendo…'; } est.innerHTML = '<span style="color:var(--acero)">Leyendo la respuesta con IA… (unos segundos)</span>';
+    const urls = [];
+    for (const f of arch) { const b = f.type.startsWith('image/') ? await comprimirImagen(f) : f; urls.push(await new Promise((ok, no) => { const rd = new FileReader(); rd.onload = () => ok(rd.result); rd.onerror = () => no(new Error('No se pudo leer el archivo')); rd.readAsDataURL(b); })); }
+    const resp = await fetch(URL_LECTOR_DOC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: currentUser, pin: sesionPinIA, modo: 'cotizacion', texto, documentos: urls, hoy: hoyIsoInv(),
+      items: its.map(it => ({ id: it.id, nombre: it.nombre || '', ia: it.ia || '', unidad: it.unidad || '', cantidad: totalItemCotInv(D, it) || null })), proveedores: provsCotInv() }) });
+    if (resp.status === 401) { sesionPinIA = ''; throw new Error('PIN no válido para la lectura con IA'); }
+    const j = await resp.json().catch(() => ({}));
+    if (!resp.ok || !j.cotizacion) throw new Error(j.error || 'No se pudo leer la respuesta (' + resp.status + ')');
+    const cz = j.cotizacion, pr = (Array.isArray(cz.precios) ? cz.precios : []).filter(q => q && its.some(it => it.id === q.item_id));
+    const marca = e => { if (e) { e.style.background = '#F5F3FF'; e.style.borderColor = '#A78BFA'; } };
+    // Proveedor
+    let provNom = String(cz.proveedor || '').trim().replace(/[.\s]+$/, '');
+    if (provNom) { const sel = g('cot-r-prov-sel'), m = provsCotInv().find(x => provIgualCotInv(x, provNom));
+      if (m) { sel.value = m; provNom = m; } else { sel.value = '__otro'; g('cot-r-prov').value = provNom; } cotRespProvInv(); marca(sel); }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(cz.fecha || '')) { g('cot-r-fecha').value = cz.fecha; marca(g('cot-r-fecha')); }
+    // Moneda: la de la mayoría; los precios en la otra moneda se pasan con el dólar
+    const cuenta = { '$': 0, 'US$': 0 }; pr.forEach(q => { cuenta[q.moneda === 'US$' ? 'US$' : (q.moneda === '$' ? '$' : (cz.moneda === 'US$' ? 'US$' : '$'))]++; });
+    const mon = pr.length ? (cuenta['US$'] > cuenta['$'] ? 'US$' : '$') : (cz.moneda === 'US$' ? 'US$' : '$'), dol = Number(cz.dolar) > 0 ? Number(cz.dolar) : (numCotInv(g('cot-r-dol').value) || dolarHoyCotInv());
+    g('cot-r-mon').value = mon; g('cot-r-dol-w').style.display = mon === 'US$' ? '' : 'none'; marca(g('cot-r-mon'));
+    if (Number(cz.dolar) > 0) { g('cot-r-dol').value = fmtCotInv(cz.dolar); marca(g('cot-r-dol')); }
+    const sinDol = [];
+    pr.forEach(q => {
+      const it = its.find(x => x.id === q.item_id), row = document.querySelector(`#cot-resp .cot-rp[data-it="${q.item_id}"]`); if (!row || !it) return;
+      const n = netoIaCotInv(q, it); if (!n) return; let p = n.p; const qm = q.moneda === 'US$' || q.moneda === '$' ? q.moneda : mon;
+      if (qm !== mon) { if (dol) { p = qm === 'US$' ? Math.round(p * dol) : Math.round(p / dol * 100) / 100; n.pasos.push(qm === 'US$' ? `× dólar ${fmtCotInv(dol)}` : `÷ dólar ${fmtCotInv(dol)}`); } else { sinDol.push(it.nombre || it.ia); return; } }
+      const pe = row.querySelector('.cot-rp-p'); pe.value = fmtCotInv(p); marca(pe);
+      if (q.ofrecido) { const o = row.querySelector('.cot-rp-o'); o.value = q.ofrecido; marca(o); }
+      if (q.envase) { const e = row.querySelector('.cot-rp-e'); e.value = q.envase; marca(e); }
+      const orig = `${fmtPrecioCotInv(qm, q.precio)} ${q.por === 'envase' ? 'por ' + (q.envase || 'envase') : 'por ' + unidadSingCotInv(it.unidad)}${q.iva_incluido ? ' con IVA' : ''}`;
+      const ia = `🤖 Cotizó ${orig}${n.pasos.length ? ' → ' + n.pasos.join(', ') + ' = ' + fmtPrecioCotInv(mon, p) + '/' + unidadSingCotInv(it.unidad) : ''}${q.nota ? ' · ' + q.nota : ''}${q.texto_original ? ` · «${String(q.texto_original).slice(0, 140)}»` : ''}`;
+      row.querySelector('.cot-rp-ia').textContent = ia; row.dataset.ia = ia;
+    });
+    if (cz.pago) { g('cot-r-pago').value = cz.pago; marca(g('cot-r-pago')); }
+    if (cz.entrega) { g('cot-r-ent').value = cz.entrega; marca(g('cot-r-ent')); }
+    if (cz.nota) { const nt = g('cot-r-nota'); nt.value = nt.value ? nt.value + ' · ' + cz.nota : cz.nota; marca(nt); }
+    const llenos = new Set(pr.map(q => q.item_id)), faltan = its.filter(it => !llenos.has(it.id)).map(it => it.nombre || it.ia);
+    est.innerHTML = `<b style="color:var(--verde)">✓ La IA llenó ${llenos.size - sinDol.length} de ${its.length} producto${its.length === 1 ? '' : 's'}${provNom ? ' de ' + escA(provNom) : ''}.</b> Revisa lo marcado en morado y guarda.${faltan.length ? `<div style="color:#B45309">Sin precio en la respuesta: ${escA(faltan.join(', '))}.</div>` : ''}${sinDol.length ? `<div style="color:#B45309">${escA(sinDol.join(', '))} viene en otra moneda y no hay dólar para pasarlo: anota el precio a mano.</div>` : ''}${!provNom ? '<div style="color:#B45309">No se sabe qué proveedor es: elígelo abajo.</div>' : ''}`;
+  } catch (e) { est.innerHTML = `<span style="color:#B91C1C">${escA(e.message || String(e))}</span>`; }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '🤖 Leer y llenar'; } }
+};
 window.cotGuardarRespuestaInv = async function(rid) {
   const D = cotizDocInv; if (!D) return; const g = id => (document.getElementById(id) || {}).value || '';
-  const prov = g('cot-r-prov').trim(); if (!prov) { toast('Escribe el proveedor', false); return; }
+  const sv = g('cot-r-prov-sel'), prov = (sv && sv !== '__otro' ? sv : g('cot-r-prov')).trim(); if (!prov) { toast(sv === '__otro' ? 'Escribe el nombre del proveedor' : 'Elige el proveedor', false); return; }
   const mon = g('cot-r-mon') === 'US$' ? 'US$' : '$', dol = mon === 'US$' ? numCotInv(g('cot-r-dol')) : null;
   if (mon === 'US$' && !dol && !confirm('Sin el dólar no se puede comparar con los precios en pesos. ¿Guardar igual?')) return;
   const precios = {};
-  document.querySelectorAll('#cot-resp .cot-rp').forEach(e => { const p = numCotInv(e.querySelector('.cot-rp-p').value), o = e.querySelector('.cot-rp-o').value.trim(), en = e.querySelector('.cot-rp-e').value.trim(); if (p != null || o || en) precios[e.dataset.it] = { precio: p, ...(o ? { ofrecido: o } : {}), ...(en ? { envase: en } : {}) }; });
+  document.querySelectorAll('#cot-resp .cot-rp').forEach(e => { const p = numCotInv(e.querySelector('.cot-rp-p').value), o = e.querySelector('.cot-rp-o').value.trim(), en = e.querySelector('.cot-rp-e').value.trim(), ia = (e.querySelector('.cot-rp-ia').textContent || '').trim(); if (p != null || o || en) precios[e.dataset.it] = { precio: p, ...(o ? { ofrecido: o } : {}), ...(en ? { envase: en } : {}), ...(ia ? { ia: ia.slice(0, 400) } : {}) }; });
   if (!Object.values(precios).some(q => q.precio != null) && !confirm('No anotaste ningún precio. ¿Guardar igual?')) return;
-  const r = { id: rid, proveedor: prov, fecha: g('cot-r-fecha') || hoyIsoInv(), moneda: mon, dolar: dol, pago: g('cot-r-pago').trim(), entrega: g('cot-r-ent').trim(), nota: g('cot-r-nota').trim(), precios, anotado: Date.now(), por: currentUser || '' };
+  const mp = g('cot-r-ia-txt').trim();
+  const r = { id: rid, proveedor: prov, fecha: g('cot-r-fecha') || hoyIsoInv(), moneda: mon, dolar: dol, pago: g('cot-r-pago').trim(), entrega: g('cot-r-ent').trim(), nota: g('cot-r-nota').trim(), precios, ...(mp ? { mensajeProv: mp.slice(0, 4000) } : {}), anotado: Date.now(), por: currentUser || '' };
   D.respuestas = (D.respuestas || []).filter(x => x.id !== rid).concat([r]).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
   cerrarModalInvDin('cot-resp'); const rb = document.getElementById('cot-resp-box'); if (rb) rb.innerHTML = htmlRespuestasCotInv();
   await cotGuardarYaInv(); toast('✓ Respuesta de ' + prov + ' guardada', true);
