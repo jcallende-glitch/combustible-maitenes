@@ -532,6 +532,48 @@ const HERRAMIENTA_EQUIV = {
 const PROMPT_EQUIV = `Eres asesor técnico de compras de una empresa agrícola chilena (avellanos, cerezos, cultivos). Se pidió cotizar ciertos productos (agroquímicos, coadyuvantes, fertilizantes) y algunos proveedores ofrecieron otro nombre comercial. Para cada producto pedido indica su ingrediente activo y concentración, y para cada oferta llama UNA vez a la herramienta revisar_equivalencias diciendo si equivale al producto pedido al que fue asignada. Si la oferta corresponde claramente a OTRO de los productos pedidos (por ejemplo, el proveedor la puso en otro orden), indica ese item_id en corresponde_a y evalúa la equivalencia contra ese producto.
 ${REGLAS_EQUIV}`;
 
+// 📈 Mercados: precios publicados en Chile desde una foto, PDF o texto (JC, 15-12-2026: "para el caso del trigo, debería poder
+// actualizar registros con foto, para que la IA lo analice; por ejemplo Carozzi ya está publicando precios", "que es un dato concreto")
+const HERRAMIENTA_PRECIO_MER = {
+  name: 'registrar_precios',
+  description: 'Registra los precios publicados que aparecen en el documento.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      emisor: { type: 'string', description: 'Quién publica o paga el precio (ej. "Carozzi", "Molino Ñuble", "ODEPA", "ENAP")' },
+      fecha_publicacion: { type: 'string', description: 'AAAA-MM-DD, si aparece' },
+      vigencia: { type: 'string', description: 'Vigencia o período al que aplica, en palabras, si aparece' },
+      precios: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            fecha: { type: 'string', description: 'AAAA-MM-DD a la que corresponde el precio (la de la semana o día del precio; si no, la de publicación)' },
+            precio: { type: 'number', description: 'Precio tal como aparece, sin cálculos' },
+            moneda: { type: 'string', enum: ['$', 'US$'] },
+            unidad: { type: 'string', description: 'Una de las unidades permitidas (qq = quintal de 100 kg)' },
+            iva_incluido: { type: 'boolean', description: 'true solo si dice que incluye IVA' },
+            lugar: { type: 'string', description: 'Planta, zona o lugar de entrega, si aparece' },
+            condicion: { type: 'string', description: 'Calidad, variedad, tipo o condición (ej. "candeal base", "gluten húmedo 28%", "puesto planta")' },
+            principal: { type: 'boolean', description: 'true para el precio base o de referencia principal del producto (el que se usaría para comparar con la bolsa)' },
+          },
+          required: ['precio', 'unidad'],
+        },
+      },
+      condiciones: { type: 'string', description: 'Descuentos, bonificaciones, castigos por calidad, forma de pago u otras condiciones, en una o dos frases' },
+    },
+    required: ['precios'],
+  },
+};
+const PROMPT_PRECIO_MER = `Eres analista de mercados agrícolas en Chile. Recibes una foto, captura, PDF o texto con precios publicados o pagados de un producto (poder comprador de un molino o planta como Carozzi, tabla de precios semanal, boletín de ODEPA, contrato, cotización de ENAP, etc.). Extrae cada precio del producto indicado llamando UNA vez a la herramienta registrar_precios.
+- Copia cada precio tal como aparece, sin cálculos. Formatos chilenos: el punto separa miles y la coma decimales ("$28.500" = 28500).
+- unidad: usa solo una de las unidades permitidas (qq = quintal de 100 kg; t = tonelada). Si el documento usa otra, conviértela al nombre de la permitida solo si es la misma (ej. "quintal" → "qq", "ton" → "t").
+- Si la tabla tiene varias fechas, plantas, calidades o condiciones, registra una línea por cada combinación (como máximo 30), con su fecha, lugar y condición.
+- principal = true para el precio base o de referencia del producto (calidad estándar, planta principal, la fecha más reciente); normalmente uno solo por fecha.
+- Si dice "+IVA", "neto" o nada del IVA, iva_incluido = false.
+- En condiciones, resume descuentos, bonificaciones, castigos por calidad, humedad o impurezas, y forma o plazo de pago, si aparecen.
+- No inventes precios: si el documento no trae precios del producto, devuelve la lista vacía y explica en condiciones qué trae.`;
+
 export const config = { path: '/api/leer-documento' };
 
 export default async function handler(request) {
@@ -637,6 +679,33 @@ export default async function handler(request) {
       msgs = [...msgs, { role: 'assistant', content: d8.content || [] }, { role: 'user', content: 'Registra lo cotizado llamando a la herramienta registrar_cotizacion.' }];
     }
     return json({ error: 'No se pudo leer la cotización' }, 502);
+  }
+  if (body.modo === 'precio_mercado') {
+    const docs = Array.isArray(body.documentos) ? body.documentos : [], texto = String(body.texto || '').trim().slice(0, 20000);
+    if (!texto && !docs.length) return json({ error: 'Sube la foto o el PDF, o pega el texto' }, 400);
+    if (docs.length > 4) return json({ error: 'Sube hasta 4 fotos o PDF' }, 400);
+    let tot = 0; const cont = [];
+    for (const du of docs) {
+      const m = /^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(du || '');
+      if (!m) return json({ error: 'Formato no válido (PDF o imagen)' }, 400);
+      tot += m[2].length * 0.75; if (tot > MAX_BYTES_TOTAL) return json({ error: 'Los archivos pesan demasiado' }, 413);
+      cont.push(m[1] === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: m[1], data: m[2] } } : { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    }
+    const prod = String(body.producto || '').slice(0, 80), unis = (Array.isArray(body.unidades) ? body.unidades : []).map(x => String(x).slice(0, 10)).slice(0, 6);
+    cont.push({ type: 'text', text: PROMPT_PRECIO_MER + '\n\nProducto: ' + (prod || 'sin dato') + (body.cai ? ' (costo alternativo de importación, CAI, del maíz argentino)' : '') + '\nUnidades permitidas: ' + (unis.join(', ') || 'qq, kg, t') + '\nHoy: ' + String(body.hoy || '').slice(0, 10) + (texto ? '\n\nTexto:\n' + texto : '') });
+    let msgs = [{ role: 'user', content: cont }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r10;
+      try {
+        r10 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 8000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_PRECIO_MER], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r10.ok) { let d = ''; try { const e = await r10.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r10.status + ')' + d }, 502); }
+      const d10 = await r10.json(), u10 = (d10.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_precios');
+      if (u10) return json({ ok: true, lectura: u10.input });
+      msgs = [...msgs, { role: 'assistant', content: d10.content || [] }, { role: 'user', content: 'Registra los precios llamando a la herramienta registrar_precios.' }];
+    }
+    return json({ error: 'No se pudo leer el documento' }, 502);
   }
   if (body.modo === 'equivalencias') {
     const items = (Array.isArray(body.items) ? body.items : []).slice(0, 60).map(x => ({ item_id: String((x && x.id) || '').slice(0, 20), nombre: String((x && x.nombre) || '').slice(0, 120), ingrediente_activo: String((x && x.ia) || '').slice(0, 120), unidad: String((x && x.unidad) || '').slice(0, 20) })).filter(x => x.item_id);
