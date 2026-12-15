@@ -3850,6 +3850,7 @@ const SECCIONES_TABS = {
   contabilidad: ['tab-cont-docs','tab-cont-pagar','tab-cont-flujo','tab-cont-cultivos','tab-cont-avellana','tab-cont-rend','tab-cont-config'],
   banco: ['tab-cont-banco'],
   mercados: ['tab-mercados'],
+  cotizaciones: ['tab-cotiz'],
   autorizaciones: ['tab-autorizaciones'],
   riego: ['tab-riego','tab-riego-config']
 };
@@ -3861,6 +3862,7 @@ window.mostrarSelectorSecciones = function() {
   { const sa = document.getElementById('sec-sin-acceso'); if (sa) sa.style.display = (!isAdmin && !tieneCombustible(currentUser) && !per.length && !campoTambien) ? '' : 'none'; }
   { const bco = document.getElementById('sec-btn-contabilidad'); if (bco) bco.style.display = esAdminPleno() ? '' : 'none'; }
   { const bme = document.getElementById('sec-btn-mercados'); if (bme) bme.style.display = esAdminPleno() ? '' : 'none'; }
+  { const bct = document.getElementById('sec-btn-cotiz'); if (bct) bct.style.display = esAdminPleno() ? '' : 'none'; }
   { const bba = document.getElementById('sec-btn-banco'); if (bba) bba.style.display = esAdminPleno() ? '' : 'none'; }
   { const bi = document.getElementById('sec-btn-inventario'); if (bi && !isAdmin && per.includes('inventario')) bi.style.display = ''; }
   document.getElementById('sec-btn-tractor').style.display = per.includes('tractor') ? '' : 'none';
@@ -3935,6 +3937,9 @@ window.abrirSeccion = function(seccion) {
   } else if (seccion === 'banco') {
     initInventario();
     setTab('cont-banco', document.getElementById('tab-cont-banco'));
+  } else if (seccion === 'cotizaciones') {
+    initInventario();
+    setTab('cotiz', document.getElementById('tab-cotiz'));
   } else if (seccion === 'mercados') {
     initInventario();
     setTab('mercados', document.getElementById('tab-mercados'));
@@ -14414,6 +14419,7 @@ window.setTab = function(id,el) {
   if(id==='cont-cultivos') { renderCultivosInv(); }
   if(id==='cont-avellana') { renderAvellanaInv(); }
   if(id==='mercados') { renderMercadosInv(); }
+  if(id==='cotiz') { suscribirCotizInv(); renderCotizInv(); }
   if(id==='inv-pendrec') { renderPendRecInv(); }
   if(id==='inv-movimientos') { initMovimientosInv(); }
   if(id==='cisterna') { initControlCisterna(); }
@@ -21691,6 +21697,311 @@ window.merInformeInv = async function() {
     <div id="mi-pdf" style="margin-top:14px"><button class="btn btn-verde" style="width:100%;justify-content:center" onclick="merPdfInv()">📄 Generar PDF</button></div>`]);
   window.__merInforme = l;
 };
+// ══ 📋 Cotizaciones: lo que se quiere cotizar (nombre comercial y/o ingrediente activo, dosis, cantidad por razón social y fecha de pago) → PDF para los grupos de WhatsApp de cada proveedor ══
+let cotizListaInv = [], cotizCfgInv = null, cotizSubInv = false, cotizEditIdInv = null, cotizDocInv = null, cotizGuardarTInv = null, cotizPdfInv = null;
+const COT_DOSIS_U = ['L/ha', 'kg/ha', 'cc/ha', 'g/ha', 'cc/100 L', 'g/100 L', 'L/100 L', 'kg/100 L', 'L total', 'kg total', 'sin dosis'];
+const COT_CANT_U = ['L', 'kg', 'unidades', 'sacos', 'envases'];
+const COT_OBS_DEF = 'Por favor indicar precio unitario neto, presentación (envase), disponibilidad y plazo de entrega.';
+const msgDefCotInv = D => `Hola, buenos días. Les pido cotizar lo que va en el PDF adjunto: cotización N° ${D.n}${D.titulo ? ' · ' + D.titulo : ''}.\nQuedo atento, gracias.${D.solicita ? '\n' + D.solicita : ''}`;
+const gruposCfgInv = () => (cotizCfgInv && cotizCfgInv.grupos) || [];
+const numCotInv = v => { let s = String(v == null ? '' : v).trim().replace(/\s/g, ''); if (!s) return null; if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.'); else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); const n = Number(s); return isFinite(n) ? n : null; };
+const fmtCotInv = n => n == null || n === '' ? '' : Number(n).toLocaleString('es-CL', { maximumFractionDigits: 2 });
+const cortoRazonInv = n => String(n || '').replace(/\b(agr[ií]cola|y|comercial|sociedad|soc\.?|ltda\.?|limitada|spa|s\.?\s?a\.?|e\.?i\.?r\.?l\.?)(?=\s|$)/gi, '').replace(/\s+/g, ' ').trim() || n;
+const porHaCotInv = u => /\/ha$|\/100 L$/.test(u || '');
+const uidCotInv = () => Math.random().toString(36).slice(2, 9);
+function razonesCfgInv() {
+  if (cotizCfgInv && (cotizCfgInv.razones || []).length) return cotizCfgInv.razones;
+  // Primera vez: las razones sociales que reciben facturas (del SII) + Agrícola Los Maitenes
+  const c = {}; (dteRecibidosInv || []).forEach(d => { if (d.rutReceptor) { const k = d.rutReceptor; c[k] = c[k] || { n: 0, nombre: d.razonSocialReceptor || '' }; c[k].n++; } });
+  const out = Object.entries(c).filter(([, x]) => x.n >= 3).sort((a, b) => b[1].n - a[1].n).slice(0, 3).map(([rut, x]) => ({ id: uidCotInv(), nombre: x.nombre || rutFmtDte(rut), rut }));
+  if (!out.some(r => /maitenes/i.test(r.nombre))) out.push({ id: uidCotInv(), nombre: 'Agrícola Los Maitenes Ltda.', rut: '' });
+  cotizCfgInv = { ...(cotizCfgInv || {}), razones: out, razonesSinGuardar: true }; // mismos ids hasta que se guarden
+  return out;
+}
+function suscribirCotizInv() {
+  if (cotizSubInv) return; cotizSubInv = true;
+  onSnapshot(collection(dbInv, 'cotizaciones'), snap => {
+    cotizListaInv = []; snap.docs.forEach(d => { if (d.id === '_config') cotizCfgInv = d.data(); else cotizListaInv.push({ id: d.id, ...d.data() }); });
+    cotizListaInv.sort((a, b) => (b.n || 0) - (a.n || 0));
+    const t = document.getElementById('tc-cotiz'); if (t && t.classList.contains('active') && !cotizEditIdInv) renderCotizInv();
+  }, e => { const p = document.getElementById('cotiz-panel'); if (p) p.innerHTML = '<div class="empty">No se pudieron leer las cotizaciones: ' + escA(e.message) + '</div>'; });
+}
+function renderCotizInv() {
+  const el = document.getElementById('cotiz-panel'); if (!el) return;
+  if (cotizEditIdInv && cotizDocInv) { el.innerHTML = htmlEditorCotInv(); cotRefrescarTodoInv(); return; }
+  const cards = cotizListaInv.map(c => {
+    const nI = (c.items || []).filter(it => it.nombre || it.ia).length, rz = (c.razones || []).map(r => cortoRazonInv(r.nombre)).join(', ');
+    return `<div class="config-item" style="flex-direction:column;align-items:stretch;gap:4px;cursor:pointer" onclick="cotAbrirInv('${c.id}')">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><b style="overflow-wrap:anywhere">N° ${c.n || '–'} · ${escA(c.titulo || 'Sin título')}</b>${c.enviada ? `<span style="font-size:11px;background:#ECF1E8;color:var(--verde);border-radius:10px;padding:2px 8px;white-space:nowrap">📤 Enviada ${fmtFechaInv(new Date(c.enviada).toISOString().slice(0, 10)).slice(0, 5)}${(c.grupos || []).length ? ` · ${c.grupos.length} grupo${c.grupos.length === 1 ? '' : 's'}` : ''}</span>` : '<span style="font-size:11px;background:var(--fondo);border-radius:10px;padding:2px 8px">Borrador</span>'}</div>
+      <div style="font-size:12px;color:var(--acero);overflow-wrap:anywhere">${fmtFechaInv(c.fecha)} · ${nI} producto${nI === 1 ? '' : 's'}${rz ? ' · ' + escA(rz) : ''}</div>
+      <div style="font-size:12px;overflow-wrap:anywhere">${(c.items || []).filter(it => it.nombre || it.ia).slice(0, 4).map(it => escA(it.nombre || it.ia)).join(' · ')}${nI > 4 ? ' …' : ''}</div>
+      <div style="display:flex;gap:6px;margin-top:2px" onclick="event.stopPropagation()"><button class="btn-add" style="padding:4px 10px;font-size:12px;background:var(--fondo);color:var(--negro)" onclick="cotCopiarInv('${c.id}')">🔁 Copiar</button><button class="btn-add" style="padding:4px 10px;font-size:12px;background:var(--fondo);color:#B91C1C" onclick="cotBorrarInv('${c.id}')">🗑 Borrar</button></div>
+    </div>`;
+  }).join('');
+  el.innerHTML = `<div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>📋 Cotizaciones</span><button class="btn btn-verde" style="width:auto" onclick="cotNuevaInv()">➕ Nueva cotización</button></div>
+    <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Escribe qué quieres cotizar (nombre comercial y/o ingrediente activo, dosis y cantidad para cada razón social, con su fecha de pago) y la app arma un PDF sencillo para reenviarlo a los grupos de WhatsApp de los proveedores.</div>
+    ${cards || '<div class="empty">Todavía no hay cotizaciones.</div>'}`;
+}
+window.cotNuevaInv = function() {
+  const prev = (() => { try { return JSON.parse(localStorage.getItem('cotRazonesSel') || '[]'); } catch (e) { return []; } })();
+  const cfg = razonesCfgInv(), sel = cfg.filter(r => prev.includes(r.id)), raz = (sel.length ? sel : cfg.slice(0, 1)).map(r => ({ id: r.id, nombre: r.nombre, rut: r.rut || '', pago: '' }));
+  cotizDocInv = { n: cotizListaInv.reduce((m, c) => Math.max(m, c.n || 0), 0) + 1, titulo: '', fecha: hoyIsoInv(), razones: raz, items: [itemNuevoCotInv()], obs: COT_OBS_DEF, solicita: currentUser || '', mensaje: null, grupos: [], creado: Date.now(), por: currentUser || '', enviada: null };
+  cotizEditIdInv = 'c' + Date.now().toString(36) + uidCotInv().slice(0, 3); cotizPdfInv = null;
+  if (cotizCfgInv && cotizCfgInv.razonesSinGuardar) { delete cotizCfgInv.razonesSinGuardar; setDoc(doc(dbInv, 'cotizaciones', '_config'), { razones: cfg }, { merge: true }).catch(() => {}); }
+  renderCotizInv();
+};
+const itemNuevoCotInv = () => ({ id: uidCotInv(), nombre: '', ia: '', equiv: false, dosis: { v: null, u: 'L/ha' }, moja: null, unidad: 'L', rs: {}, nota: '' });
+window.cotAbrirInv = function(id) { const c = cotizListaInv.find(x => x.id === id); if (!c) return; cotizEditIdInv = id; cotizDocInv = JSON.parse(JSON.stringify(c)); delete cotizDocInv.id; cotizPdfInv = null; renderCotizInv(); };
+window.cotVolverInv = async function() { await cotGuardarYaInv(); cotizEditIdInv = null; cotizDocInv = null; cotizPdfInv = null; renderCotizInv(); };
+window.cotCopiarInv = function(id) {
+  const c = cotizListaInv.find(x => x.id === id); if (!c) return;
+  cotizDocInv = JSON.parse(JSON.stringify(c)); delete cotizDocInv.id;
+  Object.assign(cotizDocInv, { n: cotizListaInv.reduce((m, x) => Math.max(m, x.n || 0), 0) + 1, titulo: (c.titulo || '') + ' (copia)', fecha: hoyIsoInv(), creado: Date.now(), por: currentUser || '', enviada: null, envios: 0, enviosLog: [], mensaje: null });
+  cotizDocInv.razones = (cotizDocInv.razones || []).map(r => ({ ...r, pago: '' }));
+  cotizEditIdInv = 'c' + Date.now().toString(36) + uidCotInv().slice(0, 3); cotizPdfInv = null; cotGuardarLuegoInv(); renderCotizInv();
+};
+window.cotBorrarInv = async function(id) {
+  const c = cotizListaInv.find(x => x.id === id); if (!c || !confirm(`¿Borrar la cotización N° ${c.n} "${c.titulo || ''}"?`)) return;
+  try { await deleteDoc(doc(dbInv, 'cotizaciones', id)); toast('Cotización borrada', true); } catch (e) { toast('Error: ' + e.message, false); }
+};
+// Guardado automático (cada cambio, con una pequeña espera)
+function cotGuardarLuegoInv() { clearTimeout(cotizGuardarTInv); const s = document.getElementById('cot-estado'); if (s) s.textContent = 'Guardando…'; cotizGuardarTInv = setTimeout(cotGuardarYaInv, 800); }
+async function cotGuardarYaInv() {
+  clearTimeout(cotizGuardarTInv); if (!cotizEditIdInv || !cotizDocInv) return;
+  const vacio = !cotizDocInv.titulo && !(cotizDocInv.items || []).some(it => it.nombre || it.ia);
+  if (vacio && !cotizListaInv.some(c => c.id === cotizEditIdInv)) { const s = document.getElementById('cot-estado'); if (s) s.textContent = ''; return; }
+  try { await setDoc(doc(dbInv, 'cotizaciones', cotizEditIdInv), { ...cotizDocInv, editado: Date.now(), editadoPor: currentUser || '' }); const s = document.getElementById('cot-estado'); if (s) s.textContent = '✓ Guardado'; }
+  catch (e) { const s = document.getElementById('cot-estado'); if (s) s.textContent = '⚠️ No se guardó'; toast('No se pudo guardar: ' + e.message, false); }
+}
+// Cantidad desde la dosis: L/ha × ha, cc/100 L × mojamiento × ha, etc.
+function cantAutoCotInv(it, ha) {
+  const v = it.dosis && it.dosis.v, u = it.dosis && it.dosis.u; if (v == null || ha == null || !porHaCotInv(u)) return null;
+  let x = null, uni = null;
+  if (u === 'L/ha') { x = v * ha; uni = 'L'; } else if (u === 'kg/ha') { x = v * ha; uni = 'kg'; } else if (u === 'cc/ha') { x = v * ha / 1000; uni = 'L'; } else if (u === 'g/ha') { x = v * ha / 1000; uni = 'kg'; }
+  else if (it.moja) { const agua = it.moja / 100 * ha; if (u === 'cc/100 L') { x = v * agua / 1000; uni = 'L'; } else if (u === 'g/100 L') { x = v * agua / 1000; uni = 'kg'; } else if (u === 'L/100 L') { x = v * agua; uni = 'L'; } else if (u === 'kg/100 L') { x = v * agua; uni = 'kg'; } }
+  if (x == null) return null;
+  return { v: x >= 100 ? Math.round(x) : Math.round(x * 10) / 10, uni };
+}
+function htmlEditorCotInv() {
+  const D = cotizDocInv, cfg = razonesCfgInv(), selIds = new Set((D.razones || []).map(r => r.id));
+  const noms = new Set(), ias = new Set();
+  (productosInv || []).forEach(p => { if (p.nombre) noms.add(p.nombre); if (p.ingredienteActivo) ias.add(p.ingredienteActivo); });
+  cotizListaInv.forEach(c => (c.items || []).forEach(it => { if (it.nombre) noms.add(it.nombre); if (it.ia) ias.add(it.ia); }));
+  const dl = (id, s) => `<datalist id="${id}">${[...s].sort((a, b) => a.localeCompare(b, 'es')).map(x => `<option value="${escA(x)}">`).join('')}</datalist>`;
+  const raz = cfg.map(r => { const x = (D.razones || []).find(y => y.id === r.id);
+    return `<div style="border:1px solid var(--borde);border-radius:8px;padding:8px 10px;margin-bottom:6px;${x ? 'background:#F0FDF4' : ''}"><label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-weight:600;font-size:14px;margin:0;cursor:pointer"><input type="checkbox" ${x ? 'checked' : ''} onchange="cotRazonInv('${r.id}',this.checked)" style="width:auto;flex:none"> ${escA(r.nombre)}${r.rut ? ` <span style="font-weight:400;color:var(--acero);font-size:12px">${escA(rutFmtDte(r.rut))}</span>` : ''}</label>
+      ${x ? `<div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:13px"><span style="white-space:nowrap">Fecha de pago</span><input type="date" data-k="raz:${r.id}:pago" value="${escA(x.pago || '')}" onchange="cotCambioInv(this)" style="flex:1;min-width:0;margin:0"></div>` : ''}</div>`; }).join('');
+  const items = (D.items || []).map((it, i) => htmlItemCotInv(it, i, D)).join('');
+  return `${dl('cot-dl-nom', noms)}${dl('cot-dl-ia', ias)}
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><button class="btn" style="width:auto" onclick="cotVolverInv()">← Cotizaciones</button><span style="font-size:12px;color:var(--acero)">N° ${D.n} · <span id="cot-estado"></span></span></div>
+    <div class="field"><label>Qué se cotiza</label><input type="text" data-k="titulo" value="${escA(D.titulo || '')}" placeholder="Ej.: Fungicidas avellanos enero" onchange="cotCambioInv(this)"></div>
+    <div class="field"><label>Facturar a (cantidad y fecha de pago de cada una)</label>${raz}<a href="#" style="font-size:12px" onclick="event.preventDefault();cotRazonesCfgInv()">⚙️ Agregar o editar razones sociales (nombre y RUT)</a></div>
+    <div class="cultivos-label" style="margin-top:10px">Productos</div>
+    <div id="cot-items" data-no-mejorar>${items}</div>
+    <button class="btn" style="width:100%;justify-content:center;margin-bottom:12px" onclick="cotAgregarItemInv()">➕ Agregar producto</button>
+    <div class="field"><label>Observaciones para el proveedor</label><textarea data-k="obs" rows="3" onchange="cotCambioInv(this)" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--borde);border-radius:6px">${escA(D.obs || '')}</textarea></div>
+    <div class="field"><label>Solicita</label><input type="text" data-k="solicita" value="${escA(D.solicita || '')}" onchange="cotCambioInv(this)"></div>
+    <div class="field"><label>Enviar a (grupos de WhatsApp)</label>${gruposCfgInv().length ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${gruposCfgInv().map(g => `<label style="display:flex;gap:6px;align-items:center;border:1px solid var(--borde);border-radius:16px;padding:5px 10px;font-size:13px;text-transform:none;letter-spacing:0;font-weight:500;margin:0;cursor:pointer;${(D.grupos || []).includes(g.id) ? 'background:#F0FDF4;border-color:var(--verde)' : ''}"><input type="checkbox" ${(D.grupos || []).includes(g.id) ? 'checked' : ''} onchange="cotGrupoInv('${g.id}',this.checked)" style="width:auto;margin:0"> ${escA(g.nombre)}</label>`).join('')}</div>` : '<div style="font-size:12px;color:var(--acero)">Todavía no hay grupos guardados.</div>'}<a href="#" style="font-size:12px;display:inline-block;margin-top:4px" onclick="event.preventDefault();cotGruposCfgInv()">👥 Agregar o editar grupos</a></div>
+    <div class="field"><label>Mensaje inicial</label><textarea data-k="mensaje" rows="4" onchange="cotCambioInv(this)" style="width:100%;box-sizing:border-box;font-family:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--borde);border-radius:6px">${escA(D.mensaje || msgDefCotInv(D))}</textarea></div>
+    <div id="cot-pdf">${htmlPdfBoxCotInv()}</div>`;
+}
+function htmlItemCotInv(it, i, D) {
+  const raz = D.razones || [], ph = porHaCotInv(it.dosis && it.dosis.u), varias = raz.length > 1;
+  const filas = raz.map(r => { const q = (it.rs || {})[r.id] || {};
+    return `<div style="margin-top:6px">${varias ? `<div style="font-size:12px;font-weight:700">${escA(cortoRazonInv(r.nombre))}</div>` : ''}<div style="display:flex;align-items:center;gap:6px;font-size:13px;margin-top:2px">
+      <span class="cot-ha" style="display:${ph ? 'inline-flex' : 'none'};align-items:center;gap:4px;flex:1;min-width:0"><input type="text" inputmode="decimal" data-k="rs:${i}:${r.id}:ha" value="${fmtCotInv(q.ha)}" placeholder="ha" onchange="cotCambioInv(this)" style="flex:1;min-width:0;margin:0;padding:8px 6px;text-align:right">ha →</span>
+      <input type="text" inputmode="decimal" data-k="rs:${i}:${r.id}:cant" value="${fmtCotInv(q.cant)}" placeholder="cantidad" onchange="cotCambioInv(this)" style="flex:1;min-width:0;margin:0;padding:8px 6px;text-align:right"><span class="cot-un" style="width:58px;flex:none;font-size:12px">${escA(it.unidad || '')}</span></div></div>`; }).join('');
+  return `<div class="cot-item" data-i="${i}" style="border:1px solid var(--borde);border-radius:10px;padding:10px;margin-bottom:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>Producto ${i + 1}</b><a href="#" style="font-size:12px;color:#B91C1C" onclick="event.preventDefault();cotQuitarItemInv(${i})">🗑 Quitar</a></div>
+    <div class="field" style="margin-bottom:6px"><label>Nombre comercial</label><input type="text" list="cot-dl-nom" data-k="it:${i}:nombre" value="${escA(it.nombre || '')}" placeholder="Ej.: Score 250 EC" onchange="cotCambioInv(this)"></div>
+    <div class="field" style="margin-bottom:6px"><label>Ingrediente activo</label><input type="text" list="cot-dl-ia" data-k="it:${i}:ia" value="${escA(it.ia || '')}" placeholder="Ej.: difenoconazol" onchange="cotCambioInv(this)"></div>
+    <label style="display:flex;gap:8px;align-items:center;font-size:13px;text-transform:none;letter-spacing:0;font-weight:500;margin:0 0 8px;cursor:pointer"><input type="checkbox" data-k="it:${i}:equiv" ${it.equiv ? 'checked' : ''} onchange="cotCambioInv(this)" style="width:auto;flex:none"> Acepta otra marca con el mismo ingrediente activo</label>
+    <div class="field" style="margin-bottom:6px"><label>Dosis</label><div style="display:flex;gap:6px"><input type="text" inputmode="decimal" data-k="it:${i}:dv" value="${fmtCotInv(it.dosis && it.dosis.v)}" placeholder="Ej.: 0,3" onchange="cotCambioInv(this)" style="flex:1;min-width:0;margin:0"><div class="select-wrapper" style="width:118px;flex:none"><select id="cot-dosis-${i}" data-k="it:${i}:du" onchange="cotCambioInv(this)" style="margin:0">${COT_DOSIS_U.map(u => `<option ${it.dosis && it.dosis.u === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div></div></div>
+    <div class="field cot-moja" style="margin-bottom:6px;display:${/\/100 L$/.test(it.dosis && it.dosis.u) ? '' : 'none'}"><label>Mojamiento (L de agua por ha)</label><input type="text" inputmode="decimal" data-k="it:${i}:moja" value="${fmtCotInv(it.moja)}" placeholder="Ej.: 1.000" onchange="cotCambioInv(this)"></div>
+    <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;margin-top:4px">Cantidad a cotizar en <div class="select-wrapper" style="width:110px"><select id="cot-unidad-${i}" data-k="it:${i}:unidad" onchange="cotCambioInv(this)" style="margin:0;padding:6px 8px">${COT_CANT_U.map(u => `<option ${it.unidad === u ? 'selected' : ''}>${u}</option>`).join('')}</select></div></div>
+    <div class="cot-ha-hint" style="font-size:11px;color:var(--acero);display:${ph ? '' : 'none'}">Pon las ha y la cantidad se calcula sola con la dosis (puedes cambiarla).</div>
+    ${filas}
+    <div class="cot-tot" style="font-size:12px;font-weight:700;text-align:right;margin-top:4px"></div>
+    <div class="field" style="margin:8px 0 0"><label>Nota (opcional)</label><input type="text" data-k="it:${i}:nota" value="${escA(it.nota || '')}" placeholder="Ej.: envase de 20 L" onchange="cotCambioInv(this)"></div>
+  </div>`;
+}
+// Cada cambio: actualiza el dato, completa lo que se puede deducir y guarda (sin redibujar, para no perder el teclado)
+window.cotCambioInv = function(el) {
+  const D = cotizDocInv; if (!D) return;
+  const k = el.dataset.k.split(':'), val = el.type === 'checkbox' ? el.checked : el.value;
+  if (k[0] === 'titulo' || k[0] === 'obs' || k[0] === 'solicita') D[k[0]] = String(val).trim();
+  else if (k[0] === 'mensaje') D.mensaje = String(val).trim() && String(val).trim() !== msgDefCotInv(D) ? String(val).trim() : null;
+  else if (k[0] === 'raz') { const r = (D.razones || []).find(x => x.id === k[1]); if (r) r.pago = val; }
+  else if (k[0] === 'it') {
+    const it = D.items[+k[1]]; if (!it) return;
+    if (k[2] === 'nombre') { it.nombre = String(val).trim(); autoCompletarCotInv(it); }
+    else if (k[2] === 'ia') it.ia = String(val).trim();
+    else if (k[2] === 'equiv') it.equiv = !!val;
+    else if (k[2] === 'dv') it.dosis = { ...(it.dosis || {}), v: numCotInv(val) };
+    else if (k[2] === 'du') { it.dosis = { ...(it.dosis || {}), u: val }; const a = cantAutoCotInv(it, 1); if (a && ['L', 'kg'].includes(it.unidad)) it.unidad = a.uni; }
+    else if (k[2] === 'moja') it.moja = numCotInv(val);
+    else if (k[2] === 'unidad') it.unidad = val;
+    else if (k[2] === 'nota') it.nota = String(val).trim();
+    recalcItemCotInv(it);
+  } else if (k[0] === 'rs') {
+    const it = D.items[+k[1]]; if (!it) return; it.rs = it.rs || {}; const q = it.rs[k[2]] = it.rs[k[2]] || {};
+    if (k[3] === 'ha') q.ha = numCotInv(val);
+    else { q.cant = numCotInv(val); q.manual = q.cant != null; }
+    recalcItemCotInv(it);
+  }
+  if (k[0] !== 'mensaje') { cotizPdfInv = null; const pb = document.getElementById('cot-pdf'); if (pb) pb.innerHTML = htmlPdfBoxCotInv(); }
+  cotRefrescarTodoInv(); cotGuardarLuegoInv();
+};
+// Nombre conocido: trae el ingrediente activo y la unidad del inventario, y la dosis de la última cotización de ese producto
+function autoCompletarCotInv(it) {
+  const k = normNom(it.nombre); if (!k) return;
+  const p = (productosInv || []).find(x => normNom(x.nombre) === k || (x.nombresAnteriores || []).some(a => normNom(a) === k));
+  if (p) { if (!it.ia && p.ingredienteActivo) it.ia = p.ingredienteActivo; const u = String(p.unidad || '').toLowerCase(); if (!Object.keys(it.rs || {}).some(r => it.rs[r].cant != null)) it.unidad = /^l|litro/.test(u) ? 'L' : /^kg|kilo/.test(u) ? 'kg' : /^un/.test(u) ? 'unidades' : it.unidad; }
+  if (it.dosis && it.dosis.v == null) {
+    const prev = cotizListaInv.slice().sort((a, b) => (b.n || 0) - (a.n || 0)).flatMap(c => c.items || []).find(x => normNom(x.nombre) === k && x.dosis && x.dosis.v != null);
+    if (prev) { it.dosis = { ...prev.dosis }; if (prev.moja && !it.moja) it.moja = prev.moja; if (!it.ia && prev.ia) it.ia = prev.ia; if (prev.equiv) it.equiv = true; }
+  }
+}
+function recalcItemCotInv(it) {
+  (cotizDocInv.razones || []).forEach(r => { const q = (it.rs || {})[r.id]; if (!q || q.manual) return; const a = cantAutoCotInv(it, q.ha); q.cant = a ? a.v : null; if (a && ['L', 'kg'].includes(it.unidad) && it.unidad !== a.uni) it.unidad = a.uni; });
+}
+function cotRefrescarTodoInv() {
+  const D = cotizDocInv; if (!D) return;
+  { const mt = document.querySelector('#cotiz-panel [data-k="mensaje"]'); if (mt && mt !== document.activeElement && !D.mensaje) mt.value = msgDefCotInv(D); }
+  document.querySelectorAll('#cot-items .cot-item').forEach(box => {
+    const i = +box.dataset.i, it = D.items[i]; if (!it) return;
+    const ph = porHaCotInv(it.dosis && it.dosis.u);
+    box.querySelectorAll('.cot-ha').forEach(e => { e.style.display = ph ? 'inline-flex' : 'none'; });
+    box.querySelectorAll('.cot-ha-hint').forEach(e => { e.style.display = ph ? '' : 'none'; });
+    box.querySelectorAll('.cot-moja').forEach(e => { e.style.display = /\/100 L$/.test(it.dosis && it.dosis.u) ? '' : 'none'; });
+    box.querySelectorAll('.cot-un').forEach(e => { e.textContent = it.unidad || ''; });
+    box.querySelectorAll('[data-k]').forEach(e => {
+      if (e === document.activeElement) return;
+      const k = e.dataset.k.split(':');
+      if (k[0] === 'it') { if (k[2] === 'ia') e.value = it.ia || ''; else if (k[2] === 'equiv') e.checked = !!it.equiv; else if (k[2] === 'dv') e.value = fmtCotInv(it.dosis && it.dosis.v); else if (k[2] === 'du') e.value = (it.dosis && it.dosis.u) || 'L/ha'; else if (k[2] === 'moja') e.value = fmtCotInv(it.moja); else if (k[2] === 'unidad') e.value = it.unidad || 'L'; }
+      else if (k[0] === 'rs') { const q = (it.rs || {})[k[2]] || {}; e.value = fmtCotInv(k[3] === 'ha' ? q.ha : q.cant); }
+    });
+    const tot = (D.razones || []).reduce((a, r) => a + ((it.rs || {})[r.id] && it.rs[r.id].cant || 0), 0), te = box.querySelector('.cot-tot');
+    if (te) te.textContent = (D.razones || []).length > 1 && tot ? `Total: ${fmtCotInv(tot)} ${it.unidad || ''}` : '';
+  });
+}
+window.cotAgregarItemInv = function() { cotizDocInv.items.push(itemNuevoCotInv()); const box = document.getElementById('cot-items'); if (box) { box.insertAdjacentHTML('beforeend', htmlItemCotInv(cotizDocInv.items[cotizDocInv.items.length - 1], cotizDocInv.items.length - 1, cotizDocInv)); const f = box.querySelector(`[data-k="it:${cotizDocInv.items.length - 1}:nombre"]`); if (f) f.focus(); } cotRefrescarTodoInv(); };
+window.cotQuitarItemInv = function(i) { const it = cotizDocInv.items[i]; if (it && (it.nombre || it.ia) && !confirm(`¿Quitar ${it.nombre || it.ia}?`)) return; cotizDocInv.items.splice(i, 1); if (!cotizDocInv.items.length) cotizDocInv.items.push(itemNuevoCotInv()); cotizPdfInv = null; renderCotizInv(); cotGuardarLuegoInv(); };
+window.cotRazonInv = function(id, on) {
+  const D = cotizDocInv, r = razonesCfgInv().find(x => x.id === id); if (!D || !r) return;
+  if (on && !D.razones.some(x => x.id === id)) D.razones.push({ id, nombre: r.nombre, rut: r.rut || '', pago: '' });
+  if (!on) { if (D.razones.length <= 1) { toast('Debe quedar al menos una razón social', false); renderCotizInv(); return; } D.razones = D.razones.filter(x => x.id !== id); }
+  const orden = razonesCfgInv().map(x => x.id); D.razones.sort((a, b) => orden.indexOf(a.id) - orden.indexOf(b.id));
+  try { localStorage.setItem('cotRazonesSel', JSON.stringify(D.razones.map(x => x.id))); } catch (e) {}
+  D.items.forEach(recalcItemCotInv); cotizPdfInv = null; renderCotizInv(); cotGuardarLuegoInv();
+};
+// Razones sociales: nombre y RUT (para que el proveedor facture bien)
+window.cotRazonesCfgInv = function() {
+  const l = razonesCfgInv();
+  abrirModalInvDin('cot-razones', `<div style="font-weight:700;font-size:16px;margin-bottom:6px">⚙️ Razones sociales</div><div style="font-size:12px;color:var(--acero);margin-bottom:8px">Salen en el PDF para que el proveedor facture a la que corresponde.</div>
+    <div id="cot-rz-lista">${l.map(r => filaRazonCotInv(r)).join('')}</div>
+    <button class="btn" style="width:100%;justify-content:center;margin:6px 0" onclick="document.getElementById('cot-rz-lista').insertAdjacentHTML('beforeend', filaRazonCotInvG())">➕ Agregar razón social</button>
+    <button class="btn btn-verde" style="width:100%;justify-content:center" onclick="cotGuardarRazonesInv()">💾 Guardar</button>`);
+};
+function filaRazonCotInv(r) { return `<div class="cot-rz" data-id="${escA(r.id)}" style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><input type="text" class="cot-rz-n" value="${escA(r.nombre || '')}" placeholder="Razón social" style="flex:2;min-width:0;margin:0"><input type="text" class="cot-rz-r" value="${escA(r.rut ? rutFmtDte(r.rut) : '')}" placeholder="RUT" style="flex:1;min-width:0;margin:0"><a href="#" onclick="event.preventDefault();this.parentNode.remove()" style="color:#B91C1C">✕</a></div>`; }
+window.filaRazonCotInvG = () => filaRazonCotInv({ id: uidCotInv(), nombre: '', rut: '' });
+window.cotGuardarRazonesInv = async function() {
+  const l = [...document.querySelectorAll('#cot-razones .cot-rz')].map(e => ({ id: e.dataset.id, nombre: e.querySelector('.cot-rz-n').value.trim(), rut: normRutDte(e.querySelector('.cot-rz-r').value) })).filter(r => r.nombre);
+  if (!l.length) { toast('Deja al menos una razón social', false); return; }
+  try {
+    await setDoc(doc(dbInv, 'cotizaciones', '_config'), { razones: l }, { merge: true }); cotizCfgInv = { ...(cotizCfgInv || {}), razones: l };
+    if (cotizDocInv) { cotizDocInv.razones = cotizDocInv.razones.filter(x => l.some(r => r.id === x.id)).map(x => { const r = l.find(y => y.id === x.id); return { ...x, nombre: r.nombre, rut: r.rut }; }); if (!cotizDocInv.razones.length) cotizDocInv.razones = [{ ...l[0], pago: '' }]; cotGuardarLuegoInv(); }
+    cerrarModalInvDin('cot-razones'); renderCotizInv(); toast('✓ Razones sociales guardadas', true);
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
+function abrirModalInvDin(id, html) { cerrarModalInvDin(id); const m = document.createElement('div'); m.id = id; m.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9000;display:flex;align-items:flex-end;justify-content:center'; m.innerHTML = `<div style="background:#fff;border-radius:14px 14px 0 0;padding:16px;width:100%;max-width:560px;max-height:88vh;overflow:auto;box-sizing:border-box">${html}<button class="btn" style="width:100%;justify-content:center;margin-top:8px" onclick="cerrarModalInvDin('${id}')">Cerrar</button></div>`; m.addEventListener('click', e => { if (e.target === m) cerrarModalInvDin(id); }); document.body.appendChild(m); }
+window.cerrarModalInvDin = function(id) { const m = document.getElementById(id); if (m) m.remove(); };
+window.cotGrupoInv = function(id, on) {
+  const D = cotizDocInv; if (!D) return; D.grupos = (D.grupos || []).filter(x => x !== id); if (on) D.grupos.push(id);
+  renderCotizInv(); cotGuardarLuegoInv();
+};
+// Grupos de WhatsApp de cotización (uno por proveedor): la app los recuerda y dice a cuáles se envió
+window.cotGruposCfgInv = function() {
+  abrirModalInvDin('cot-grupos', `<div style="font-weight:700;font-size:16px;margin-bottom:6px">👥 Grupos de cotización</div><div style="font-size:12px;color:var(--acero);margin-bottom:8px">Escribe el nombre del grupo igual que en WhatsApp, para encontrarlo rápido al enviar.</div>
+    <div id="cot-gr-lista">${gruposCfgInv().map(g => filaGrupoCotInv(g)).join('')}</div>
+    <button class="btn" style="width:100%;justify-content:center;margin:6px 0" onclick="document.getElementById('cot-gr-lista').insertAdjacentHTML('beforeend', filaGrupoCotInvG())">➕ Agregar grupo</button>
+    <button class="btn btn-verde" style="width:100%;justify-content:center" onclick="cotGuardarGruposInv()">💾 Guardar</button>`);
+  if (!gruposCfgInv().length) document.getElementById('cot-gr-lista').insertAdjacentHTML('beforeend', filaGrupoCotInvG());
+};
+function filaGrupoCotInv(g) { return `<div class="cot-gr" data-id="${escA(g.id)}" style="display:flex;gap:6px;margin-bottom:6px;align-items:center"><input type="text" class="cot-gr-n" value="${escA(g.nombre || '')}" placeholder="Nombre del grupo" style="flex:2;min-width:0;margin:0"><input type="text" class="cot-gr-p" value="${escA(g.proveedor || '')}" placeholder="Proveedor (opcional)" style="flex:1.4;min-width:0;margin:0"><a href="#" onclick="event.preventDefault();this.parentNode.remove()" style="color:#B91C1C">✕</a></div>`; }
+window.filaGrupoCotInvG = () => filaGrupoCotInv({ id: uidCotInv(), nombre: '', proveedor: '' });
+window.cotGuardarGruposInv = async function() {
+  const l = [...document.querySelectorAll('#cot-grupos .cot-gr')].map(e => ({ id: e.dataset.id, nombre: e.querySelector('.cot-gr-n').value.trim(), proveedor: e.querySelector('.cot-gr-p').value.trim() })).filter(g => g.nombre);
+  try {
+    await setDoc(doc(dbInv, 'cotizaciones', '_config'), { grupos: l }, { merge: true }); cotizCfgInv = { ...(cotizCfgInv || {}), grupos: l };
+    if (cotizDocInv) cotizDocInv.grupos = (cotizDocInv.grupos || []).filter(id => l.some(g => g.id === id));
+    cerrarModalInvDin('cot-grupos'); renderCotizInv(); toast('✓ Grupos guardados', true);
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
+const nombresGruposCotInv = D => (D.grupos || []).map(id => (gruposCfgInv().find(g => g.id === id) || {}).nombre).filter(Boolean);
+// ── PDF sencillo para reenviar por WhatsApp ──
+function htmlPdfBoxCotInv() {
+  if (cotizPdfInv) { const gs = nombresGruposCotInv(cotizDocInv || {});
+    return `<div style="background:#ECF1E8;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-top:6px">📄 <strong>${escA(cotizPdfInv.name)}</strong> listo</div><div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-verde" style="flex:1;justify-content:center" onclick="cotCompartirInv()">📤 Enviar PDF y mensaje por WhatsApp</button><button class="btn" style="flex:1;justify-content:center" onclick="cotBajarInv()">⬇️ Descargar</button></div>
+      <div style="font-size:12px;margin-top:6px;line-height:1.35">${gs.length ? `En WhatsApp marca estos grupos: <b>${gs.map(escA).join(', ')}</b>.` : 'En WhatsApp puedes marcar varios grupos a la vez.'}</div>
+      <a href="#" style="font-size:12px" onclick="event.preventDefault();cotCopiarMsgInv()">📋 Copiar el mensaje</a>`; }
+  return `<button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:6px" onclick="cotPdfInv()">📄 Armar PDF para WhatsApp</button>`;
+}
+window.cotPdfInv = async function() {
+  const D = cotizDocInv, its = (D.items || []).filter(it => it.nombre || it.ia);
+  if (!its.length) { toast('Escribe al menos un producto (nombre comercial o ingrediente activo)', false); return; }
+  const sinCant = its.filter(it => !(D.razones || []).some(r => (it.rs || {})[r.id] && it.rs[r.id].cant));
+  if (sinCant.length && !confirm(`${sinCant.map(it => it.nombre || it.ia).join(', ')} ${sinCant.length === 1 ? 'no tiene' : 'no tienen'} cantidad. ¿Armar el PDF igual?`)) return;
+  const box = document.getElementById('cot-pdf'); if (box) box.innerHTML = '<div style="font-size:12.5px;color:var(--acero)">Armando el PDF…</div>';
+  try {
+    await cotGuardarYaInv();
+    if (!(window.jspdf && window.jspdf.jsPDF)) await cargarScriptUna('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+    if (!(window.jspdf.jsPDF.API && window.jspdf.jsPDF.API.autoTable)) await cargarScriptUna('https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js');
+    const T = s => String(s == null ? '' : s).replace(/[−–]/g, '-').replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/…/g, '...');
+    const pdf = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' }), W = 210, M = 14, raz = D.razones || [], varias = raz.length > 1;
+    let y = 18;
+    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(17); pdf.setTextColor(30); pdf.text(T(`Solicitud de cotización N° ${D.n}`), M, y);
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); pdf.setTextColor(90); pdf.text(T(fmtFechaInv(D.fecha || hoyIsoInv())), W - M, y, { align: 'right' }); y += 7;
+    if (D.titulo) { pdf.setFont('helvetica', 'bold'); pdf.setFontSize(12); pdf.setTextColor(30); pdf.splitTextToSize(T(D.titulo), W - 2 * M).forEach(l => { pdf.text(l, M, y); y += 5.5; }); }
+    if (D.solicita) { pdf.setFont('helvetica', 'normal'); pdf.setFontSize(10); pdf.setTextColor(60); pdf.text(T('Solicita: ' + D.solicita), M, y); y += 6; }
+    y += 1;
+    pdf.autoTable({ startY: y, margin: { left: M, right: M }, theme: 'grid', styles: { fontSize: 10, cellPadding: 2 }, headStyles: { fillColor: [238, 232, 226], textColor: 20 },
+      head: [['Facturar a', 'RUT', 'Fecha de pago']], body: raz.map(r => [T(r.nombre), T(r.rut ? rutFmtDte(r.rut) : ''), T(r.pago ? fmtFechaInv(r.pago) : 'a convenir')]) });
+    y = pdf.lastAutoTable.finalY + 6;
+    const cab = ['N°', 'Producto', 'Dosis', ...raz.map(r => varias ? 'Cantidad\n' + cortoRazonInv(r.nombre) : 'Cantidad')].concat(varias ? ['Total'] : []);
+    const body = its.map((it, i) => {
+      const prod = (it.nombre ? it.nombre : 'Cualquier marca') + (it.ia ? `\nIngrediente activo: ${it.ia}` : '') + (it.nombre && it.equiv ? '\nAcepta otra marca con el mismo ingrediente activo' : '') + (it.nota ? `\n${it.nota}` : '');
+      const dos = it.dosis && it.dosis.v != null && it.dosis.u !== 'sin dosis' ? `${fmtCotInv(it.dosis.v)} ${it.dosis.u}${/\/100 L$/.test(it.dosis.u) && it.moja ? `\n(mojamiento ${fmtCotInv(it.moja)} L/ha)` : ''}` : '-';
+      const cs = raz.map(r => { const q = (it.rs || {})[r.id]; return q && q.cant ? `${fmtCotInv(q.cant)} ${it.unidad || ''}` : '-'; });
+      const tot = raz.reduce((a, r) => a + ((it.rs || {})[r.id] && it.rs[r.id].cant || 0), 0);
+      return [String(i + 1), T(prod), T(dos), ...cs.map(T)].concat(varias ? [tot ? T(`${fmtCotInv(tot)} ${it.unidad || ''}`) : '-'] : []);
+    });
+    const cs = { 0: { cellWidth: 9, halign: 'center' }, 2: { cellWidth: 26 } }; for (let j = 3; j < cab.length; j++) cs[j] = { halign: 'right', cellWidth: varias ? 24 : 32 };
+    pdf.autoTable({ startY: y, margin: { left: M, right: M }, theme: 'grid', styles: { fontSize: 10, cellPadding: 2.2, valign: 'top' }, headStyles: { fillColor: [45, 125, 70], textColor: 255, valign: 'middle' }, columnStyles: cs,
+      head: [cab.map(T)], body,
+      didParseCell: d => { if (d.section === 'body' && d.column.index === 1) d.cell.styles.fontStyle = 'normal'; if (d.section === 'body' && varias && d.column.index === cab.length - 1) d.cell.styles.fontStyle = 'bold'; } });
+    y = pdf.lastAutoTable.finalY + 7;
+    if (D.obs) { pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10); pdf.setTextColor(30); if (y > 270) { pdf.addPage(); y = 18; } pdf.text('Observaciones', M, y); y += 5; pdf.setFont('helvetica', 'normal'); pdf.splitTextToSize(T(D.obs), W - 2 * M).forEach(l => { if (y > 285) { pdf.addPage(); y = 18; } pdf.text(l, M, y); y += 4.8; }); }
+    const np = pdf.internal.getNumberOfPages();
+    for (let i = 1; i <= np; i++) { pdf.setPage(i); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(130); pdf.text(T(`Cotización N° ${D.n} · ${fmtFechaInv(D.fecha || hoyIsoInv())}`), M, 291); if (np > 1) pdf.text(`Página ${i} de ${np}`, W - M, 291, { align: 'right' }); }
+    const slug = normNom(D.titulo || '').replace(/\s+/g, '-').slice(0, 40);
+    cotizPdfInv = new File([pdf.output('blob')], `cotizacion-${D.n}${slug ? '-' + slug : ''}.pdf`, { type: 'application/pdf' });
+    if (box) box.innerHTML = htmlPdfBoxCotInv();
+  } catch (e) { if (box) box.innerHTML = htmlPdfBoxCotInv(); toast('No se pudo armar el PDF: ' + e.message, false); }
+};
+async function marcarEnviadaCotInv() { const D = cotizDocInv; if (!D) return; D.enviada = Date.now(); D.envios = (D.envios || 0) + 1; D.enviosLog = (D.enviosLog || []).concat([{ ts: D.enviada, grupos: nombresGruposCotInv(D), por: currentUser || '' }]).slice(-20); await cotGuardarYaInv(); }
+const msgCotInv = () => cotizDocInv ? (cotizDocInv.mensaje || msgDefCotInv(cotizDocInv)) : '';
+window.cotCompartirInv = async function() {
+  const f = cotizPdfInv; if (!f) return; const text = msgCotInv();
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [f], text })) { await navigator.share({ files: [f], text }); marcarEnviadaCotInv(); return; }
+    if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.clipboard.writeText(text); toast('Mensaje copiado: pégalo junto al PDF', true); } catch (e) {} await navigator.share({ files: [f] }); marcarEnviadaCotInv(); return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  cotBajarInv(); try { await navigator.clipboard.writeText(text); } catch (e) {}
+};
+window.cotCopiarMsgInv = async function() { try { await navigator.clipboard.writeText(msgCotInv()); toast('✓ Mensaje copiado', true); } catch (e) { toast('No se pudo copiar', false); } };
+window.cotBajarInv = function() { const f = cotizPdfInv; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); toast('✓ PDF descargado: reenvíalo desde WhatsApp', true); marcarEnviadaCotInv(); };
+
 // PDF del informe (jsPDF + AutoTable). Primero se arma; después se comparte o se descarga.
 window.merPdfInv = async function() {
   const l = window.__merInforme || [mercadoVerInv], box = document.getElementById('mi-pdf');
@@ -23500,6 +23811,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px;display:none" id="sec-btn-contabilidad" onclick="abrirSeccion('contabilidad')">🧾 Contabilidad</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px;display:none" id="sec-btn-banco" onclick="abrirSeccion('banco')">🏦 Banco</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px;display:none" id="sec-btn-mercados" onclick="abrirSeccion('mercados')">📈 Mercados</button>
+      <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px;display:none" id="sec-btn-cotiz" onclick="abrirSeccion('cotizaciones')">📋 Cotizaciones</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-envivo" onclick="abrirEnVivo()">📡 Ubicación equipos</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-autorizaciones" onclick="abrirSeccion('autorizaciones')">🔐 Autorizaciones</button>
       <div id="sec-lbl-pruebas" style="font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--acero);margin:8px 0 0;text-align:center">Pruebas</div>
@@ -23542,6 +23854,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
     <button class="tab" id="tab-cont-rend" style="display:none" onclick="setTab('cont-rend',this)">💵 Rendición de cajas</button>
     <button class="tab" id="tab-cont-config" style="display:none" onclick="setTab('cont-config',this)">⚙️ Configuración</button>
     <button class="tab" id="tab-mercados" style="display:none" onclick="setTab('mercados',this)">📈 Mercados</button>
+    <button class="tab" id="tab-cotiz" style="display:none" onclick="setTab('cotiz',this)">📋 Cotizaciones</button>
     <button class="tab" id="tab-inv-inventario" style="display:none" onclick="setTab('inv-inventario',this)">📦 Inventario</button>
     <button class="tab" id="tab-inv-ingresos" style="display:none" onclick="setTab('inv-ingresos',this)">📥 Ingresos</button>
     <button class="tab" id="tab-inv-pendrec" style="display:none" onclick="setTab('inv-pendrec',this)">🚚 Por recibir</button>
@@ -24704,6 +25017,9 @@ tbody td{padding:10px 12px;vertical-align:middle;}
     </div>
     <div id="tc-mercados" class="tab-content">
       <div id="mercados-panel" class="panel"></div>
+    </div>
+    <div id="tc-cotiz" class="tab-content">
+      <div id="cotiz-panel" class="panel"></div>
     </div>
 
     <div id="tc-cont-rend" class="tab-content">
