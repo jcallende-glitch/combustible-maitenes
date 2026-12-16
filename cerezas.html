@@ -5528,12 +5528,18 @@ function diasLiq(extra, excl) {
   enlazarLiq(todos);
   const act = todos.filter(x => !x.anulado), desp = act.filter(x => x.tipo === 'despacho'), fechaGuia = new Map(), kgGuia = new Map();
   desp.forEach(x => { const g = nGuia(x.numero); if (g) { fechaGuia.set(g, diaDespacho(x)); kgGuia.set(g, Number(x.kilos) || 0); } });
-  // Una recepción o un proceso que menciona guías de distintos días de cosecha se reparte entre esos días, según los kilos de cada guía
-  // (aunque sean aproximados, solo sirven para repartir; si una guía no los tiene, se reparte en partes iguales)
+  // Kilos recibidos en planta de cada guía (pesados): un proceso con varias guías se reparte con estos, no con los de la guía,
+  // que son aproximados (JC, 16-12-2026: proceso 341 con las guías 16 y 17 del 10-12 y la 19 del 11-12)
+  const kgRecGuia = new Map();
+  act.filter(x => x.tipo === 'recepcion').forEach(x => { const gs = [...new Set(gEf(x).map(nGuia).filter(Boolean))]; if (!gs.length) return; gs.forEach(g => kgRecGuia.set(g, (kgRecGuia.get(g) || 0) + (Number(x.kilos) || 0) / gs.length)); });
+  // Una recepción o un proceso que menciona guías de distintos días de cosecha se reparte entre esos días: el proceso según los kilos
+  // recibidos de cada guía (si están todas); si no, y para las recepciones, según los kilos de cada guía (aproximados, solo para
+  // repartir); si una guía no los tiene, en partes iguales
   const partes = x => {
     if (x.tipo === 'despacho' || x.diaLiq) return null;
     const gs = new Map(); gEf(x).forEach(g0 => { const g = nGuia(g0), f = g && fechaGuia.get(g); if (f && !gs.has(g)) gs.set(g, f); });
-    const w = new Map(); gs.forEach((f, g) => w.set(f, (w.get(f) || 0) + (kgGuia.get(g) || 0))); if (w.size < 2) return null;
+    const conRec = x.tipo === 'proceso' && [...gs.keys()].every(g => kgRecGuia.get(g) > 0), kgDe = g => conRec ? kgRecGuia.get(g) : (kgGuia.get(g) || 0);
+    const w = new Map(); gs.forEach((f, g) => w.set(f, (w.get(f) || 0) + kgDe(g))); if (w.size < 2) return null;
     const W = [...w.values()].reduce((a, b) => a + b, 0), igual = [...w.values()].some(v => !v);
     return [...w.entries()].map(([d, v]) => [d, igual || !W ? 1 / w.size : v / W]);
   };
