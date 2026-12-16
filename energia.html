@@ -1003,7 +1003,7 @@ function svgBarras(items, o = {}) {
     const x = pL + i * bw + gap / 2, v1 = it.v || 0, v2 = it.v2 || 0;
     if (it.v != null) g += `<rect x="${x.toFixed(1)}" y="${y(v1).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(0.5, v1 / max * al).toFixed(1)}" rx="${Math.min(3, w / 3).toFixed(1)}" fill="${it.c || COLS.gen}"/>`;
     if (v2 > 0) g += `<rect x="${x.toFixed(1)}" y="${y(v1 + v2).toFixed(1)}" width="${w.toFixed(1)}" height="${Math.max(0.5, v2 / max * al - 1).toFixed(1)}" rx="${Math.min(3, w / 3).toFixed(1)}" fill="${it.c2 || COLS.rec}"/>`;
-    if (conNum && it.v != null) g += `<text x="${(x + w / 2).toFixed(1)}" y="${(y(v1 + v2) - 3).toFixed(1)}" text-anchor="middle" font-size="${n > 10 ? 6.5 : 8}" fill="#374151">${o.fmt ? o.fmt(it.v) : n <= 14 ? num(it.v) : ejeTxt(it.v)}</text>`;
+    if (conNum && it.v != null) g += `<text x="${(x + w / 2).toFixed(1)}" y="${(y(v1 + v2) - 3).toFixed(1)}" text-anchor="middle" font-size="${n > 10 ? 6.5 : 8}" fill="${it.lc || '#374151'}"${it.lc ? ' font-weight="700"' : ''}>${it.lbl != null ? escA(it.lbl) : o.fmt ? o.fmt(it.v) : n <= 14 ? num(it.v) : ejeTxt(it.v)}</text>`;
     if (i % cada === 0) g += `<text x="${(x + w / 2).toFixed(1)}" y="${H - 4}" text-anchor="middle" font-size="8" fill="#6B7280">${escA(it.e || '')}</text>`;
     g += `<rect x="${(pL + i * bw).toFixed(1)}" y="${pT}" width="${bw.toFixed(1)}" height="${al}" fill="transparent"><title>${escA(it.t || '')}</title></rect>`;
   });
@@ -1390,24 +1390,76 @@ function mesesAhorroSolar(sid) {
     const dDesde = !ini ? 1 : ini.slice(0, 7) > m ? null : ini.slice(0, 7) === m ? +ini.slice(8, 10) : 1;
     const cuota = dDesde == null || dHasta < dDesde ? 0 : ESCO.canonMes * (dHasta - dDesde + 1) / nDias;
     const ren = AHORRO_RENERGY[+m.slice(5, 7) - 1] * dHasta / nDias;
-    return { m, gen, f, medidor, auto, iny, $A, $I, ah, cuota, dCuota: dDesde == null || dHasta < dDesde ? 0 : dHasta - dDesde + 1, dif: ah != null ? ah - cuota : null, ren, enCurso, dHasta, nDias, cubre: medidor && cw > 0 ? aw / cw : null };
+    // JC, 16-12-2026: "estoy perdido con el ahorro". La cuota se compara con el ahorro de los mismos días: el primer mes, desde el
+    // inicio del contrato (lo de antes queda aparte, como ahorro sin cuota)
+    const genC = dDesde == null ? 0 : dDesde <= 1 ? gen : dm.filter(x => +x.id.slice(8, 10) >= dDesde).reduce((a, x) => a + (x.kwh || 0), 0);
+    const ahC = ah != null && gen > 0 ? ah * genC / gen : null, ahAntes = ah != null && ahC != null ? ah - ahC : null;
+    const dCuota = dDesde == null || dHasta < dDesde ? 0 : dHasta - dDesde + 1;
+    const cuotaMes = dDesde == null ? 0 : ESCO.canonMes * (nDias - dDesde + 1) / nDias;   // lo que Renergy cobra por el mes (el primero, desde el inicio)
+    const hoyP = enCurso ? dm.find(x => x.id === hoy) : null, diasDato = dm.filter(x => (x.kwh || 0) > 5 && x.id !== hoy).length, genSinHoy = gen - (hoyP ? hoyP.kwh || 0 : 0);
+    return { m, gen, f, medidor, auto, iny, $A, $I, ah, ahC, ahAntes, genC, dDesde, cuota, cuotaMes, dCuota, diasDato, genSinHoy, dif: ah != null ? ah - cuota : null, ren, enCurso, dHasta, nDias, cubre: medidor && cw > 0 ? aw / cw : null };
   });
+}
+// JC, 16-12-2026: "estoy perdido con el ahorro"; "falta verlo más claro y gráfico a la vez"; "cuánto se ha ahorrado en el mes (sin
+// contar cuota Renergy); cuánto contando la cuota, tomando el valor de la cuota como un proporcional por los días del mes; cuánto
+// contando la cuota completa del mes: los últimos días del mes debería empezar a dar positivo"
+function htmlAhorroVisual(cur, pr) {
+  if (!cur || cur.ah == null) return '';
+  const mesN = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'][+cur.m.slice(5, 7) - 1];
+  const ah = cur.ah, cP = cur.cuota, cM = cur.cuotaMes, conC = cM > 0, qP = ah - cP, qM = ah - cM, A = cur.$A || 0, I = cur.$I || 0;
+  // Ritmo: ahorro por día de los días completos con datos (sin el de hoy, que va a medias)
+  const porDia = cur.diasDato > 0 && cur.gen > 0 ? ah * cur.genSinHoy / cur.gen / cur.diasDato : cur.dHasta > 0 ? ah / cur.dHasta : 0;
+  const proy = cur.enCurso ? Math.max(ah, ah * cur.genSinHoy / cur.gen + porDia * (cur.nDias - cur.dHasta + 1)) : ah;
+  const diaPos = conC && porDia > 0 ? (cur.enCurso ? cur.dHasta + Math.max(0, Math.ceil(-qM / porDia) - 1) : Math.ceil(cM / porDia)) : null;
+  const col = v => v >= 0 ? 'var(--verde)' : 'var(--rojo)', sg = v => (v < 0 ? '−' : '+') + pesos(Math.abs(v)), pc = (v, mx) => Math.max(0, Math.min(100, v / Math.max(mx, 1) * 100)).toFixed(1);
+  const cab = (n, tit, sub, val, c) => `<div style="display:flex;justify-content:space-between;align-items:flex-end;gap:8px;flex-wrap:wrap"><div style="min-width:0"><div style="font-weight:800;font-size:14px">${n} · ${tit}</div><div class="hint">${sub}</div></div><div style="font-size:22px;font-weight:800;color:${c};white-space:nowrap">${val}</div></div>`;
+  const fila = (et, v, mx, c, txt) => `<div style="display:flex;align-items:center;gap:6px;margin:5px 0"><div style="width:74px;flex:none;font-size:12px;font-weight:600">${et}</div><div style="flex:1;min-width:0;height:18px;background:#F3F4F6;border-radius:5px;overflow:hidden"><div style="width:${pc(v, mx)}%;height:100%;background:${c};border-radius:5px"></div></div><div style="width:86px;flex:none;text-align:right;font-size:12.5px;font-weight:700">${txt}</div></div>`;
+  const blq = h => `<div style="border-top:1px solid #EEE;padding:10px 0 4px">${h}</div>`;
+  // 1 · Ahorro del mes: de dónde sale
+  const b1 = blq(cab(1, 'Ahorro del mes', 'sin contar la cuota de Renergy', pesos(ah), 'var(--verde)') + `
+    <div style="display:flex;height:20px;border-radius:5px;overflow:hidden;margin:8px 0 4px;background:#F3F4F6"><div style="width:${pc(A, ah)}%;background:#2E7D32"></div><div style="width:${pc(I, ah)}%;background:#81C784"></div></div>
+    <div class="hint"><span style="color:#2E7D32">■</span> Luz que no compraste: <b>${pesos(A)}</b> (${num(cur.auto || 0)} kWh × $${num(pr.ret || 0, 1)})<br><span style="color:#81C784">■</span> Vendido a Copelec: <b>${pesos(I)}</b> (${num(cur.iny || 0)} kWh × $${num(pr.iny || 0, 1)})</div>`);
+  if (!conC) return `<div class="panel" style="grid-column:1/-1;margin:0;padding:12px"><div style="font-weight:800;font-size:15px;margin-bottom:2px">💰 Ahorro de ${mesN}${cur.enCurso ? ` (al día ${cur.dHasta})` : ''}</div>${b1}<div class="hint">Neto, sin IVA. La cuota de Renergy aparece cuando anotes el inicio del año contractual.</div></div>`;
+  // 2 · Con la cuota proporcional a los días que van
+  const m2 = Math.max(ah, cP);
+  const b2 = blq(cab(2, 'Con la cuota a hoy', `cuota proporcional a ${cur.dCuota} ${cur.dCuota === 1 ? 'día' : 'días'}`, sg(qP), col(qP)) + `
+    <div style="margin-top:6px">${fila('Ahorro', ah, m2, '#2E7D32', pesos(ah))}${fila('Cuota', cP, m2, '#F59E0B', pesos(cP))}</div>
+    <div class="hint">${qP >= 0 ? `El ahorro cubre la cuota de estos días y sobran <b style="color:var(--verde)">${pesos(qP)}</b> (${num(ah / cP * 100, 0)} %).` : `Faltan <b style="color:var(--rojo)">${pesos(-qP)}</b> para cubrir la cuota de estos días.`}</div>`);
+  // 3 · Con la cuota completa del mes: avance y cuándo pasa a positivo
+  const m3 = Math.max(ah, cM, proy) * 1.02, x = v => pc(v, m3);
+  const b3 = blq(cab(3, 'Con la cuota del mes', `cuota completa${cur.dDesde > 1 ? ` (desde el ${cur.dDesde})` : ''}: ${pesos(cM)}`, sg(qM), col(qM)) + `
+    <div style="position:relative;height:22px;margin:10px 0 22px;background:#F3F4F6;border-radius:5px">
+      ${cur.enCurso && proy > ah ? `<div style="position:absolute;left:0;top:0;bottom:0;width:${x(proy)}%;border-radius:5px;background:repeating-linear-gradient(45deg,#C8E6C9 0 6px,#E8F5E9 6px 12px)"></div>` : ''}
+      <div style="position:absolute;left:0;top:0;bottom:0;width:${x(ah)}%;border-radius:5px;background:#2E7D32"></div>
+      <div style="position:absolute;left:${x(cM)}%;top:-5px;bottom:-5px;border-left:3px solid #111827"></div>
+      <div style="position:absolute;left:${x(cM)}%;top:26px;transform:translateX(${+x(cM) > 65 ? '-100%' : '-50%'});font-size:10.5px;font-weight:700;white-space:nowrap">▲ cuota del mes</div>
+    </div>
+    <div class="hint"><span style="color:#2E7D32">■</span> ahorro a hoy ${pesos(ah)}${cur.enCurso && proy > ah ? ` · <span style="display:inline-block;width:12px;height:8px;background:repeating-linear-gradient(45deg,#C8E6C9 0 3px,#E8F5E9 3px 6px)"></span> a este ritmo a fin de mes ~${pesos(proy)}` : ''}<br>
+    ${qM >= 0 ? '✅ El ahorro ya cubre la cuota completa del mes.' : diaPos && diaPos <= cur.nDias ? `📅 A este ritmo (${pesos(porDia)} al día) pasa a positivo cerca del <b>${diaPos} de ${mesN}</b>${cur.enCurso ? ` y cerraría el mes en <b style="color:${col(proy - cM)}">${sg(proy - cM)}</b>` : ''}.` : `📅 A este ritmo (${pesos(porDia)} al día) no alcanza a cubrir la cuota este mes: cerraría en <b style="color:var(--rojo)">${sg(proy - cM)}</b>.`}</div>`);
+  return `<div class="panel" style="grid-column:1/-1;margin:0;padding:12px">
+    <div style="font-weight:800;font-size:15px;margin-bottom:2px">💰 Ahorro de ${mesN}${cur.enCurso ? ` (al día ${cur.dHasta})` : ''}</div>
+    ${b1}${b2}${b3}
+    <div class="hint" style="border-top:1px solid #EEE;padding-top:6px">Todo neto, sin IVA (el IVA de la cuota se recupera). Cuota de Renergy ${pesos(ESCO.canonMes)} al mes${cur.dDesde > 1 ? `; este mes se cobra desde el ${cur.dDesde}, cuando partió el contrato` : ''}.</div>
+  </div>`;
 }
 function htmlMesesAhorro(sid) {
   const M = mesesAhorroSolar(sid), pr = preciosSolar(sumDe(sid)), ini = (S.fsCfg || {}).contratoInicio;
   if (!M.length) return '';
-  let h = secT('💼 Ahorro vs cuota de Renergy, mes a mes', `Barras: ahorro estimado con la generación real y el medidor de Copelec. Línea: cuota del contrato (${pesos(ESCO.canonMes)} + IVA al mes)${ini ? '' : ', desde que anotes el inicio del año contractual'}.`);
-  h += svgBarras(M.map(x => ({ v: x.ah || 0, c: x.ah != null && x.ah >= x.cuota ? COLS.gen : '#E57373', e: nomMes(x.m).slice(0, 3) + ' ' + x.m.slice(2, 4), t: `${nomMes(x.m)}: ahorro ${pesos(x.ah)} · cuota ${pesos(x.cuota)}` })), { titulo: 'Ahorro vs cuota por mes', ref: ESCO.canonMes, alto: 130, fmt: v => v >= 1e6 ? num(v / 1e6, 1) + ' M' : num(v / 1e3, 0) + ' mil', eje: v => v >= 1e6 ? num(v / 1e6, 1) + ' M' : v > 0 ? num(v / 1e3, 0) + ' mil' : '0' });
-  h += leyendaS([[COLS.gen, 'Ahorro ≥ cuota'], ['#E57373', 'Ahorro < cuota'], ['ref', 'Cuota ' + pesos(ESCO.canonMes)]]);
-  const T = M.reduce((a, x) => ({ gen: a.gen + x.gen, ah: a.ah + (x.ah || 0), cuota: a.cuota + x.cuota, ren: a.ren + x.ren }), { gen: 0, ah: 0, cuota: 0, ren: 0 });
+  let h = secT('💼 Ahorro vs cuota de Renergy, mes a mes', `Cada barra es el ahorro del mes: en naranjo lo que se va en pagar la cuota de Renergy (${pesos(ESCO.canonMes)} al mes, neto) y en verde lo que te queda${ini ? '' : '; la cuota parte cuando anotes el inicio del año contractual'}.`);
+  const fM = v => (v < 0 ? '−' : '') + (Math.abs(v) >= 1e6 ? num(Math.abs(v) / 1e6, 1) + ' M' : num(Math.abs(v) / 1e3, 0) + ' mil');
+  h += svgBarras(M.map(x => { const a = x.ah || 0, c = x.cuota, q = a - c;
+    return c > 0 ? { v: Math.min(a, c), c: '#F59E0B', v2: q >= 0 ? q : -q, c2: q >= 0 ? COLS.gen : '#FCA5A5', lbl: (q >= 0 ? '+' : '') + fM(q), lc: q >= 0 ? '#1B5E20' : '#B91C1C', e: nomMes(x.m).slice(0, 3) + ' ' + x.m.slice(2, 4), t: `${nomMes(x.m)}: ahorro ${pesos(a)} − cuota ${pesos(c)} = ${pesos(q)}` }
+      : { v: a, c: COLS.gen, lbl: '+' + fM(a), lc: '#1B5E20', e: nomMes(x.m).slice(0, 3) + ' ' + x.m.slice(2, 4), t: `${nomMes(x.m)}: ahorro ${pesos(a)} (sin cuota)` }; }), { titulo: 'Ahorro y cuota por mes', alto: 140, eje: v => v >= 1e6 ? num(v / 1e6, 1) + ' M' : v > 0 ? num(v / 1e3, 0) + ' mil' : '0' });
+  h += leyendaS([['#F59E0B', 'Parte del ahorro que paga la cuota'], [COLS.gen, 'Te queda'], ['#FCA5A5', 'Falta para la cuota']]) + '<div class="hint" style="margin-bottom:4px">El número sobre cada barra es lo que te queda (ahorro − cuota).</div>';
+  const T = M.reduce((a, x) => ({ gen: a.gen + x.gen, ah: a.ah + (x.ah || 0), cuota: a.cuota + x.cuota, ren: a.ren + x.ren, dif: a.dif + (x.dif || 0) }), { gen: 0, ah: 0, cuota: 0, ren: 0, dif: 0 });
   const col = v => v == null ? '' : v >= 0 ? 'color:var(--verde)' : 'color:var(--rojo)';
-  h += `<div class="tw" style="margin-top:6px"><table class="tinf"><thead><tr><th>Mes</th><th class="n">Ahorro<div class="hint">estimado</div></th><th class="n">Cuota<div class="hint">+ IVA</div></th><th class="n">Diferencia</th></tr></thead><tbody>
+  h += `<div class="tw" style="margin-top:6px"><table class="tinf"><thead><tr><th>Mes</th><th class="n">Ahorro<div class="hint">estimado</div></th><th class="n">Cuota<div class="hint">neto (+ IVA aparte)</div></th><th class="n">Te queda</th></tr></thead><tbody>
     ${M.slice().reverse().map(x => `<tr><td>${nomMes(x.m)}<div class="hint">${num(x.gen)} kWh${x.f != null ? ' · ' + num(x.f * 100, 0) + ' % campo' + (x.medidor ? '' : '*') : ''}${x.enCurso ? ` · al día ${x.dHasta}` : ''}</div></td>
-      <td class="n"><b>${pesos(x.ah)}</b><div class="hint">Renergy: ${pesos(x.ren)}</div></td>
-      <td class="n">${pesos(x.cuota)}${x.enCurso && x.cuota ? `<div class="hint">${x.dHasta} días</div>` : ''}</td>
+      <td class="n"><b>${pesos(x.ah)}</b><div class="hint">Renergy estimaba ${pesos(x.ren)}</div></td>
+      <td class="n">${pesos(x.cuota)}${x.cuota && (x.enCurso || x.dCuota < x.nDias) ? `<div class="hint">${x.dCuota} ${x.dCuota === 1 ? 'día' : 'días'}${x.dDesde > 1 ? ` (desde el ${x.dDesde})` : ''}</div>` : ''}</td>
       <td class="n" style="font-weight:700;${col(x.dif)}">${pesos(x.dif)}</td></tr>`).join('')}
-    <tr style="font-weight:800;background:#F1F8E9"><td>Total<div class="hint">${num(T.gen)} kWh</div></td><td class="n">${pesos(T.ah)}<div class="hint">Renergy: ${pesos(T.ren)}</div></td><td class="n">${pesos(T.cuota)}</td><td class="n" style="${col(T.ah - T.cuota)}">${pesos(T.ah - T.cuota)}</td></tr></tbody></table></div>
-    <div class="hint" style="margin-top:4px">Ahorro = kWh usados en el campo × ${pr.ret != null ? '$' + num(pr.ret, 1) : '(falta el precio)'} + kWh inyectados × $${num(pr.iny, 1)} (${pr.inyEst ? pr.inyTxt : 'precio anotado'}); neto, sin IVA. El % en el campo sale de las lecturas del medidor de Copelec de ese mes${M.some(x => !x.medidor) ? ' (* sin lecturas en el mes: se usa el % de todas las lecturas)' : ''}. "Renergy" es el ahorro que estimó en su propuesta para ese mes (proporcional a los días si el mes va en curso). La cuota sube cada año con el 50 % del IPC, máximo 2 %.</div>`;
+    <tr style="font-weight:800;background:#F1F8E9"><td>Total<div class="hint">${num(T.gen)} kWh</div></td><td class="n">${pesos(T.ah)}<div class="hint">Renergy estimaba ${pesos(T.ren)}</div></td><td class="n">${pesos(T.cuota)}</td><td class="n" style="${col(T.dif)}">${pesos(T.dif)}</td></tr></tbody></table></div>
+    <div class="hint" style="margin-top:4px">Ahorro = kWh usados en el campo × ${pr.ret != null ? '$' + num(pr.ret, 1) : '(falta el precio)'} + kWh inyectados × $${num(pr.iny, 1)} (${pr.inyEst ? pr.inyTxt : 'precio anotado'}); neto, sin IVA. El % en el campo sale de las lecturas del medidor de Copelec de ese mes${M.some(x => !x.medidor) ? ' (* sin lecturas en el mes: se usa el % de todas las lecturas)' : ''}. "Te queda" = ahorro del mes − cuota a la fecha (proporcional a los días; el primer mes, desde el inicio del contrato). Cuota y ahorro van netos: el IVA de la cuota se recupera como crédito fiscal. "Renergy estimaba" es el ahorro de su propuesta para ese mes (proporcional a los días si el mes va en curso). La cuota sube cada año con el 50 % del IPC, máximo 2 %.</div>`;
   return h;
 }
 function htmlTableroInner(sid) {
@@ -1446,10 +1498,10 @@ function htmlTableroInner(sid) {
     tile('📅', 'Ayer', xa ? num(xa.kwh) + ' kWh' : '–', xa ? `${prA != null ? 'rendimiento ' + num(prA, 0) + ' %' : ''}${cA ? (prA != null ? ' · ' : '') + (despejado(cA) ? 'despejado' : 'nublado') : ''}` : 'sin datos'),
     tile('🗓️', 'Este mes', num(kM) + ' kWh', cM.length ? `${cM.length} días · prom. ${num(cM.reduce((a, x) => a + (x.kwh || 0), 0) / cM.length)} kWh/día` : ''),
     tile('📈', 'Rendimiento 7 días', P7.prPer != null ? num(P7.prPer, 0) + ' %' : '–', su ? `mejor momento ${num(su.ref, 0)} % · normal 75 a 85 %` : 'normal 75 a 85 %'),
-    tile('✂️', 'Recorte del mes', num(recM) + ' kWh', `${kM > 0 ? num(recM / (kM + recM) * 100, 1) + ' % de lo que pudo dar' : ''}${recH && recH.kwh ? ' · hoy ' + num(recH.kwh) + ' kWh' : ''}`, '#B45309'),
-    tile('💰', 'Ahorro en la luz del mes', ah != null ? pesos(ah) : '–', ah != null ? `sin descontar la cuota · neto · ${num(faM * 100, 0)} % autoconsumo` : pr.ret == null ? 'falta el precio de la boleta' : 'anota el medidor para estimarlo', 'var(--verde)')];
-  const dMes = +hoy.slice(8, 10), canonP = cur ? cur.cuota : 0;
-  tiles.push(tile('💼', 'Ahorro − canon Renergy (a la fecha)', ah != null ? pesos(ah - canonP) : '–', canonP > 0 ? `cuota ${pesos(ESCO.canonMes)} + IVA al mes; proporcional a ${cur.dCuota} días: ${pesos(canonP)}${ah != null ? ` · el ahorro cubre el ${num(ah / canonP * 100, 0)} %` : ''}` : 'la cuota parte con el año contractual (anótalo abajo)', ah != null ? (ah >= canonP ? 'var(--verde)' : 'var(--rojo)') : null).replace('style="margin:0;', 'style="grid-column:1/-1;margin:0;'));
+    tile('✂️', 'Recorte del mes', num(recM) + ' kWh', `${kM > 0 ? num(recM / (kM + recM) * 100, 1) + ' % de lo que pudo dar' : ''}${recH && recH.kwh ? ' · hoy ' + num(recH.kwh) + ' kWh' : ''}`, '#B45309')];
+  if (ah == null) tiles.push(tile('💰', 'Ahorro en la luz del mes', '–', pr.ret == null ? 'falta el precio de la boleta' : 'anota el medidor para estimarlo'));
+  const dMes = +hoy.slice(8, 10);
+  if (ah != null) tiles.push(htmlAhorroVisual(cur, pr));
   // ── Gráficos de 14 días ──
   const U = D.slice(-14), recs = U.map(recorteDe), cl = U.map(x => climaDe(x.id)), prs = U.map((x, i) => prDe(x, cl[i]));
   const comp = U.filter(x => x.completo !== false), prom = comp.length ? comp.reduce((a, x) => a + (x.kwh || 0), 0) / comp.length : null;
