@@ -151,23 +151,45 @@ async function controlarBombaShelly(encender) {
       body: JSON.stringify({ turn: encender ? 'on' : 'off' })
     });
     const data = await resp.json();
+    guardarDiagShelly('control_' + (encender ? 'on' : 'off'), data);
     if (data && data.success === true) { bombaShellyClaveMala = false; if (encender) bombaShellyOnline = true; renderEstadoBombaShelly(); return true; }
     shellyMotivoError = (data && (data.motivo || data.error)) || 'desconocido';
-    if (/auth|token|header|unauthorized/i.test(shellyMotivoError)) { bombaShellyClaveMala = true; renderEstadoBombaShelly(); }
+    if (data && data.todosAuth) { bombaShellyClaveMala = true; renderEstadoBombaShelly(); }
     if (/offline/i.test(shellyMotivoError)) { bombaShellyOnline = false; renderEstadoBombaShelly(); }
     return false;
   } catch (e) {
     console.warn('Error controlando Shelly:', e);
     shellyMotivoError = navigator.onLine === false ? 'sin_internet_celular' : 'red';
+    guardarDiagShelly('control_' + (encender ? 'on' : 'off'), { ok: false, motivo: shellyMotivoError, error: String(e && e.message || e) });
     return false;
   }
+}
+// Deja en Firestore (config/shelly_diag) el detalle de la última orden y del estado del Shelly:
+// qué forma de llamar a Shelly Cloud funcionó o qué contestó cada una. Sirve para diagnosticar a distancia.
+let diagShellyFirma = '', diagShellyTs = 0;
+function guardarDiagShelly(accion, data) {
+  try {
+    const d = data || {};
+    const firma = accion + '|' + d.ok + '|' + (d.metodo || '') + '|' + (d.motivo || '') + '|' + d.online;
+    const esEstado = accion === 'estado';
+    if (esEstado && firma === diagShellyFirma && Date.now() - diagShellyTs < 30 * 60000) return;
+    if (esEstado && Date.now() - diagShellyTs < 60000) return;
+    diagShellyFirma = firma; diagShellyTs = Date.now();
+    const reg = JSON.parse(JSON.stringify({
+      ts: Date.now(), fecha: new Date().toISOString(), quien: currentUser || '', version: (window.appVersion && window.appVersion.actual) || '',
+      ok: d.ok != null ? d.ok : d.success, metodo: d.metodo || null, motivo: d.motivo || null, online: d.online != null ? d.online : null,
+      todosAuth: !!d.todosAuth, limitada: !!d.limitada, servidor: d.servidor || null, fuenteClave: d.fuenteClave || null,
+      huella: d.huella || null, largo: d.largo || null, rssi: d.rssi != null ? d.rssi : null, intentos: d.intentos || [], error: d.error || null
+    }));
+    setDoc(doc(db, 'config', 'shelly_diag'), { [accion === 'estado' ? 'estado' : 'control']: reg, ultimo: reg }, { merge: true }).catch(() => {});
+  } catch (e) {}
 }
 // Explica en palabras simples por qué el Shelly no tomó la orden
 function textoMotivoShelly(m) {
   m = String(m || '');
   if (/offline|not_online|device_not_connected/i.test(m)) return 'el Shelly de la bomba está desconectado de internet (sin luz o sin WiFi). Baja y sube su automático en el tablero, espera 1 minuto y prueba de nuevo.';
   if (/max_req|limit/i.test(m)) return 'la nube de Shelly está recibiendo demasiadas órdenes juntas. Espera unos segundos y prueba de nuevo.';
-  if (/auth|token|header|unauthorized|http_401|http_403/i.test(m)) return 'la nube de Shelly rechazó la clave de acceso (Auth Key): hay que poner la clave nueva en Netlify. Mientras tanto, enciende la bomba desde la app Shelly y registra la carga a mano. Avisa al administrador.';
+  if (/clave_o_servidor|auth|token|header|unauthorized|http_401|http_403/i.test(m)) return 'la nube de Shelly no acepta la clave guardada (se probaron todas las formas de conexión). Cambió la clave o el servidor de la cuenta Shelly: hay que actualizarlos en Netlify. Mientras tanto, enciende la bomba desde la app Shelly y registra la carga a mano. Avisa al administrador.';
   if (/sin_internet_celular/.test(m)) return 'este celular no tiene internet. Revisa la señal o la WiFi y prueba de nuevo.';
   if (/timeout|red|http_5/i.test(m)) return 'la nube de Shelly no contestó a tiempo. Prueba de nuevo en unos segundos.';
   return 'Shelly no respondió OK' + (m && m !== 'desconocido' ? ' (' + m + ')' : '') + '. Prueba de nuevo; si sigue, revisa el automático del Shelly en el tablero.';
@@ -183,9 +205,10 @@ async function consultarEstadoBombaShelly() {
   try {
     const resp = await fetch('/.netlify/functions/shelly-status');
     const data = await resp.json();
+    if (data && (data.todosAuth || !data.ok || (data.metodo && data.metodo !== 'v1_cuerpo'))) guardarDiagShelly('estado', data);
     if (data && data.limitada) return; // Shelly no contestó por límite: se mantiene el último estado conocido
-    bombaShellyClaveMala = !!(data && data.motivo && /auth|token|header|unauthorized/i.test(data.motivo));
-    bombaShellyOnline = !!data.online;
+    bombaShellyClaveMala = !!(data && data.todosAuth);
+    bombaShellyOnline = data && data.ok === false && !data.todosAuth ? null : !!data.online;
   } catch (e) {
     console.warn('Error consultando estado del Shelly de la bomba:', e);
     bombaShellyOnline = null;
@@ -198,7 +221,7 @@ function renderEstadoBombaShelly() {
   if (!widgets.length) return;
   let html;
   if (bombaShellyClaveMala) {
-    html = '<span style="color:var(--rojo);font-size:12px">🔑 La nube de Shelly rechazó la clave (Auth Key) — la app no puede encender la bomba. Hay que poner la clave nueva en Netlify.</span>';
+    html = '<span style="color:var(--rojo);font-size:12px">🔑 La nube de Shelly no acepta la clave guardada (Auth Key) — la app no puede encender la bomba. Hay que actualizar la clave o el servidor de Shelly en Netlify.</span>';
   } else if (bombaShellyOnline === null) {
     html = '<span style="color:#9CA3AF;font-size:12px">⚪ No se pudo consultar el Shelly de la bomba</span>';
   } else if (bombaShellyOnline) {
