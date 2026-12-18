@@ -5,7 +5,8 @@
 // shelly-control.js: evitar CORS desde el navegador y no exponer la Auth Key.
 // Usa las mismas constantes/variable de entorno que shelly-control.js.
 
-const SHELLY_SERVER = 'https://shelly-275-eu.shelly.cloud';
+// Servidor de Shelly Cloud: se puede cambiar con la variable SHELLY_SERVER en Netlify (sale junto a la Auth Key en la app Shelly)
+const SHELLY_SERVER = (process.env.SHELLY_SERVER || 'https://shelly-275-eu.shelly.cloud').replace(/\/+$/, '').replace(/^(?!https?:\/\/)/, 'https://');
 const SHELLY_DEVICE_ID = 'd885acf0b964';
 const SHELLY_AUTH_KEY_FALLBACK = 'NDVmMTk3dWlk0167718175DB38F81DA5C7CA339041319E247739E9DF934C52B5F8F05EE32F9503C876005A3CACE9';
 
