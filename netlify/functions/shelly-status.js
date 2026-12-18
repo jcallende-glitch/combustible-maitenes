@@ -28,10 +28,15 @@ exports.handler = async function (event) {
     let data = null;
     try { data = JSON.parse(text); } catch (e) { /* respuesta no era JSON */ }
     const online = !!(resp.ok && data && data.isok === true && data.data && data.data.online === true);
+    const errs = data && data.errors ? Object.keys(data.errors) : [];
+    // limitada = Shelly Cloud rechazó la consulta por exceso de pedidos: no se sabe el estado
+    const limitada = errs.some(k => /max_req|limit/i.test(k));
+    const st = data && data.data && data.data.device_status;
+    const rssi = st && st.wifi_sta ? st.wifi_sta.rssi : null;
     return {
       statusCode: 200,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ online, raw: data || text })
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify({ online, limitada, motivo: errs[0] || null, rssi, raw: data || text })
     };
   } catch (e) {
     return {

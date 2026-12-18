@@ -30,26 +30,55 @@ exports.handler = async function (event) {
     return { statusCode: 400, body: JSON.stringify({ error: 'Parámetro "turn" debe ser "on" u "off"' }) };
   }
   const authKey = process.env.SHELLY_AUTH_KEY || SHELLY_AUTH_KEY_FALLBACK;
+  const params = new URLSearchParams({
+    id: SHELLY_DEVICE_ID,
+    channel: '0',
+    turn: turn,
+    auth_key: authKey
+  });
+  // Shelly Cloud acepta ~1 orden por segundo por cuenta: si la rechaza por
+  // límite (max_req) o no contesta, se reintenta hasta 3 veces.
+  const esperar = ms => new Promise(r => setTimeout(r, ms));
+  let ultimo = null;
   try {
-    const params = new URLSearchParams({
-      id: SHELLY_DEVICE_ID,
-      channel: '0',
-      turn: turn,
-      auth_key: authKey
-    });
-    const resp = await fetch(`${SHELLY_SERVER}/device/relay/control`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: params.toString()
-    });
-    const text = await resp.text();
-    let data = null;
-    try { data = JSON.parse(text); } catch (e) { /* respuesta no era JSON */ }
-    const ok = resp.ok && data && data.isok === true;
+    for (let intento = 1; intento <= 3; intento++) {
+      let resp, text, data = null, motivo = null;
+      try {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 6000);
+        resp = await fetch(`${SHELLY_SERVER}/device/relay/control`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+          signal: ctl.signal
+        });
+        clearTimeout(t);
+        text = await resp.text();
+        try { data = JSON.parse(text); } catch (e) { /* respuesta no era JSON */ }
+      } catch (e) {
+        motivo = e.name === 'AbortError' ? 'timeout' : 'red';
+      }
+      const ok = !!(resp && resp.ok && data && data.isok === true);
+      if (ok) {
+        return {
+          statusCode: 200,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ success: true, intentos: intento, raw: data })
+        };
+      }
+      if (!motivo) {
+        const errs = data && data.errors ? Object.keys(data.errors) : [];
+        motivo = errs[0] || (resp && !resp.ok ? 'http_' + resp.status : 'desconocido');
+      }
+      ultimo = { motivo, raw: data || text || null };
+      const reintentable = /max_req|limit|timeout|red|http_5/i.test(motivo);
+      if (!reintentable || intento === 3) break;
+      await esperar(1300 * intento);
+    }
     return {
       statusCode: 200,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ success: ok, raw: data || text })
+      body: JSON.stringify({ success: false, motivo: ultimo && ultimo.motivo, raw: ultimo && ultimo.raw })
     };
   } catch (e) {
     return {

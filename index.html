@@ -141,7 +141,9 @@ const TUYA_FUNCTION_URL = 'https://us-central1-combustible-los-maitenes.cloudfun
 
 // Enciende (true) o apaga (false) el relé Shelly "Petróleo" a través de la Netlify Function.
 // Devuelve true si la llamada fue exitosa, false si falló.
+let shellyMotivoError = null, shellyUltimaOrden = 0;
 async function controlarBombaShelly(encender) {
+  shellyMotivoError = null; shellyUltimaOrden = Date.now();
   try {
     const resp = await fetch('/.netlify/functions/shelly-control', {
       method: 'POST',
@@ -149,20 +151,37 @@ async function controlarBombaShelly(encender) {
       body: JSON.stringify({ turn: encender ? 'on' : 'off' })
     });
     const data = await resp.json();
-    return data && data.success === true;
+    if (data && data.success === true) { if (encender) { bombaShellyOnline = true; renderEstadoBombaShelly(); } return true; }
+    shellyMotivoError = (data && (data.motivo || data.error)) || 'desconocido';
+    if (/offline/i.test(shellyMotivoError)) { bombaShellyOnline = false; renderEstadoBombaShelly(); }
+    return false;
   } catch (e) {
     console.warn('Error controlando Shelly:', e);
+    shellyMotivoError = navigator.onLine === false ? 'sin_internet_celular' : 'red';
     return false;
   }
+}
+// Explica en palabras simples por qué el Shelly no tomó la orden
+function textoMotivoShelly(m) {
+  m = String(m || '');
+  if (/offline|not_online|device_not_connected/i.test(m)) return 'el Shelly de la bomba está desconectado de internet (sin luz o sin WiFi). Baja y sube su automático en el tablero, espera 1 minuto y prueba de nuevo.';
+  if (/max_req|limit/i.test(m)) return 'la nube de Shelly está recibiendo demasiadas órdenes juntas. Espera unos segundos y prueba de nuevo.';
+  if (/auth|token|unauthorized|http_401|http_403/i.test(m)) return 'la nube de Shelly rechazó la clave de acceso (Auth Key). Avisa al administrador.';
+  if (/sin_internet_celular/.test(m)) return 'este celular no tiene internet. Revisa la señal o la WiFi y prueba de nuevo.';
+  if (/timeout|red|http_5/i.test(m)) return 'la nube de Shelly no contestó a tiempo. Prueba de nuevo en unos segundos.';
+  return 'Shelly no respondió OK' + (m && m !== 'desconocido' ? ' (' + m + ')' : '') + '. Prueba de nuevo; si sigue, revisa el automático del Shelly en el tablero.';
 }
 
 // ─── ESTADO DE CONEXIÓN DEL SHELLY DE LA BOMBA ──────────────
 let bombaShellyOnline = null; // null = todavía no se sabe / no se pudo consultar
 
 async function consultarEstadoBombaShelly() {
+  // Cada consulta gasta del límite de Shelly Cloud (≈1 pedido por segundo): no consultar justo al dar una orden
+  if (Date.now() - shellyUltimaOrden < 8000) return;
   try {
     const resp = await fetch('/.netlify/functions/shelly-status');
     const data = await resp.json();
+    if (data && data.limitada) return; // Shelly no contestó por límite: se mantiene el último estado conocido
     bombaShellyOnline = !!data.online;
   } catch (e) {
     console.warn('Error consultando estado del Shelly de la bomba:', e);
@@ -186,8 +205,11 @@ function renderEstadoBombaShelly() {
 }
 
 function iniciarMonitorBombaShelly() {
+  // Solo se consulta con la app a la vista y en «Registrar» (cada celular abierto suma pedidos a Shelly Cloud)
+  const tocaConsultar = () => document.visibilityState === 'visible' && !!document.querySelector('#tc-registro.active');
   consultarEstadoBombaShelly();
-  setInterval(consultarEstadoBombaShelly, 20000);
+  setInterval(() => { if (tocaConsultar()) consultarEstadoBombaShelly(); }, 45000);
+  document.addEventListener('visibilitychange', () => { if (tocaConsultar()) consultarEstadoBombaShelly(); });
 }
 
 // ─── JOHN DEERE JDLINK ─────────────────────────────────────
@@ -4223,7 +4245,7 @@ window.confirmarPaso1YEncender = async function() {
   try {
     const encendioOk = await controlarBombaShelly(true);
     if (!encendioOk) {
-      toast('⚠️ No se pudo encender la bomba (Shelly no respondió OK). Verificar conexión.', false);
+      toast('⚠️ No se pudo encender la bomba: ' + escA(textoMotivoShelly(shellyMotivoError)), false, 9000);
       btn.disabled = false; btn.textContent = '🔌 Confirmar datos y encender bomba';
       return;
     }
@@ -14986,7 +15008,8 @@ async function renderAlertasMantencion() {
 }
 
 
-function toast(msg,ok=true,duracionMs=2800) {
+function toast(msg,ok=true,duracionMs) {
+  if (duracionMs == null) duracionMs = ok ? 2800 : 6000;
   const t=document.getElementById('toast'); t.innerHTML=msg;
   t.className='toast'+(ok?' success':'');
   setTimeout(()=>t.classList.add('show'),10);
@@ -24572,7 +24595,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
 .modal-title{font-family:var(--mono);font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;margin-bottom:20px;padding-bottom:12px;border-bottom:1px solid var(--borde);}
 .modal-actions{display:flex;gap:10px;margin-top:16px;}
 .alerta-pin{background:var(--amarillo-suave);border:1px solid var(--amarillo);border-radius:6px;padding:10px 14px;font-size:13px;color:#92400E;margin-bottom:16px;display:none;}
-.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%) translateY(80px);background:var(--negro);color:var(--blanco);padding:11px 22px;border-radius:8px;font-size:14px;font-weight:500;z-index:999;transition:transform .3s;white-space:nowrap;}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%) translateY(calc(100% + 40px));background:var(--negro);color:var(--blanco);padding:11px 18px;border-radius:8px;font-size:14px;font-weight:500;z-index:999;transition:transform .3s;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;white-space:normal;text-align:center;line-height:1.35;}
 .toast.show{transform:translateX(-50%) translateY(0);}
 .toast.success{border-left:4px solid var(--amarillo);}
 .lote-tip{background:rgba(0,0,0,.55);color:#fff;border:none;font-weight:700;font-size:12px;box-shadow:none}.lote-tip:before{display:none}
