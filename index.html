@@ -19883,7 +19883,7 @@ function suscribirFlujoInv() {
   if (flujoSubInv || !dbInv) return; flujoSubInv = true;
   onSnapshot(collection(dbInv, 'flujo_caja'), snap => {
     const all = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    flujoCfgInv = all.find(x => x.id === '_config') || {}; flujoIvaVentasInv = all.find(x => x.id === '_iva_ventas') || {}; flujoAvellanaInv = all.find(x => x.id === '_avellana') || {}; flujoMundoInv = all.find(x => x.id === '_avellana_mundo') || {}; flujoMercadosInv = Object.fromEntries(all.filter(x => x.id.startsWith('_mercado_')).map(x => [x.id.slice(9), x])); avisoMundoInv(); avisoEstMerInv(); flujoItemsInv = all.filter(x => !x.id.startsWith('_'));
+    flujoCfgInv = all.find(x => x.id === '_config') || {}; flujoIvaVentasInv = all.find(x => x.id === '_iva_ventas') || {}; flujoAvellanaInv = all.find(x => x.id === '_avellana') || {}; flujoMundoInv = all.find(x => x.id === '_avellana_mundo') || {}; flujoMercadosInv = Object.fromEntries(all.filter(x => x.id.startsWith('_mercado_')).map(x => [x.id.slice(9), x])); flujoClaudeMerInv = all.find(x => x.id === '_claude_mercados') || {}; avisoMundoInv(); avisoEstMerInv(); flujoItemsInv = all.filter(x => !x.id.startsWith('_'));
     const tc = document.getElementById('tc-cont-flujo'); redibujarFlujoInv();
   }, e => { console.warn('flujo', e); flujoSubInv = false; flujoItemsInv = []; flujoErrorInv = e.message || String(e); const tc = document.getElementById('tc-cont-flujo'); redibujarFlujoInv(); });
 }
@@ -21885,8 +21885,9 @@ window.renderMercadosInv = function() {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 4px">
       <button class="btn btn-verde" style="flex:1 1 160px;justify-content:center" onclick="merBuscarMarcadosInv()">🌍 Buscar los marcados</button>
       <button class="btn" style="flex:1 1 160px;justify-content:center" onclick="merEstimarMarcadosInv()">💲 Estimar precios sin buscar</button>
-      <button class="btn" style="flex:1 1 160px;justify-content:center" onclick="merInformeInv()">📄 Informe de los marcados</button></div>
-    <div style="font-size:11px;color:var(--acero)">🌍 Buscar: la IA revisa noticias en internet, uno tras otro (unos 3 minutos y del orden de US$ 0,20 a 0,50 cada uno). 💲 Estimar sin buscar: solo los precios por plazo, con la última revisión y la bolsa de hoy (unos centavos cada uno). El informe usa la última revisión de cada producto; para uno solo, marca solo ese.</div>
+      <button class="btn" style="flex:1 1 160px;justify-content:center" onclick="merInformeInv()">📄 Informe y PDF de los marcados</button>
+      <button class="btn" style="flex:1 1 160px;justify-content:center;background:#F5F3FF;border-color:#DDD6FE" onclick="merClaudeInv()">🤖 Informe para Claude</button></div>
+    <div style="font-size:11px;color:var(--acero)">🌍 Buscar: la IA revisa noticias en internet, uno tras otro (unos 3 minutos y del orden de US$ 0,20 a 0,50 cada uno). 💲 Estimar sin buscar: solo los precios por plazo, con la última revisión y la bolsa de hoy (unos centavos cada uno). El informe usa la última revisión de cada producto; para uno solo, marca solo ese. 🤖 Para Claude: un texto muy detallado (de un producto, los marcados o todos) para pegarlo en Claude y seguir conversando.</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 4px">${MERCADOS_INV.map(m => `<button class="btn" style="padding:6px 10px;font-size:12.5px;${m.id === mercadoVerInv ? 'background:var(--negro);color:var(--amarillo)' : ''}" onclick="merVerInv('${m.id}')">${m.ic} ${escA((t => t.charAt(0).toUpperCase() + t.slice(1))(m.nombre.replace(/ \(.*\)$/, '').replace(/^Fertilizante: /, '')))}</button>`).join('')}</div>
     ${H2(`${P.ic} ${escA(P.nombre)}`)}
     ${P.id === 'avellana' ? `<div style="font-size:11.5px;margin-bottom:6px"><a href="#" onclick="abrirSeccion('contabilidad');setTimeout(irAvellanaInv,50);return false" style="color:var(--verde);font-weight:700">Ver el KİB y el informe de mercado en Contabilidad → 🌰 Avellana</a></div>` : ''}
@@ -21922,6 +21923,204 @@ window.merInformeInv = async function() {
       <div style="font-size:13px;font-weight:800;margin:12px 0 4px">🌍 Tendencias del mundo</div>${htmlMundoInv(false, null, id)}`).join('')}
     <div id="mi-pdf" style="margin-top:14px"><button class="btn btn-verde" style="width:100%;justify-content:center" onclick="merPdfInv()">📄 Generar PDF</button></div>`]);
   window.__merInforme = l;
+};
+// ══ 🤖 Informe para Claude (Mercados): todo lo que la app sabe de cada producto, en texto (markdown), para pegarlo en un proyecto de Claude y seguir conversando ══
+let flujoClaudeMerInv = {};   // flujo_caja/_claude_mercados: conclusiones de Claude que se incluyen en el próximo informe
+let mdMerInv = null, mdMerIdsInv = [];
+// HTML de la app → texto (sin botones ni enlaces de acción)
+function txtDeHtmlMer(h) {
+  const d = document.createElement('div'); d.innerHTML = String(h || '');
+  d.querySelectorAll('button, a[onclick], script, style').forEach(x => x.remove());
+  d.querySelectorAll('a[href]').forEach(a => { const t = a.textContent.trim(); a.replaceWith(` ${t} (${a.getAttribute('href')}) `); });
+  d.querySelectorAll('br').forEach(b => b.replaceWith('\n')); d.querySelectorAll('div, tr, li, p').forEach(b => b.append('\n'));
+  return d.textContent.replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{2,}/g, '\n').trim();
+}
+const diasDesdeMer = f => f ? Math.max(0, Math.round((new Date(hoyIsoInv() + 'T12:00:00') - new Date(String(f).slice(0, 10) + 'T12:00:00')) / 86400000)) : null;
+const celMer = v => String(v == null || v === '' ? '–' : v).replace(/\|/g, '/').replace(/\n+/g, ' ');
+const filaMdMer = a => '| ' + a.map(celMer).join(' | ') + ' |';
+const tablaMdMer = (cab, filas) => filas.length ? [filaMdMer(cab), '|' + cab.map(() => '---').join('|') + '|', ...filas.map(filaMdMer)].join('\n') : '';
+const PERSP_TXT_MER = { alza: 'al alza', baja: 'a la baja', estable: 'estable', incierta: 'incierta' };
+const EFECTO_TXT_MER = { alza: '▲ alza', baja: '▼ baja', neutro: '= neutro' };
+// Valor de la app y de la IA a cosecha (o a la compra), y cuánto difieren si están en la misma moneda y unidad
+function cosechaDatosMer(id) {
+  let FP = null; try { FP = filasPreciosMer(id); } catch (e) { return {}; }
+  const f = FP.filas.find(x => x.pl === 'cosecha') || {}, a = f.a, e = f.e;
+  const mismo = a && e && monedaMer(e.moneda) === '$' && String(e.unidad || '').toLowerCase() === String(a.uni || '').toLowerCase();
+  return { FP, a, e, dif: mismo && a.valor > 0 ? (e.valor / a.valor - 1) * 100 : null };
+}
+function mdProductoMer(id) {
+  const m = merInv(id), d = docMerInv(id), u = d.ultimo, L = [], ins = !!m.insumo, hoyK = hoyIsoInv().slice(0, 7);
+  let FP = null; try { FP = filasPreciosMer(id); } catch (e) {}
+  const I = FP && FP.I;
+  L.push(`## ${m.ic} ${m.nombre} (${ins ? 'insumo que compra el campo: si sube, es malo' : 'producto que vende el campo: si sube, es bueno'})`, '');
+  // Situación del campo
+  const ctx = contextoMundoInv(id);
+  if (ctx) L.push('### Lo que la app sabe del campo', ...ctx.split('\n').filter(Boolean).map(x => '- ' + x), '');
+  if (id === 'avellana') { try { const A = datosInformeAvlInv(); L.push('### Avellana: precio estimado, proyección y venta (Contabilidad → Avellana)',
+    `- Temporada turca ${A.t}; cosecha chilena que se paga con ella: marzo de ${A.y}.`,
+    A.giffoni ? `- Precio estimado: Giffoni US$ ${fmtNumMer(A.giffoni)}/kg; otras variedades US$ ${fmtNumMer(A.otras)}/kg.` : '',
+    A.proy ? `- Proyección del precio de exportación turco: entre US$ ${fmtNumMer(A.proy.min)} y ${fmtNumMer(A.proy.max)}/kg (promedio ${fmtNumMer(A.proy.prom)}).` : '',
+    A.kg ? `- Kilos estimados: ${fmtNumMer(A.kg, 0)} kg; dólar ${pesoInv(A.dol)}; venta estimada ${pesoInv(A.venta)}${A.ventaMin ? ` (rango ${pesoInv(A.ventaMin)} a ${pesoInv(A.ventaMax)})` : ''}.` : '', '');
+  } catch (e) {} }
+  // Precios por plazo
+  if (FP && FP.filas.length) {
+    L.push(`### Precios estimados por plazo${ins ? ' (del insumo)' : ''}`, tablaMdMer(['Plazo', 'Mes', 'App', 'Cómo calcula la app', 'IA', 'Rango IA', 'IA vs app'], FP.filas.map(f => {
+      const a = f.a, e = f.e, mismo = a && e && monedaMer(e.moneda) === '$' && String(e.unidad || '').toLowerCase() === String(a.uni || '').toLowerCase();
+      return [f.txt.replace(/<[^>]+>/g, ''), a ? mesTxtMer(a.mes) : (e && e.cuando) || '', a ? `${pesoInv(a.valor)}/${a.uni}` : '', a ? (a.pago ? 'fórmula del plan, al pago: ' + a.pago : a.formulaMes ? 'fórmula del plan con ICI y futuros de ese mes' : a.contrato ? `bolsa contrato ${mesTxtMer(a.contrato)} + internación, × dólar esperado${a.cai ? `; con el CAI: ${pesoInv(a.cai)}/${a.uni}` : ''}` : 'fórmula del plan') + (f.fo ? `; fórmula del plan: ${pesoInv(f.fo)}/${f.foUni}` : '') : '',
+        e ? fmtEstMer(e) : '', e && e.min != null && e.max != null ? `${fmtNumMer(e.min)} a ${fmtNumMer(e.max)}` : '', mismo && a.valor > 0 ? pctTxtInv((e.valor / a.valor - 1) * 100) : ''];
+    })), '');
+    const bases = ((u && u.estimaciones) || []).filter(e => e.base);
+    if (bases.length) L.push('**Cómo estimó la IA cada plazo:**', ...bases.map(e => `- ${((PLAZOS_MER.find(x => x[0] === e.plazo) || [])[1]) || e.plazo}${e.cuando ? ' (' + e.cuando + ')' : ''}: ${e.base}`), '');
+    if (u && u.notaEst) L.push(`Nota de la IA sobre las estimaciones: ${u.notaEst}`, '');
+    if (u && u.estimadoSinBuscar) L.push(`(Estimación del ${fmtFechaInv(u.estimadoEl)} sin buscar en internet, con la revisión del ${fmtFechaInv(u.fecha)} y la bolsa de ese día.)`, '');
+  } else L.push('### Precios estimados por plazo', 'Sin estimaciones todavía.', '');
+  // Indicadores (bolsa, fórmula, diferencia con la bolsa, dólar): el mismo texto que recibe la IA
+  if (I && I.texto) L.push('### Indicadores de la app (los mismos que recibe la IA)', ...I.texto.split('\n').filter(Boolean).map(x => '- ' + x), '');
+  if (I) I.bolsa.filter(x => x.B).forEach(x => {
+    const h = x.B.historia || [], porAnio = {};
+    h.forEach(p => { const k = p.mes.slice(0, 4); (porAnio[k] = porAnio[k] || []).push(p.valor); });
+    L.push(`### Bolsa: ${x.B.nombre} (${x.B.unidad})`, `- Hoy ${fmtNumMer(x.v)} (${fmtFechaInv(x.B.frente.fecha)})${x.h1m ? `; hace 1 mes ${fmtNumMer(x.h1m)} (${pctTxtInv((x.v / x.h1m - 1) * 100)})` : ''}${x.h1a ? `; hace 1 año ${fmtNumMer(x.h1a)} (${pctTxtInv((x.v / x.h1a - 1) * 100)})` : ''}.`);
+    if (x.prom) L.push(`- 5 años: promedio ${fmtNumMer(x.prom)}, mínimo ${fmtNumMer(x.min)}, máximo ${fmtNumMer(x.max)}. Hoy está ${pctTxtInv((x.v / x.prom - 1) * 100)} respecto del promedio.`);
+    if (Object.keys(porAnio).length) L.push(`- Promedio por año: ${Object.entries(porAnio).map(([k, v]) => `${k} ${fmtNumMer(v.reduce((a, b) => a + b, 0) / v.length)}`).join(' · ')}.`);
+    if (h.length) L.push(`- Últimos 12 meses (promedio mensual): ${h.slice(-12).map(p => `${mesTxtMer(p.mes)} ${fmtNumMer(p.valor)}`).join(' · ')}.`);
+    if ((x.B.contratos || []).length) L.push(`- Curva de futuros: ${x.B.contratos.map(c => `${mesTxtMer(c.mes)} ${fmtNumMer(c.valor)}`).join(' · ')}${x.cosecha ? `. Contrato para la ${ins ? 'compra' : 'cosecha'} (${mesTxtMer(x.cosecha.mes)}): ${fmtNumMer(x.cosecha.valor)} (${pctTxtInv(x.vc)} vs hoy)` : ''}.`);
+    L.push('');
+  });
+  // Líneas especiales: ICI y Carozzi (trigo), CAI (maíz)
+  try { if (id === 'trigo') { const t = [txtDeHtmlMer(lineaIciInv()), txtDeHtmlMer(lineaCarozziMer())].filter(Boolean); if (t.length) L.push('### Trigo: ICI y precio Carozzi', ...t.join('\n').split('\n').filter(Boolean).map(x => '- ' + x), ''); } } catch (e) {}
+  try { if (id === 'maiz') { const t = txtDeHtmlMer(lineaCaiMer(id)); if (t) L.push('### Maíz: CAI de ODEPA', ...t.split('\n').filter(Boolean).map(x => '- ' + x), ''); } } catch (e) {}
+  // Precios en Chile registrados
+  const pubs = (d.publicados || []).slice().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  if (pubs.length) {
+    L.push('### Precios en Chile registrados en la app (datos concretos: publicados por compradores, pagados o de contrato)', tablaMdMer(['Fecha', 'Tipo', 'Valor', 'Fuente', 'Bolsa ese día', 'Dólar ese día', 'Nota'], pubs.map(x => [fmtFechaInv(x.fecha), x.tipo === 'cai' ? 'CAI ODEPA' : x.ia ? 'leído con IA' : 'registrado',
+      `${x.moneda === 'US$' ? 'US$ ' : '$'}${fmtNumMer(x.valor)}/${x.unidad}`, x.fuente || '', x.bolsaValor ? fmtNumMer(x.bolsaValor) + (x.bolsa ? ' (' + x.bolsa + ')' : '') : '', x.dolar ? pesoInv(x.dolar) : '', x.nota || ''])), '');
+  }
+  if (I && I.relacion) L.push(`**Diferencia con la bolsa (internación):** ${txtDeHtmlMer(txtDifMer(I))}`, '');
+  if (u && u.internacion && u.internacion.detalle) L.push(`**Fletes e internación según la IA (${fmtFechaInv(u.fecha)}):** ${{ sube: 'suben', baja: 'bajan', igual: 'sin cambios', sin_dato: 'sin datos' }[u.internacion.cambio] || ''}${u.internacion.usd != null ? ` (~US$ ${fmtNumMer(Math.abs(u.internacion.usd))})` : ''}. ${u.internacion.detalle}`, '');
+  // Revisión del mercado mundial
+  if (!u) L.push('### Tendencias del mundo', 'Sin revisión del mercado mundial todavía.', '');
+  else {
+    const dd = diasDesdeMer(u.fecha);
+    L.push('### Tendencias del mundo (última revisión de la IA)', `- Perspectiva${ins ? ' del precio del insumo' : ''}: **${PERSP_TXT_MER[u.perspectiva] || u.perspectiva || '–'}** · confianza ${u.confianza || '–'} · revisión del ${fmtFechaInv(u.fecha)} (hace ${dd} días) · mira los últimos ${u.dias || 60} días${u.busquedas ? ` · ${u.busquedas} búsquedas` : ''}.`);
+    if (dd > 15) L.push('- ⚠️ La revisión tiene más de 15 días.');
+    L.push('', `**Resumen:** ${u.resumen || ''}`, '');
+    if (u.cambios) L.push(`**Qué cambió${u.previoFecha ? ' desde la revisión del ' + fmtFechaInv(u.previoFecha) : ''}:** ${u.cambios}`, '');
+    const fs = u.factores || [];
+    if (fs.length) {
+      const n = k => fs.filter(x => x.efecto === k).length;
+      L.push(`**Factores encontrados (${fs.length}):** ${n('alza')} al alza, ${n('baja')} a la baja, ${n('neutro')} neutros.`, '');
+      [...new Set(fs.map(x => x.tema || 'Otro'))].forEach(t => {
+        L.push(`#### ${t}`, ...fs.filter(x => (x.tema || 'Otro') === t).map(x => `- ${EFECTO_TXT_MER[x.efecto] || x.efecto || ''} **${x.titulo || ''}**${x.detalle ? ' — ' + x.detalle : ''} (${[x.fecha ? fmtFechaInv(x.fecha) : '', x.fuente || '', x.url || ''].filter(Boolean).join(' · ')})`), '');
+      });
+    }
+    if ((u.precios || []).length) L.push('**Precios de referencia encontrados por la IA:**', tablaMdMer(['Mercado', 'Valor', '≈ US$/kg', 'Fecha', 'Fuente', 'Nota'], u.precios.map(x => [x.mercado, `${x.moneda} ${fmtNumMer(x.valor)}/${x.unidad}`, x.usd_kg != null ? fmtNumMer(x.usd_kg) : '', x.fecha ? fmtFechaInv(x.fecha) : '', [x.fuente, x.url].filter(Boolean).join(' '), x.nota || ''])), '');
+    if ((u.vigilar || []).length) L.push('**Qué vigilar:**', ...u.vigilar.map(v => '- ' + v), '');
+    if ((u.sin_novedad || []).length) L.push(`Sin novedades en: ${u.sin_novedad.join(', ')}.`, '');
+    if ((u.excluidas || []).length) L.push(`Fuentes que no se pudieron consultar: ${u.excluidas.join(', ')}.`, '');
+  }
+  L.push(`Fuentes que revisa la IA para este producto: ${fuentesMundoInv(id).join(', ') || 'toda la web'}.`, '');
+  // Historial de revisiones
+  const hs = (d.historial || []).slice(0, 10);
+  if (hs.length > 1) L.push('### Cómo han cambiado las revisiones', tablaMdMer(['Revisión', 'Perspectiva', 'Confianza', `IA a ${ins ? 'compra' : 'cosecha'}`, `App a ${ins ? 'compra' : 'cosecha'}`, 'Resumen (inicio)'], hs.map(h => {
+    const e = (h.estimaciones || []).find(x => x.plazo === 'cosecha'), a = ((h.app || {}).curva || []).find(c => c.plazo === 'cosecha'), ua = (h.app || {}).relacionUni || (h.app || {}).formulaUni || '';
+    return [fmtFechaInv(h.fecha), PERSP_TXT_MER[h.perspectiva] || h.perspectiva || '', h.confianza || '', e ? fmtEstMer(e) : '', a ? pesoInv(a.valor) + (ua ? '/' + ua : '') : '', String(h.resumen || '').slice(0, 220) + (String(h.resumen || '').length > 220 ? '…' : '')];
+  })), '');
+  // Preguntas para conversar
+  const Q = [], C = cosechaDatosMer(id);
+  if (C.dif != null && Math.abs(C.dif) >= 10) Q.push(`A ${ins ? 'la compra' : 'cosecha'}, la IA (${fmtEstMer(C.e)}) y la app (${pesoInv(C.a.valor)}/${C.a.uni}) difieren ${pctTxtInv(C.dif)}. ¿Cuál supuesto está más cerca de la realidad?`);
+  if (u && diasDesdeMer(u.fecha) > 15) Q.push(`La revisión tiene ${diasDesdeMer(u.fecha)} días: ¿qué pudo haber cambiado desde entonces?`);
+  const ant = (d.historial || [])[1]; if (u && ant && ant.perspectiva !== u.perspectiva) Q.push(`La perspectiva pasó de «${PERSP_TXT_MER[ant.perspectiva] || ant.perspectiva}» (${fmtFechaInv(ant.fecha)}) a «${PERSP_TXT_MER[u.perspectiva] || u.perspectiva}». ¿Qué lo explica y qué tan firme es?`);
+  if (u && /baja/i.test(u.confianza || '')) Q.push('La confianza de la IA es baja: ¿qué dato concreto falta para tener una opinión más firme?');
+  if (!ins && m.cultivo && !(I && I.plan)) Q.push('No hay un plan de este cultivo en el flujo de caja: ¿vale la pena agregarlo (hectáreas, rendimiento, precio)?');
+  if (REL_MER[id] && !pubs.filter(x => x.tipo !== 'cai').length) Q.push('No hay precios pagados o publicados registrados: sin ellos la app no puede calcular la diferencia con la bolsa.');
+  if (u && !ins && u.perspectiva === 'baja') Q.push('Con perspectiva a la baja: ¿conviene fijar precio o contrato ahora para parte de la cosecha?');
+  if (u && !ins && u.perspectiva === 'alza') Q.push('Con perspectiva al alza: ¿conviene esperar para vender, o fijar solo una parte?');
+  if (u && ins && u.perspectiva === 'alza') Q.push('El insumo viene al alza: ¿conviene adelantar la compra o asegurar precio con el proveedor?');
+  if (u && ins && u.perspectiva === 'baja') Q.push('El insumo viene a la baja: ¿conviene esperar para comprar? ¿Cuál es el riesgo de no tener stock a tiempo?');
+  if (Q.length) L.push('### Preguntas para conversar', ...Q.map(q => '- ' + q), '');
+  return L.join('\n');
+}
+function mdInformeMer(ids) {
+  const ahora = new Date(), hoyK = hoyIsoInv().slice(0, 7), L = [];
+  const fecha = ahora.toLocaleString('es-CL', { timeZone: 'America/Santiago', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const ver = (window.appVersion && window.appVersion.actual) || '';
+  L.push(`# Informe de mercados · Control Los Maitenes`, '',
+    `- Generado: ${fecha} (hora de Chile)${currentUser ? ' por ' + currentUser : ''} · app ${ver ? 'v' + ver : ''}`,
+    `- Productos: ${ids.map(x => merInv(x).nombre).join(', ')}`);
+  const d0 = dolarParaMesMer(hoyK), d6 = dolarParaMesMer(mesMasInv(hoyK, 6)), d12 = dolarParaMesMer(mesMasInv(hoyK, 12));
+  if (d0) L.push(`- Dólar que usa la app: hoy ${pesoInv(d0)}${d6 ? `; en 6 meses ${pesoInv(d6)}` : ''}${d12 ? `; en 12 meses ${pesoInv(d12)}` : ''} (Encuesta de Expectativas del Banco Central).`);
+  L.push('', '> Este informe sale de la app «Control Los Maitenes» (sección 📈 Mercados): junta lo que la app calcula (planes del flujo de caja, bolsa, fórmulas, precios registrados) y la última revisión de mercado hecha por IA con búsqueda en internet en fuentes acotadas. Los precios registrados en Chile (publicados por compradores como Carozzi, pagados o de contrato) son datos concretos y pesan más que cualquier estimación. La IA puede equivocarse: los enlaces están para revisar.', '');
+  L.push('## Resumen', tablaMdMer(['Producto', 'Tipo', 'Perspectiva', 'Confianza', 'Revisión', `IA a cosecha/compra`, 'App a cosecha/compra', 'IA vs app'], ids.map(id => {
+    const m = merInv(id), u = docMerInv(id).ultimo, C = cosechaDatosMer(id);
+    return [`${m.ic} ${m.nombre}`, m.insumo ? 'compra' : 'vende', u ? PERSP_TXT_MER[u.perspectiva] || u.perspectiva : 'sin revisión', u ? u.confianza || '' : '', u ? `${fmtFechaInv(u.fecha)} (${diasDesdeMer(u.fecha)} d)` : '', C.e ? fmtEstMer(C.e) : '', C.a ? `${pesoInv(C.a.valor)}/${C.a.uni}` : '', C.dif != null ? pctTxtInv(C.dif) : ''];
+  })), '');
+  const notas = String(flujoClaudeMerInv.notas || '').trim();
+  if (notas) L.push(`## Conclusiones de conversaciones anteriores con Claude (guardadas el ${flujoClaudeMerInv.ts ? new Date(flujoClaudeMerInv.ts).toLocaleDateString('es-CL') : '–'})`, notas, '');
+  ids.forEach(id => { try { L.push(mdProductoMer(id), '---', ''); } catch (e) { L.push(`## ${merInv(id).nombre}`, `(No se pudo armar esta parte: ${e.message})`, ''); } });
+  const vende = ids.filter(id => !merInv(id).insumo), compra = ids.filter(id => merInv(id).insumo);
+  L.push('## Temas generales para conversar');
+  if (vende.length && compra.length) L.push('- Margen: ¿cómo se mueven los precios de lo que se vende frente a los insumos (fertilizantes, diésel, electricidad)? ¿Mejora o empeora el margen por hectárea para la próxima temporada?');
+  L.push('- Dólar: ¿qué pasa con los ingresos y costos si el dólar se aleja ±5 % del que usa la app?',
+    '- Momento de venta y compra: ¿qué conviene fijar ahora y qué dejar abierto, y con qué señal decidir?',
+    '- Qué dato concreto conviene registrar en la app (precio pagado, publicado o cotizado) para afinar las estimaciones.', '');
+  L.push('## Cómo calcula la app', '- **Precio por plazo (app):** si hay precios registrados en Chile y una bolsa de referencia, precio ≈ (contrato de bolsa del mes + diferencia de internación) × dólar esperado. La diferencia de internación se saca de los precios registrados (y del CAI de ODEPA en el maíz). Si no, usa la fórmula del plan del flujo de caja (en trigo, la fórmula Carozzi con ICI y futuros).',
+    '- **Precio por plazo (IA):** valor estimativo con su rango, a partir de la última revisión del mercado y la bolsa del día.',
+    '- **Perspectiva:** la IA resume la dirección esperada del precio con los factores que encontró (con fecha, fuente y enlace). En los insumos, «al alza» es malo para el campo.',
+    '- **Dólar:** Encuesta de Expectativas del Banco Central de Chile.', '');
+  L.push('_Para seguir: cuando Claude saque conclusiones, pégalas en la app (📈 Mercados → 🤖 Informe para Claude → «Conclusiones de Claude») y van incluidas en el próximo informe._');
+  return L.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+// Elegir el alcance: el producto que se está viendo, los marcados o todos
+window.merClaudeInv = function() {
+  const P = merInv(mercadoVerInv), marc = mercadosMarcadosInv.filter(x => MERCADOS_INV.some(m => m.id === x));
+  const op = (ids, ic, t, s) => `<button class="btn" style="width:100%;justify-content:flex-start;text-align:left;margin-bottom:8px;padding:10px 12px" onclick="merClaudeArmarInv('${ids.join(',')}')"><span style="font-size:18px;margin-right:8px">${ic}</span><span><strong>${t}</strong><br><span style="font-size:11.5px;color:var(--acero);font-weight:400">${s}</span></span></button>`;
+  modalElegirDteInv('🤖 Informe para Claude', 'Un informe muy detallado, en texto, para pegarlo en un proyecto de Claude y seguir conversando. ¿De qué productos?', [
+    op([P.id], P.ic, P.nombre, 'El que estás viendo'),
+    marc.length && marc.length < MERCADOS_INV.length && !(marc.length === 1 && marc[0] === P.id) ? op(marc, '☑️', `Los marcados (${marc.length})`, marc.map(x => merInv(x).nombre).join(', ')) : '',
+    op(MERCADOS_INV.map(m => m.id), '📚', `Todos (${MERCADOS_INV.length})`, 'Lo que vende y los insumos que compra')]);
+};
+window.merClaudeArmarInv = async function(lista) {
+  const ids = String(lista || '').split(',').filter(x => MERCADOS_INV.some(m => m.id === x)); if (!ids.length) return;
+  const bs = ids.flatMap(id => BOLSA_MER[id] || []);
+  modalElegirDteInv('🤖 Informe para Claude', '', ['<div style="font-size:13px;color:var(--acero);padding:10px 0">Armando el informe… (consultando la bolsa)</div>']);
+  if (bs.some(b => !(bolsaMerInv[b] && bolsaMerInv[b].frente))) { try { await Promise.race([cargarBolsaMerInv(bs), new Promise(r => setTimeout(r, 8000))]); } catch (e) {} }
+  let md;
+  try { md = mdInformeMer(ids); } catch (e) { modalElegirDteInv('🤖 Informe para Claude', '', [`<div style="color:#B91C1C;font-size:13px">No se pudo armar el informe: ${escA(e.message)}</div>`]); return; }
+  const nombre = `mercados-${ids.length === 1 ? ids[0] : ids.length === MERCADOS_INV.length ? 'todos' : 'marcados'}-${hoyIsoInv()}.md`;
+  mdMerInv = new File([md], nombre, { type: 'text/markdown' }); mdMerIdsInv = ids;
+  const viejos = ids.filter(id => viejoMerInv(docMerInv(id).ultimo, 15));
+  const titulo = ids.length === 1 ? merInv(ids[0]).nombre : ids.length === MERCADOS_INV.length ? 'todos los productos' : `${ids.length} productos`;
+  modalElegirDteInv(`🤖 Informe para Claude · ${escA(titulo)}`, `${(md.length / 1000).toLocaleString('es-CL', { maximumFractionDigits: 0 })} mil caracteres · con la última revisión de cada producto`, [`
+    ${viejos.length ? `<div style="background:#FEF3C7;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px">${viejos.length > 3 ? `${viejos.length} de los ${ids.length} productos tienen` : viejos.map(x => escA(merInv(x).nombre)).join(', ') + ': ' + (viejos.length === 1 ? 'su revisión tiene' : 'sus revisiones tienen')} ${viejos.length > 3 ? 'la revisión con' : ''} más de 15 días o sin revisión. El informe lo avisa; si quieres datos al día, búscalos de nuevo antes.</div>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-verde" style="flex:1 1 130px;justify-content:center" onclick="merClaudeCopiarInv()">📋 Copiar</button>
+      <button class="btn" style="flex:1 1 130px;justify-content:center" onclick="merClaudeCompartirInv()">📤 Compartir archivo</button>
+      <button class="btn" style="flex:1 1 130px;justify-content:center" onclick="merClaudeBajarInv()">⬇️ Descargar</button></div>
+    <div style="font-size:12px;color:var(--acero);line-height:1.45;margin-top:8px"><strong>Para llevarlo a Claude:</strong> 📋 Copiar y pégalo en una conversación (por ejemplo, en un proyecto «Mercados»), o 📤 compártelo como archivo y súbelo a los archivos del proyecto para tenerlo de referencia.</div>
+    <div id="mi-pdf" style="margin-top:10px"><button class="btn" style="width:100%;justify-content:center" onclick="window.__merInforme=mdMerIdsInvGet();merPdfInv()">📄 PDF gráfico de los mismos productos</button></div>
+    <details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700">📝 Conclusiones de Claude para el próximo informe</summary>
+      <div style="font-size:11.5px;color:var(--acero);margin:4px 0">Pega aquí lo que concluyan con Claude: va incluido al principio del próximo informe, para seguir la conversación donde quedó.</div>
+      <textarea id="mer-claude-notas" rows="6" style="width:100%;box-sizing:border-box;font-size:13px;padding:8px;border:1px solid var(--borde);border-radius:8px">${escA(flujoClaudeMerInv.notas || '')}</textarea>
+      <button class="btn btn-verde" style="width:100%;justify-content:center;margin-top:6px" onclick="merClaudeNotasInv()">💾 Guardar conclusiones</button></details>
+    <details style="margin-top:10px"><summary style="cursor:pointer;font-size:12.5px;font-weight:700">👀 Ver el informe</summary><pre style="white-space:pre-wrap;font-size:11px;line-height:1.4;max-height:50vh;overflow:auto;background:var(--fondo);border-radius:8px;padding:8px;margin-top:6px">${escA(md)}</pre></details>`]);
+};
+window.mdMerIdsInvGet = () => mdMerIdsInv.slice();
+window.merClaudeCopiarInv = async function() {
+  const f = mdMerInv; if (!f) return; const t = await f.text();
+  try { await navigator.clipboard.writeText(t); toast('✓ Informe copiado: pégalo en Claude', true); return; } catch (e) {}
+  try { const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length); const ok = document.execCommand('copy'); ta.remove(); if (ok) { toast('✓ Informe copiado: pégalo en Claude', true); return; } } catch (e) {}
+  toast('No se pudo copiar: usa 📤 Compartir archivo', false);
+};
+window.merClaudeCompartirInv = async function() {
+  const f = mdMerInv; if (!f) return;
+  try { if (navigator.canShare && navigator.canShare({ files: [f] })) { await navigator.share({ files: [f] }); return; } } catch (e) { if (e && e.name === 'AbortError') return; }
+  merClaudeBajarInv();
+};
+window.merClaudeBajarInv = function() { const f = mdMerInv; if (!f) return; const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); toast('✓ Informe descargado', true); };
+window.merClaudeNotasInv = async function() {
+  const v = ((document.getElementById('mer-claude-notas') || {}).value || '').trim().slice(0, 12000);
+  try { await setDoc(doc(dbInv, 'flujo_caja', '_claude_mercados'), { notas: v, ts: Date.now(), por: currentUser || '' }, { merge: true }); flujoClaudeMerInv = { ...flujoClaudeMerInv, notas: v, ts: Date.now() }; toast('✓ Conclusiones guardadas: van en el próximo informe', true); }
+  catch (e) { toast('No se pudieron guardar: ' + e.message, false); }
 };
 // ══ 📋 Cotizaciones: lo que se quiere cotizar (nombre comercial y/o ingrediente activo, dosis, cantidad por razón social y fecha de pago) → PDF para los grupos de WhatsApp de cada proveedor ══
 let cotizEnvioMsgInv = '';
@@ -22760,9 +22959,99 @@ window.merPdfInv = async function() {
     const salto = h => { if (y + h > 282) { pdf.addPage(); y = 16; } };
     const parrafo = (t, size = 9.5, color = 30, estilo = 'normal') => { pdf.setFont('helvetica', estilo); pdf.setFontSize(size); pdf.setTextColor(color); pdf.splitTextToSize(T(t), W - 2 * M).forEach(ln => { salto(size * 0.45); pdf.text(ln, M, y); y += size * 0.45; }); y += 1.5; };
     const dom = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return ''; } };
+    // ── Gráficos (dibujados con jsPDF) ──
+    const CLARO = { alza: [236, 241, 232], baja: [253, 236, 236], estable: [238, 240, 243], incierta: [254, 243, 199] };
+    const colP = (p, ins) => COL[inv(p, ins)] || [74, 85, 104], claroP = (p, ins) => CLARO[inv(p, ins)] || [238, 240, 243];
+    const corto = (t, ancho, size) => { pdf.setFontSize(size); const ls = pdf.splitTextToSize(T(t), ancho); return ls[0] + (ls.length > 1 ? '…' : ''); };
+    const PL_CORTO = { hoy: 'Hoy', corto: '1-3 meses', mediano: '6-12 meses', largo: '1-2 años' };
+    const unidadIa = e => `${monedaMer(e.moneda).trim()}/${e.unidad || ''}`;
+    // Pastilla de perspectiva (a la derecha del título)
+    const pastilla = (u, ins, yy) => { if (!u) return; const t = T(`${PE[u.perspectiva] || 'Sin perspectiva'}${ins ? ' (insumo)' : ''}`); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(9.5); const w = pdf.getTextWidth(t) + 8;
+      pdf.setFillColor(...claroP(u.perspectiva, ins)); pdf.roundedRect(W - M - w, yy - 5, w, 7, 2, 2, 'F'); pdf.setTextColor(...colP(u.perspectiva, ins)); pdf.text(t, W - M - w / 2, yy - 0.3, { align: 'center' }); pdf.setTextColor(30); };
+    // Tablero: una tarjeta por producto con su perspectiva
+    const tablero = ids => {
+      const cw = (W - 2 * M - 4) / 2, ch = 19;
+      ids.forEach((id, k) => {
+        const m = merInv(id), u = docMerInv(id).ultimo, c = cosechaTxtMer(id), x0 = M + (k % 2) * (cw + 4);
+        if (k % 2 === 0) { if (k) y += ch + 3; salto(ch + 2); }
+        const fill = u ? claroP(u.perspectiva, m.insumo) : [245, 245, 245], col = u ? colP(u.perspectiva, m.insumo) : [150, 150, 150];
+        pdf.setFillColor(...fill); pdf.roundedRect(x0, y, cw, ch, 2.5, 2.5, 'F'); pdf.setFillColor(...col); pdf.rect(x0, y + 2, 1.6, ch - 4, 'F');
+        pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10); pdf.setTextColor(30); pdf.text(corto(m.nombre, cw - 8, 10), x0 + 5, y + 5.5);
+        pdf.setFontSize(11); pdf.setTextColor(...col); pdf.text(T(u ? (PE[u.perspectiva] || '-') : 'Sin revisión'), x0 + 5, y + 11);
+        pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7.5); pdf.setTextColor(90);
+        if (u) pdf.text(T(`confianza ${u.confianza || '-'} · ${fmtFechaInv(u.fecha)}${viejoMerInv(u, 15) ? ' (más de 15 días)' : ''}`), x0 + cw - 3, y + 11, { align: 'right' });
+        const lin = [c.ia && 'IA ' + c.ia, c.app && 'app ' + c.app].filter(Boolean).join(' · ');
+        if (lin) pdf.text(corto(`${m.insumo ? 'Compra' : 'Cosecha'}: ${lin}`, cw - 8, 7.5), x0 + 5, y + 16);
+      });
+      y += ch + 6; pdf.setTextColor(30);
+    };
+    // Precios estimados por plazo: rango y valor de la IA, y el valor de la app (si está en la misma moneda y unidad)
+    const grafPlazos = (FP, ins, x0, y0, w) => {
+      const conE = FP.filas.filter(f => f.e && f.e.valor > 0); if (!conE.length) return 0;
+      const uRef = unidadIa(conE.find(f => f.pl === 'cosecha' && f.e) ? conE.find(f => f.pl === 'cosecha').e : conE[0].e), fil = conE.filter(f => unidadIa(f.e) === uRef);
+      const comp = f => f.a && monedaMer(f.e.moneda) === '$' && String(f.e.unidad || '').toLowerCase() === String(f.a.uni || '').toLowerCase();
+      const vals = []; fil.forEach(f => { vals.push(f.e.valor); if (f.e.min != null) vals.push(f.e.min); if (f.e.max != null) vals.push(f.e.max); if (comp(f)) vals.push(f.a.valor); });
+      let mn = Math.min(...vals), mx = Math.max(...vals); const pad = (mx - mn) * 0.08 || mx * 0.05 || 1; mn -= pad; mx += pad;
+      const rowH = 7, top = y0 + 7, labW = 22, valW = 20, bx = x0 + labW, bw = w - labW - valW, X = v => bx + (v - mn) / (mx - mn) * bw, col = [45, 125, 70];
+      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(9.5); pdf.setTextColor(30); pdf.text(T(`Precios estimados por plazo (${uRef})`), x0, y0 + 3);
+      fil.forEach((f, i) => {
+        const yy = top + i * rowH + 3;
+        pdf.setFont('helvetica', f.pl === 'cosecha' ? 'bold' : 'normal'); pdf.setFontSize(8); pdf.setTextColor(60); pdf.text(T(f.pl === 'cosecha' ? (ins ? 'Compra' : 'Cosecha') : PL_CORTO[f.pl] || f.pl), x0, yy + 1);
+        pdf.setDrawColor(225); pdf.setLineWidth(0.3); pdf.line(bx, yy, bx + bw, yy);
+        if (f.e.min != null && f.e.max != null) { pdf.setFillColor(198, 222, 204); pdf.roundedRect(X(f.e.min), yy - 1.6, Math.max(0.8, X(f.e.max) - X(f.e.min)), 3.2, 1.2, 1.2, 'F'); }
+        if (comp(f)) { const ax = X(f.a.valor); pdf.setFillColor(140, 18, 48); pdf.triangle(ax, yy - 2.2, ax + 1.8, yy, ax, yy + 2.2, 'F'); pdf.triangle(ax, yy - 2.2, ax - 1.8, yy, ax, yy + 2.2, 'F'); }
+        pdf.setFillColor(...col); pdf.circle(X(f.e.valor), yy, 1.3, 'F');
+        pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.setTextColor(30); pdf.text(fmtNumMer(f.e.valor), x0 + w, yy + 1, { align: 'right' });
+      });
+      const yl = top + fil.length * rowH + 2; pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7); pdf.setTextColor(120);
+      pdf.text(fmtNumMer(mn + pad), bx, yl, { align: 'left' }); pdf.text(fmtNumMer(mx - pad), bx + bw, yl, { align: 'right' });
+      let lx = x0; const yl2 = yl + 4;
+      pdf.setFillColor(...col); pdf.circle(lx + 1.2, yl2 - 0.9, 1.1, 'F'); pdf.setTextColor(90); pdf.text('IA', lx + 3.5, yl2); lx += 10;
+      pdf.setFillColor(198, 222, 204); pdf.roundedRect(lx, yl2 - 2.3, 6, 2.8, 1, 1, 'F'); pdf.text('rango IA', lx + 7.5, yl2); lx += 22;
+      if (fil.some(comp)) { pdf.setFillColor(140, 18, 48); pdf.triangle(lx + 1.5, yl2 - 3, lx + 3, yl2 - 1, lx + 1.5, yl2 + 1, 'F'); pdf.triangle(lx + 1.5, yl2 - 3, lx, yl2 - 1, lx + 1.5, yl2 + 1, 'F'); pdf.text('app', lx + 4.5, yl2); }
+      return yl2 - y0 + 2;
+    };
+    // Bolsa: 5 años de promedios mensuales y la curva de futuros
+    const grafBolsa = (x, ins, x0, y0, w, h) => {
+      const B = x.B, hist = (B.historia || []).filter(p => p.valor > 0); if (hist.length < 3) return 0;
+      const mo = k => Number(k.slice(0, 4)) * 12 + Number(k.slice(5, 7)) - 1, ult = hist[hist.length - 1].mes;
+      const fut = (B.contratos || []).filter(c => c.valor > 0 && c.mes > ult);
+      const todos = [...hist.map(p => p.valor), ...fut.map(c => c.valor), x.v].filter(v => v > 0);
+      let mn = Math.min(...todos), mx = Math.max(...todos); const pad = (mx - mn) * 0.08 || 1; mn -= pad; mx += pad;
+      const t0 = mo(hist[0].mes), t1 = Math.max(mo(ult), ...fut.map(c => mo(c.mes))), gx = x0 + 12, gw = w - 14, gy = y0 + 7, gh = h - 14;
+      const X = k => gx + (mo(k) - t0) / Math.max(1, t1 - t0) * gw, Y = v => gy + gh - (v - mn) / (mx - mn) * gh;
+      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(9.5); pdf.setTextColor(30); pdf.text(corto(`Bolsa: ${B.nombre} (${B.unidad})`, w, 9.5), x0, y0 + 3);
+      pdf.setDrawColor(225); pdf.setLineWidth(0.25); pdf.rect(gx, gy, gw, gh);
+      if (x.prom) { pdf.setLineDashPattern([0.8, 0.8], 0); pdf.setDrawColor(160); pdf.line(gx, Y(x.prom), gx + gw, Y(x.prom)); pdf.setLineDashPattern([], 0); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(6.5); pdf.setTextColor(130); pdf.text('prom. 5 años', gx + 1, Y(x.prom) - 0.8); }
+      pdf.setDrawColor(45, 125, 70); pdf.setLineWidth(0.5);
+      for (let i = 1; i < hist.length; i++) pdf.line(X(hist[i - 1].mes), Y(hist[i - 1].valor), X(hist[i].mes), Y(hist[i].valor));
+      if (fut.length) { pdf.setDrawColor(180, 83, 9); pdf.setLineDashPattern([1.2, 0.8], 0); let px = X(ult), py = Y(x.v); fut.forEach(c => { pdf.line(px, py, X(c.mes), Y(c.valor)); px = X(c.mes); py = Y(c.valor); }); pdf.setLineDashPattern([], 0); }
+      pdf.setFillColor(30, 30, 30); pdf.circle(X(ult), Y(x.v), 1, 'F');
+      pdf.setFont('helvetica', 'normal'); pdf.setFontSize(6.5); pdf.setTextColor(120);
+      pdf.text(fmtNumMer(mx - pad), gx - 1, gy + 2, { align: 'right' }); pdf.text(fmtNumMer(mn + pad), gx - 1, gy + gh, { align: 'right' });
+      for (let a = Number(hist[0].mes.slice(0, 4)) + 1; a * 12 <= t1; a++) { const xx = X(a + '-01'); pdf.setDrawColor(238); pdf.line(xx, gy, xx, gy + gh); pdf.text(String(a), xx, gy + gh + 3, { align: 'center' }); }
+      pdf.setFontSize(7); pdf.setTextColor(30); pdf.text(T(`hoy ${fmtNumMer(x.v)}`), X(ult) - 1.5, Y(x.v) - 1.8, { align: 'right' });
+      const yl = y0 + h; pdf.setTextColor(90); pdf.setDrawColor(45, 125, 70); pdf.setLineWidth(0.6); pdf.line(x0, yl - 1, x0 + 5, yl - 1); pdf.text('5 años', x0 + 6.5, yl);
+      if (fut.length) { pdf.setDrawColor(180, 83, 9); pdf.setLineDashPattern([1.2, 0.8], 0); pdf.line(x0 + 20, yl - 1, x0 + 25, yl - 1); pdf.setLineDashPattern([], 0); pdf.text('futuros', x0 + 26.5, yl); }
+      pdf.setLineWidth(0.2); return h + 2;
+    };
+    // Factores: cuántos empujan al alza, a la baja o son neutros
+    const barraFactores = (u, ins) => {
+      const fs = (u && u.factores) || []; if (!fs.length) return;
+      const n = { alza: fs.filter(x => x.efecto === 'alza').length, baja: fs.filter(x => x.efecto === 'baja').length, neutro: fs.filter(x => x.efecto !== 'alza' && x.efecto !== 'baja').length };
+      salto(14); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(9.5); pdf.setTextColor(30); pdf.text(T(`Factores encontrados (${fs.length})`), M, y + 3); y += 5;
+      let x0 = M; const bw = W - 2 * M;
+      [['alza', 'al alza'], ['baja', 'a la baja'], ['neutro', 'neutros']].forEach(([k, t]) => { if (!n[k]) return; const w = bw * n[k] / fs.length;
+        pdf.setFillColor(...(k === 'neutro' ? [176, 184, 196] : colP(k, ins))); pdf.rect(x0, y, w, 6, 'F');
+        pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.setTextColor(255); const lab = T(`${n[k]} ${t}`); if (pdf.getTextWidth(lab) < w - 2) pdf.text(lab, x0 + w / 2, y + 4.1, { align: 'center' }); else if (pdf.getTextWidth(String(n[k])) < w - 1) pdf.text(String(n[k]), x0 + w / 2, y + 4.1, { align: 'center' });
+        x0 += w; });
+      y += 10; pdf.setFont('helvetica', 'normal'); pdf.setFontSize(7.5); pdf.setTextColor(110);
+      pdf.text(T(ins ? 'En un insumo, «al alza» es malo para el campo (rojo) y «a la baja» es bueno (verde).' : 'Verde: empuja el precio al alza (bueno para el campo). Rojo: a la baja.'), M, y); y += 5; pdf.setTextColor(30);
+    };
     pdf.setFont('helvetica', 'bold'); pdf.setFontSize(16); pdf.setTextColor(140, 18, 48); pdf.text('Control Los Maitenes · Mercados', M, y); y += 7;
     pdf.setFontSize(11); pdf.setTextColor(30); pdf.text(T(`Información comercial a futuro · ${fmtFechaInv(hoyIsoInv())}`), M, y); y += 6;
     parrafo('Revisiones hechas por IA con búsqueda en internet en una lista acotada de fuentes. Revisa los enlaces antes de decidir.', 8.5, 110);
+    if (l.length > 1) { y += 1; tablero(l); }
     if (l.length > 1) {
       pdf.autoTable({ startY: y, margin: { left: M, right: M }, theme: 'grid', styles: { fontSize: 9, cellPadding: 1.8 }, headStyles: { fillColor: [238, 232, 226], textColor: 20 },
         head: [['Producto', 'Perspectiva', 'A cosecha o compra', 'Confianza', 'Revisión']], body: l.map(id => { const u = docMerInv(id).ultimo, c = cosechaTxtMer(id); return [T(merInv(id).nombre), u ? { content: PE[u.perspectiva] || '', styles: { textColor: COL[inv(u.perspectiva, merInv(id).insumo)] || 30, fontStyle: 'bold' } } : 'sin revisión', T([c.ia && 'IA ' + c.ia, c.app && 'app ' + c.app].filter(Boolean).join('\n')), u ? T(u.confianza) : '', u ? fmtFechaInv(u.fecha) : '']; }) });
@@ -22771,9 +23060,15 @@ window.merPdfInv = async function() {
     l.forEach((id, i) => {
       const m = merInv(id), u = docMerInv(id).ultimo;
       if (i > 0 || l.length > 1) { pdf.addPage(); y = 16; }
-      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(14); pdf.setTextColor(30); pdf.text(T(m.nombre), M, y); y += 6;
+      pdf.setFont('helvetica', 'bold'); pdf.setFontSize(14); pdf.setTextColor(30); pdf.text(T(m.nombre), M, y); pastilla(u, m.insumo, y); y += 6;
       // Precios estimados por plazo (app e IA), indicadores de bolsa y precio publicado
       const FP = filasPreciosMer(id), I = FP.I;
+      { const xb = I.bolsa.find(x => x.B && (x.B.historia || []).length >= 3), tieneP = FP.filas.some(f => f.e && f.e.valor > 0), half = (W - 2 * M - 8) / 2;
+        if (tieneP || xb) { salto(58); y += 1;
+          if (tieneP && xb) { const h1 = grafPlazos(FP, m.insumo, M, y, half), h2 = grafBolsa(xb, m.insumo, M + half + 8, y, half, 50); y += Math.max(h1, h2) + 4; }
+          else if (tieneP) y += grafPlazos(FP, m.insumo, M, y, W - 2 * M) + 4;
+          else y += grafBolsa(xb, m.insumo, M, y, W - 2 * M, 50) + 4; } }
+      barraFactores(u, m.insumo);
       if (FP.filas.length) {
         pdf.setFont('helvetica', 'bold'); pdf.setFontSize(10.5); pdf.setTextColor(30); pdf.text('Precios estimados', M, y); y += 2;
         pdf.autoTable({ startY: y, margin: { left: M, right: M }, theme: 'grid', styles: { fontSize: 8.5, cellPadding: 1.6, valign: 'top' }, headStyles: { fillColor: [238, 232, 226], textColor: 20 }, columnStyles: { 0: { cellWidth: 36 }, 1: { cellWidth: 36, halign: 'right' }, 2: { cellWidth: 32, halign: 'right', fontStyle: 'bold' } },
