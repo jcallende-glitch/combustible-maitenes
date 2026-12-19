@@ -17583,7 +17583,7 @@ function bloqueRecepcionInv(d) {
   }
   return '';
 }
-function avisosDteInv(d) {
+function avisosDteInv(d, enDetalle) {
   const out = [], propio = rutPropioDteInv();
   if (propio && d.rutReceptor && d.rutReceptor !== propio) out.push(['#B91C1C', `⚠️ Viene a nombre de otro RUT (${rutFmtDte(d.rutReceptor)} ${escA(d.razonSocialReceptor || '')})`]);
   if (propio && normRutDte(d.rutEmisor) === propio) out.push(['#B91C1C', '⚠️ Es un documento emitido por ustedes, no recibido']);
@@ -17600,8 +17600,117 @@ function avisosDteInv(d) {
   }
   if (d.tipo === 52) { const f = facturaDeGuiaInv(d); if (f) out.push(['#1D4ED8', `🔗 Facturada en la factura N° ${f.folio}${f.estado === 'ingresado' ? ' (ya ingresada a bodega)' : ''}`]); }
   if (DTE_NOTAS.includes(d.tipo) && (d.refs || []).length) out.push(['#1D4ED8', `🔗 Corrige: ${(d.refs || []).map(r => `${TIPOS_DTE_INV[Number(r.tipo)] ? abrevTipoDte(Number(r.tipo)) : 'Doc ' + escA(r.tipo)} N° ${escA(r.folio)}${r.razon ? ' (' + escA(r.razon) + ')' : ''}`).join(', ')}`]);
-  if (d.sinXml) out.push(['#B45309', `⏳ Falta el detalle (XML). ${siiDteConfig && siiDteConfig.configurado ? `<a href="#" onclick="event.preventDefault();dteReintentarXmlInv('${d.id}')">↻ Bajarlo del SII</a>` : 'Impórtalo con 📂 Importar XML.'}`]);
+  if (d.sinXml) {
+    out.push(['#B45309', `⏳ Falta el detalle (XML)${d.origen === 'rcv' ? ': está en el Registro de Compras del SII, pero el XML no llegó a la bandeja del SII que lee el robot' : ''}. ${siiDteConfig && siiDteConfig.configurado ? `<a href="#" onclick="event.preventDefault();dteReintentarXmlInv('${d.id}')">↻ Bajarlo del SII</a>` : `Si lo tienes en el correo, súbelo con 📂 Importar XML; si no, pídelo con 📨 Preguntar al proveedor${robotSiiInv && !robotSiiInv.pausado ? ` o <a href="#" onclick="event.preventDefault();buscarXmlFaltantesInv()">🔄 búscalo de nuevo en el SII</a>` : ''}.`}`]);
+    if (enDetalle) try { const h = htmlPistasSinXmlInv(d); if (h) out.push(['#1D4ED8', h]); } catch (e) { console.warn('pistas', e); }
+  }
   return out;
+}
+// ══ Facturas sin XML (vienen del Registro de Compras del SII) ══
+// JC, 19-12-2026: "me llegan muchas facturas en la app que falta el XML, entonces no sé a qué corresponden".
+// 1) Pistas en cada factura: guías del mismo proveedor que suman su monto, una factura anterior por el mismo monto,
+//    lo que suele facturar ese proveedor y su cuenta habitual.
+// 2) 🔄 Buscar sus XML en el SII: pide al robot una revisión larga ahora (la misma revisión mensual, con los días
+//    que hagan falta); el robot vuelve a mandar los documentos que la app tiene sin XML. Al terminar, la app deja
+//    la revisión mensual como estaba.
+const diasAtrasIsoInv = (iso, n) => { const t = new Date(String(iso || hoyIsoInv()).slice(0, 10) + 'T12:00:00'); t.setDate(t.getDate() - n); return t.toISOString().slice(0, 10); };
+function docsProvDteInv(d) { const rut = normRutDte(d.rutEmisor); return (dteTodosInv || dteRecibidosInv).filter(x => x.id !== d.id && normRutDte(x.rutEmisor) === rut); }
+function pistasSinXmlInv(d) {
+  const P = docsProvDteInv(d), out = {};
+  // 1) Guías del mismo proveedor que todavía no tienen factura y suman su monto (± $2)
+  if (esFacturaDteInv(d)) {
+    const objN = Math.round(d.neto || 0), objT = Math.round(d.total || 0), desde = diasAtrasIsoInv(d.fecha, 75);
+    const libres = dteRecibidosInv.filter(g => g.tipo === 52 && !g.sinFactura && normRutDte(g.rutEmisor) === normRutDte(d.rutEmisor) && !facturaDeGuiaInv(g) && ((g.neto || 0) > 0 || (g.total || 0) > 0) && (!d.fecha || !g.fecha || (g.fecha <= d.fecha && g.fecha >= desde)))
+      .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || ''))).slice(0, 16);
+    let mejor = null;
+    for (let m = 1; m < (1 << libres.length); m++) {
+      let sn = 0, st = 0, k = 0;
+      for (let i = 0; i < libres.length; i++) if (m & (1 << i)) { sn += Math.round(libres[i].neto || 0); st += Math.round(libres[i].total || 0); k++; }
+      if (((objN && Math.abs(sn - objN) <= 2) || (objT && Math.abs(st - objT) <= 2)) && (!mejor || k < mejor.k)) mejor = { m, k };
+    }
+    if (mejor) out.guias = libres.filter((g, i) => mejor.m & (1 << i));
+  }
+  // 2) Una factura anterior del mismo proveedor por el mismo monto (servicios que se repiten)
+  const conDet = P.filter(x => !x.sinXml && (x.items || []).length).sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+  out.igual = conDet.find(x => esFacturaDteInv(x) && Math.abs((x.total || 0) - (d.total || 0)) <= 2) || null;
+  // 3) Lo que suele facturar este proveedor
+  const cuenta = new Map();
+  conDet.forEach(x => (x.items || []).forEach(it => { const n = String(it.nombre || '').replace(/\s+/g, ' ').trim(); if (!n || NO_ES_PRODUCTO_DTE.test(n)) return; const k = normNom(n); const o = cuenta.get(k) || { n, v: 0 }; o.v++; cuenta.set(k, o); }));
+  out.items = [...cuenta.values()].sort((a, b) => b.v - a.v).slice(0, 5); out.nConDet = conDet.length; out.ultima = conDet[0] || null;
+  out.nTotal = P.filter(x => typeof x.tipo === 'number').length; out.nSinXml = P.filter(x => x.sinXml).length;
+  // 4) Cuenta contable habitual
+  const cc = new Map(); P.filter(x => x.cuenta).forEach(x => { const o = cc.get(String(x.cuenta)) || { c: String(x.cuenta), n: x.cuentaNombre || '', v: 0 }; o.v++; cc.set(o.c, o); });
+  out.cuenta = [...cc.values()].sort((a, b) => b.v - a.v)[0] || null; out.nConCuenta = P.filter(x => x.cuenta).length;
+  return out;
+}
+function htmlPistasSinXmlInv(d) {
+  const p = pistasSinXmlInv(d), L = [];
+  if (p.guias) L.push(`🔗 <b>Probablemente factura ${p.guias.length === 1 ? 'la guía' : 'las guías'} N° ${p.guias.map(g => g.folio).join(', ')}</b> (suman el mismo monto)${(() => { const its = p.guias.flatMap(g => (g.items || []).map(it => it.nombre)).filter(Boolean); return its.length ? ': ' + escA([...new Set(its)].slice(0, 4).join(', ')) + (its.length > 4 ? '…' : '') : ''; })()} <a href="#" onclick="event.preventDefault();dteAsociarGuiasSinXmlInv('${d.id}','${p.guias.map(g => g.id).join(',')}')">Asociarlas</a>`);
+  if (p.igual) L.push(`🔁 Mismo monto que la factura N° ${p.igual.folio} del ${fechaCortaDte(p.igual.fecha)}: ${escA((p.igual.items || []).slice(0, 3).map(it => it.nombre).join(', '))}${(p.igual.items || []).length > 3 ? '…' : ''}`);
+  if (p.items.length) L.push(`📦 Este proveedor suele facturar: ${p.items.map(x => escA(x.n) + (x.v > 1 ? ` (${x.v})` : '')).join(' · ')}`);
+  else if (!p.nConDet) L.push(`📦 De este proveedor no hay ningún documento con detalle en la app${p.nTotal ? ` (sus ${p.nTotal + 1} documentos llegaron sin XML)` : ''}: lo más probable es que mande el XML solo al correo de la empresa.`);
+  if (p.ultima && !p.igual) L.push(`🧾 Su último documento con detalle: N° ${p.ultima.folio} del ${fechaCortaDte(p.ultima.fecha)} (${pesoInv(p.ultima.total || 0)}): ${escA((p.ultima.items || []).slice(0, 3).map(it => it.nombre).join(', '))}`);
+  if (p.cuenta) L.push(`📒 Cuenta habitual: ${escA(p.cuenta.c)} ${escA(p.cuenta.n)} (${p.cuenta.v} de ${p.nConCuenta})${!d.cuenta ? ` <a href="#" onclick="event.preventDefault();dteGuardarCuentaInv('${d.id}','${escA(p.cuenta.c)}')">Usar esta</a>` : ''}`);
+  return L.length ? `<div style="margin-top:2px"><b>🔎 Pistas de a qué corresponde</b>${L.map(x => `<div style="margin-top:3px">${x}</div>`).join('')}</div>` : '';
+}
+window.dteAsociarGuiasSinXmlInv = async function(fid, lista) {
+  const ids = String(lista || '').split(',').filter(Boolean); if (!ids.length) return;
+  try {
+    for (const gid of ids) await updateDoc(doc(dbInv, 'dte_recibidos', gid), { facturaId: fid, asignadaPor: currentUser || '', asignadaTs: Date.now() });
+    const f = dteRecibidosInv.find(x => x.id === fid);
+    if (f && !f.recepcion) await updateDoc(doc(dbInv, 'dte_recibidos', fid), { recepcion: 'despacho', recepcionPor: currentUser || '', recepcionTs: Date.now() });
+    toast(`✓ ${ids.length === 1 ? 'Guía asociada' : ids.length + ' guías asociadas'} a la factura`, true);
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
+// Resumen por proveedor de las facturas sin XML (arriba del filtro ⏳ Sin XML)
+function htmlResumenSinXmlInv(lista) {
+  const m = new Map();
+  lista.forEach(d => { const k = normRutDte(d.rutEmisor); const o = m.get(k) || { n: d.razonSocial || rutFmtDte(k), sin: 0, total: 0, d }; o.sin++; o.total += d.total || 0; m.set(k, o); });
+  const provs = [...m.values()].map(o => { const P = docsProvDteInv(o.d); o.con = P.filter(x => !x.sinXml && typeof x.tipo === 'number' && (x.items || []).length).length; return o; }).sort((a, b) => b.sin - a.sin);
+  const nunca = provs.filter(o => !o.con);
+  return `<div style="background:#FFFBEB;border:1px solid #FDE68A;border-radius:8px;padding:8px 10px;font-size:12.5px;line-height:1.45;margin-bottom:8px">
+    <b>⏳ ${lista.length} documento${lista.length === 1 ? '' : 's'} sin detalle (XML)</b>, de ${provs.length} proveedor${provs.length === 1 ? '' : 'es'}. Están en el Registro de Compras del SII, pero el XML no llegó a la bandeja del SII que lee el robot.
+    ${htmlEstadoBusquedaXmlInv()}
+    <div style="margin-top:6px">${provs.map(o => `<div style="display:flex;justify-content:space-between;gap:8px;border-top:1px dashed #FDE68A;padding:3px 0"><span style="overflow-wrap:anywhere">${escA(o.n)}</span><span style="white-space:nowrap">${o.sin} sin XML${o.con ? ` · <span style="color:var(--verde)">${o.con} con</span>` : ' · <b style="color:#B91C1C">nunca con XML</b>'}</span></div>`).join('')}</div>
+    ${nunca.length ? `<div style="margin-top:6px">Los que <b>nunca</b> llegan con XML (${nunca.length}) lo mandan solo al correo registrado de la empresa para recibir facturas: impórtalo desde el correo con 📂 Importar XML o pídeselo con 📨 Preguntar al proveedor. En cada factura hay pistas de a qué corresponde.</div>` : ''}</div>`;
+}
+function htmlEstadoBusquedaXmlInv() {
+  const r = robotSiiInv || {}, b = r.xmlBuscar;
+  const btn = `<button class="btn-add" style="padding:5px 10px;margin-top:6px" onclick="buscarXmlFaltantesInv()">🔄 Buscar sus XML en el SII</button>`;
+  if (!b) return `<div>${btn} <span style="font-size:11.5px;color:var(--acero)">El robot revisa de nuevo los días de estas facturas y baja las que ya estén en el SII.</span></div>`;
+  const siguen = (b.ids || []).filter(id => { const d = dteRecibidosInv.find(x => x.id === id); return d && d.sinXml; }).length, total = (b.ids || []).length;
+  if (!b.fin) return `<div style="margin-top:6px">🔄 Búsqueda pedida ${haceTxtInv(b.ts)}${b.por ? ' por ' + escA(b.por) : ''} (del ${fmtFechaInv(b.desde)} a hoy): ${(r.enCurso && (r.inicioTs || 0) > b.ts) ? 'el robot está revisando…' : robotEnNubeInv() ? 'el robot en la nube parte en unos minutos.' : 'el robot la hace en máximo 5 minutos si el computador está encendido.'}</div>`;
+  return `<div style="margin-top:6px">Última búsqueda ${haceTxtInv(b.fin)}: <b>${total - siguen} de ${total}</b> se completaron con su XML${siguen ? `; ${siguen} no estaban en la bandeja del SII` : ''}. ${btn}</div>`;
+}
+window.buscarXmlFaltantesInv = async function() {
+  const r = robotSiiInv || {};
+  if (!r.ultimaEjecucion && !r.motor) { toast('El robot del SII no está activo: importa el XML con 📂 Importar XML', false); return; }
+  if (r.pausado) { toast('El robot está en pausa: reanúdalo en Contabilidad → Configuración', false); return; }
+  if (r.xmlBuscar && !r.xmlBuscar.fin && Date.now() - r.xmlBuscar.ts < 3 * 3600000) { toast('Ya hay una búsqueda pedida: espera a que el robot termine', false); return; }
+  const piso = r.desdeFecha || '2026-11-01';
+  const faltan = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number' && d.fecha && d.fecha >= piso);
+  if (!faltan.length) { toast('No hay documentos sin XML desde el ' + fmtFechaInv(piso), true); return; }
+  const min = faltan.map(d => d.fecha).sort()[0];
+  const dias = Math.min(180, Math.max(15, Math.ceil((Date.now() - Date.parse(min + 'T12:00:00')) / 86400000) + 3));
+  const hoyN = new Date().getDate(), nDia = r.mensualDia != null && r.mensualDia !== '' ? parseInt(r.mensualDia, 10) : 11;
+  const cambiaDia = !(Number.isFinite(nDia) && nDia >= 1 && hoyN >= Math.min(28, nDia));
+  const xb = { ts: Date.now(), por: currentUser || '', ids: faltan.map(d => d.id).slice(0, 600), desde: min, dias, mensualDiasAntes: r.mensualDias != null && r.mensualDias !== '' ? r.mensualDias : 45, cambiaDia, fin: 0 };
+  if (cambiaDia) xb.mensualDiaAntes = r.mensualDia != null && r.mensualDia !== '' ? r.mensualDia : 11;
+  const cambios = { profundaMes: '', profundaEnCurso: '', profundaAvance: '', mensualDias: dias, solicitudTs: Date.now(), solicitudPor: currentUser || '', xmlBuscar: xb, ...(cambiaDia ? { mensualDia: Math.min(28, hoyN) } : {}) };
+  try { await updateDoc(doc(dbInv, 'dte_recibidos', '_robot'), cambios); } catch (e) { toast('Error: ' + e.message, false); return; }
+  if (robotEnNubeInv()) { try { await fetch(URL_ROBOT_AHORA, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: currentUser || '' }) }); } catch (e) {} }
+  toast(`✓ Pedido: el robot revisa del ${fmtFechaInv(min)} a hoy (${dias} días) y completa las que encuentre. Toma unos minutos.`, true);
+};
+// Cuando el robot terminó la revisión larga, la revisión mensual vuelve a como estaba
+let cerrandoBusquedaXmlInv = false;
+async function cerrarBusquedaXmlInv() {
+  const r = robotSiiInv, b = r && r.xmlBuscar; if (!b || b.fin || cerrandoBusquedaXmlInv) return;
+  const mes = hoyIsoInv().slice(0, 7);
+  if (!((r.ultimaEjecucion || 0) > b.ts && r.profundaMes === mes && !r.profundaEnCurso && !r.enCurso)) return;
+  cerrandoBusquedaXmlInv = true;
+  try { await updateDoc(doc(dbInv, 'dte_recibidos', '_robot'), { xmlBuscar: { ...b, fin: Date.now() }, mensualDias: b.mensualDiasAntes != null ? b.mensualDiasAntes : 45, ...(b.cambiaDia ? { mensualDia: b.mensualDiaAntes != null ? b.mensualDiaAntes : 11 } : {}) }); }
+  catch (e) { console.warn('cerrar búsqueda XML', e); }
+  cerrandoBusquedaXmlInv = false;
 }
 
 // ── Robot SII: un computador en Chile baja los recibidos y los deja en el buzón ──
@@ -23930,7 +24039,7 @@ function renderDteRecibidosInv(soloLista) {
   const hayCompradores = compradoresActivosInv().length > 0;
   const sinDefinir = d => !d.anterior && pendienteDteInv(d);
   const sinCuenta = d => !d.anterior && esCodificableDteInv(d) && !d.cuenta;
-  const filtros = { despachar: porDespachar, sinfactura: pendienteFacturaGuiaInv, pagar: porPagar, sindefinir: sinDefinir, sincuenta: sinCuenta, revisar: d => !!d.revision, consulta: d => consultaAbiertaInv(d) };
+  const filtros = { despachar: porDespachar, sinfactura: pendienteFacturaGuiaInv, pagar: porPagar, sindefinir: sinDefinir, sincuenta: sinCuenta, revisar: d => !!d.revision, consulta: d => consultaAbiertaInv(d), sinxml: d => !!d.sinXml && typeof d.tipo === 'number' };
   // Al buscar se busca en todos los grupos, no solo en el que está abierto
   let lista = q ? dteRecibidosInv.filter(d => textoBuscaDteInv(d).includes(q)) : dteRecibidosInv.filter(d => d.tipo !== 'CU').filter(d => filtros[filtroDteInv] ? filtros[filtroDteInv](d) : (filtroDteInv === 'todos' || grupoDteInv(d) === filtroDteInv));
   const porLlegada = q || filtroDteInv !== 'pagar';
@@ -23944,7 +24053,7 @@ function renderDteRecibidosInv(soloLista) {
   const cargandoTodo = q && !dteTodosInv;
   const avisoBusca = q ? `<div style="font-size:12px;color:var(--acero);margin:0 2px 6px">${cargandoTodo ? '⏳ Buscando también en los documentos antiguos…' : `🔎 ${lista.length} resultado${lista.length === 1 ? '' : 's'} en todos los grupos (${dteRecibidosInv.length} documentos en la app)`}</div>` : '';
   const vacioBusca = `<div class="empty" style="line-height:1.5">${cargandoTodo ? 'Buscando…' : `No está en la app.<br><span style="font-size:12px">Puede que el robot no la haya bajado (por ejemplo, si la factura es a nombre de otra empresa o el SII entregó más de 20 ese día). Búscala en el Registro de Compras del SII; si está ahí, súbela con 📂 Importar XML. Si es anterior a noviembre, búscala en Cuentas por pagar → 📚 Anteriores.</span>`}</div>`;
-  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
+  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
     + (lista.length > tope ? `<button class="btn-add" style="width:100%;justify-content:center;margin-top:8px" onclick="dteVerMasDteInv()">Ver ${lista.length - tope} más</button>` : '');
   if (soloLista) { const l = document.getElementById('dte-lista'); if (l) { l.innerHTML = htmlLista; return; } }
   const chip = (f, t, n) => `<span class="cultivo-chip${filtroDteInv === f ? ' sel' : ''}" onclick="setFiltroDteInv('${f}')">${t}${n != null ? ` (${n})` : ''}</span>`;
@@ -23969,7 +24078,7 @@ function renderDteRecibidosInv(soloLista) {
       ${chip('pendientes', '📥 Por ingresar', cuenta('pendientes'))}${chip('ingresado', '✓ Ya enviados', cuenta('ingresado'))}${chip('ignorado', '🧾 Solo contabilidad', cuenta('ignorado'))}${cuenta('notas') ? chip('notas', 'Notas de crédito/débito', cuenta('notas')) : ''}${chip('todos', '📚 Todas las recibidas', dteTodosInv ? dteRecibidosInv.length : null)}
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
+      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
     </div>
     <input type="text" id="dte-busca" placeholder="🔎 Buscar en todo: proveedor, RUT, N°, monto o producto" value="${escA(dteBuscarInv)}" oninput="buscarDteInv(this.value)" style="width:100%;box-sizing:border-box;margin-bottom:8px">
     <div id="dte-lista">${htmlLista}</div>`;
@@ -23988,7 +24097,7 @@ window.dteVerInv = function(id) {
     <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div style="font-weight:800;font-size:16px">${nombreTipoDte(d.tipo)} N° ${d.folio}</div><span style="cursor:pointer;font-size:20px;line-height:1" onclick="document.getElementById('dte-modal').remove()">✕</span></div>
     <div style="font-size:13px;margin:6px 0 10px;line-height:1.5"><strong>${escA(d.razonSocial || '')}</strong> · RUT ${rutFmtDte(d.rutEmisor)}${d.giro ? `<br><span style="color:var(--acero)">${escA(d.giro)}</span>` : ''}<br>Fecha ${fechaCortaDte(d.fecha)}${d.razonSocialReceptor ? ` · Para ${escA(d.razonSocialReceptor)} (${rutFmtDte(d.rutReceptor)})` : ''}</div>
     ${bloqueConsultaInv(d)}
-    ${avisosDteInv(d).map(([c, t]) => `<div style="font-size:12px;color:${c};margin-bottom:4px">${t}</div>`).join('')}
+    ${avisosDteInv(d, true).map(([c, t]) => `<div style="font-size:12px;color:${c};margin-bottom:4px">${t}</div>`).join('')}
     ${(() => { const acc = accionesDteInv(d), f = faltaDteInv(d); return (f.length ? `<div style="font-size:13px;color:#B45309;font-weight:700;margin:6px 0">Falta: ${f.join(' · ')}${dejadaDteInv(d)}</div>` : `<div style="font-size:13px;color:var(--verde);font-weight:700;margin:6px 0">✓ Todo definido</div>`) + (acc.length ? `<div style="border:2px solid ${g === 'pendientes' ? 'var(--verde)' : 'var(--borde)'};border-radius:10px;padding:10px;margin:10px 0"><div style="font-weight:700;font-size:13px;margin-bottom:6px">${g === 'pendientes' ? '📥 ¿Qué hacemos con este documento?' : '⚙️ Acciones'}</div><div style="display:flex;gap:6px;flex-wrap:wrap">${acc.join('')}</div></div>` : ''); })()}
     ${bloqueCompraInv(d)}${bloqueRecepcionInv(d)}${bloquePagoInv(d)}${bloqueCuentaInv(d)}${bloqueRevisionInv(d)}
     ${filas ? `<div style="border-top:1px solid var(--borde)">${filas}</div>` : '<div class="empty">Sin detalle de productos</div>'}
@@ -23999,7 +24108,7 @@ window.dteVerInv = function(id) {
       ${d.xmlId ? `<button class="btn btn-secondary" style="flex:1;min-width:150px;justify-content:center" onclick="dteDescargarXmlInv('${d.id}')">⬇️ Descargar XML</button>` : ''}
     </div>
     ${barraSiguienteDteInv(d)}
-    <div style="font-size:11px;color:var(--acero);margin-top:8px">${d.origen === 'sii-auto' ? '🤖 Traído automáticamente del SII' : d.origen === 'sii' ? 'Traído del SII' : 'Importado desde XML'}${d.por ? ' por ' + escA(d.por) : ''}${d.creado ? ' el ' + new Date(d.creado).toLocaleDateString('es-CL') : ''}${d.ingresadoPor ? ` · ${d.soloPrecios ? 'Precios actualizados' : 'Ingresado a bodega'} por ${escA(d.ingresadoPor)}` : ''}</div>
+    <div style="font-size:11px;color:var(--acero);margin-top:8px">${d.origen === 'sii-auto' ? '🤖 Traído automáticamente del SII' : d.origen === 'sii' ? 'Traído del SII' : d.origen === 'rcv' ? '📋 Agregado desde el Registro de Compras del SII (sin XML)' : 'Importado desde XML'}${d.por ? ' por ' + escA(d.por) : ''}${d.creado ? ' el ' + new Date(d.creado).toLocaleDateString('es-CL') : ''}${d.ingresadoPor ? ` · ${d.soloPrecios ? 'Precios actualizados' : 'Ingresado a bodega'} por ${escA(d.ingresadoPor)}` : ''}</div>
   </div>`;
   document.body.appendChild(ov);
 }
@@ -24288,7 +24397,7 @@ function suscribirDteInv() {
   });
   onSnapshot(doc(dbInv, 'dte_recibidos', '_plan_cuentas'), sn => { planCuentasInv = sn.exists() ? (sn.data().cuentas || []) : []; renderDteRecibidosInv(); renderConfigContInv(); }, e => console.warn('plan_cuentas', e));
   onSnapshot(query(collection(dbInv, 'dte_recibidos'), where('buzon', '==', true)), snap => { if (snap.docs.length) procesarBuzonInv(snap); }, e => console.warn('buzón SII', e));
-  onSnapshot(doc(dbInv, 'dte_recibidos', '_robot'), sn => { robotSiiInv = sn.exists() ? sn.data() : null; renderDteRecibidosInv(); renderConfigContInv(); }, e => console.warn('robot', e));
+  onSnapshot(doc(dbInv, 'dte_recibidos', '_robot'), sn => { robotSiiInv = sn.exists() ? sn.data() : null; renderDteRecibidosInv(); renderConfigContInv(); try { cerrarBusquedaXmlInv(); } catch (e) {} }, e => console.warn('robot', e));
   onSnapshot(doc(dbInv, 'dte_recibidos', '_proveedores'), sn => { provCfgInv = sn.exists() ? (sn.data().p || {}) : {}; renderDteRecibidosInv(); renderConfigContInv(); }, e => console.warn('proveedores', e));
   onSnapshot(doc(dbInv, 'dte_recibidos', '_dudas'), sn => { dudasCfgInv = sn.exists() ? sn.data() : null; renderConfigContInv(); }, e => console.warn('dudas', e));
   onSnapshot(doc(dbInv, 'dte_recibidos', '_compradores'), sn => { compradoresInv = sn.exists() ? (sn.data().personas || []) : null; renderDteRecibidosInv(); renderConfigContInv(); }, e => console.warn('compradores', e));
