@@ -5,6 +5,7 @@
 // Seguridad: solo responde si el PIN enviado existe en config/pines de Firestore (o es ADMIN_PIN),
 // y limita el tamaño de las imágenes. Además conviene fijar un límite de gasto mensual en la consola de Anthropic.
 
+import { HERRAMIENTA_REVISAR_DTE, PROMPT_REVISAR_DTE } from '../lib/dte-comun.mjs';
 const FIRESTORE_PIN_URL = 'https://firestore.googleapis.com/v1/projects/combustible-los-maitenes/databases/(default)/documents/config/pines?key=AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI';
 const FIRESTORE_PIN_CEREZAS_URL = 'https://firestore.googleapis.com/v1/projects/combustible-los-maitenes/databases/(default)/documents/config/pines_cerezas?key=AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI';
 const MODELO = 'claude-sonnet-5-5';
@@ -532,43 +533,6 @@ const HERRAMIENTA_EQUIV = {
 const PROMPT_EQUIV = `Eres asesor técnico de compras de una empresa agrícola chilena (avellanos, cerezos, cultivos). Se pidió cotizar ciertos productos (agroquímicos, coadyuvantes, fertilizantes) y algunos proveedores ofrecieron otro nombre comercial. Para cada producto pedido indica su ingrediente activo y concentración, y para cada oferta llama UNA vez a la herramienta revisar_equivalencias diciendo si equivale al producto pedido al que fue asignada. Si la oferta corresponde claramente a OTRO de los productos pedidos (por ejemplo, el proveedor la puso en otro orden), indica ese item_id en corresponde_a y evalúa la equivalencia contra ese producto.
 ${REGLAS_EQUIV}`;
 
-// 📨 Contabilidad → Facturas y guías: la IA revisa los documentos recibidos y sugiere lo que falta completar
-// (JC, 19-12-2026: "la app debe tener IA para revisar las facturas y guías"; "en general [el XML] dice si es pago contado o crédito y su vencimiento")
-const HERRAMIENTA_REVISAR_DTE = {
-  name: 'revisar_documentos',
-  description: 'Entrega, para cada documento recibido, a qué corresponde y la sugerencia de lo que falta completar en la app.',
-  input_schema: {
-    type: 'object',
-    properties: {
-      documentos: { type: 'array', items: { type: 'object', properties: {
-        id: { type: 'string', description: 'id del documento, tal como viene' },
-        resumen: { type: 'string', description: 'A qué corresponde, en una frase corta en español de Chile (ej. "Urea y superfosfato para el maíz, despachados con 2 guías")' },
-        que_hacer: { type: 'string', enum: ['bodega', 'solo_contabilidad', 'por_recibir', 'dudoso'], description: 'bodega = son productos que se guardan en bodega (agroquímicos, fertilizantes, semillas, repuestos, insumos); solo_contabilidad = servicios, arriendos, combustible cargado directo, fletes, consumos, honorarios, gastos generales; por_recibir = productos facturados que todavía no llegan (factura anticipada o con guías pendientes); dudoso = no se puede saber' },
-        que_hacer_motivo: { type: 'string' },
-        recepcion: { type: 'string', enum: ['recibida', 'despacho', 'no_aplica', 'dudoso'], description: 'Solo facturas de productos: recibida = llegó con la factura; despacho = llega después con guías; no_aplica = servicios' },
-        pago: { type: 'string', enum: ['credito', 'cuenta', 'caja', 'dudoso'], description: 'credito = queda por pagar con vencimiento; cuenta = pagada al contado desde la cuenta corriente (transferencia, tarjeta, cheque al día); caja = pagada en efectivo con caja chica' },
-        vence: { type: 'string', description: 'Solo si pago = credito: fecha de vencimiento AAAA-MM-DD (del XML; si no, fecha + plazo del XML; si no, el plazo habitual del proveedor)' },
-        pago_motivo: { type: 'string', description: 'De dónde sale (ej. "el XML dice crédito, vence 15-01-2027", "el proveedor siempre es a 30 días")' },
-        cuenta: { type: 'string', description: 'Código de la cuenta contable del plan de cuentas (solo códigos de la lista); vacío si no hay una clara' },
-        cuenta_motivo: { type: 'string' },
-        alertas: { type: 'array', items: { type: 'string' }, description: 'Cosas raras o a revisar, cortas: montos que no calzan, precio muy distinto al histórico, posible duplicado, IVA mal calculado, documento a nombre de otra empresa, vencimiento ya pasado, etc. Vacío si no hay' },
-        confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
-      }, required: ['id', 'resumen', 'que_hacer', 'pago', 'confianza'] } },
-    },
-    required: ['documentos'],
-  },
-};
-const PROMPT_REVISAR_DTE = `Eres el asistente contable de una empresa agrícola chilena (campo con cultivos anuales, frutales y avellanos). Revisas facturas y guías de despacho recibidas de proveedores y sugieres cómo registrarlas en la app de la empresa. Una persona acepta o corrige tus sugerencias.
-
-Para cada documento llama a la herramienta revisar_documentos (UNA vez, con todos los documentos):
-- resumen: a qué corresponde, en una frase corta y concreta (productos, servicio, para qué).
-- que_hacer: bodega si son productos que se guardan en bodega (mira el detalle y si los productos ya existen en el inventario: marca "en inventario"); solo_contabilidad si es servicio, arriendo, consumo, flete, combustible u otro gasto que no se guarda; por_recibir si son productos facturados que aún no llegan. Usa lo que se decidió antes con el mismo proveedor como guía fuerte.
-- recepcion: solo para facturas de productos. Si hay guías del proveedor asociadas o que suman el monto, o la factura cita guías, es "despacho"; si no, normalmente "recibida".
-- pago y vence: lo que diga el XML manda (FmaPago 1 = contado, 2 = crédito; FchVenc; plazo). Si el XML no lo dice, usa lo habitual del proveedor. Contado: cuenta (transferencia, tarjeta, cheque al día) o caja (efectivo, montos chicos de comercio local). Las guías de despacho no se pagan: pago = "dudoso" y sin vence.
-- cuenta: el código del plan de cuentas que corresponde; prefiere la que se usó antes con ese proveedor si calza con lo que se compró. Solo códigos de la lista. Las guías de despacho no llevan cuenta.
-- alertas: solo cosas concretas que alguien debería revisar.
-- Si el documento no tiene detalle (sin XML), dilo en el resumen y apóyate en el historial del proveedor y en las guías que suman el monto; baja la confianza.
-- Sé breve. Formatos chilenos: punto de miles, coma decimal.`;
 // 📋 Inventario: ficha técnica o ficha de costo de un cultivo (JC, 18-12-2026: "me mandaron la ficha de costo donde salen los productos,
 // y me gustaría saber qué productos tengo en el inventario", "revisar los ingredientes activos… y ver equivalencias con lo que tengo";
 // "las fichas vienen divididas por fungicida, insecticida, con criterios distintos a los míos: lo importante es el ingrediente activo o el nombre comercial")

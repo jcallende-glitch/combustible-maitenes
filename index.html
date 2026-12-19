@@ -17601,6 +17601,7 @@ function avisosDteInv(d, enDetalle) {
   }
   if (d.tipo === 52) { const f = facturaDeGuiaInv(d); if (f) out.push(['#1D4ED8', `🔗 Facturada en la factura N° ${f.folio}${f.estado === 'ingresado' ? ' (ya ingresada a bodega)' : ''}`]); }
   if (DTE_NOTAS.includes(d.tipo) && (d.refs || []).length) out.push(['#1D4ED8', `🔗 Corrige: ${(d.refs || []).map(r => `${TIPOS_DTE_INV[Number(r.tipo)] ? abrevTipoDte(Number(r.tipo)) : 'Doc ' + escA(r.tipo)} N° ${escA(r.folio)}${r.razon ? ' (' + escA(r.razon) + ')' : ''}`).join(', ')}`]);
+  if (autoSinRevisarInv(d)) out.push(['#6D28D9', `🤖 Completado solo: ${escA(d.auto.campos.join(', '))}${enDetalle ? ` · <a href="#" onclick="event.preventDefault();dteAutoOkInv('${d.id}')">✓ Está bien</a>` : ' · revísalo'}`]);
   if (!enDetalle && d.iaRev && d.iaRev.resumen) out.push(['#6D28D9', `🤖 ${escA(d.iaRev.resumen)}${(d.iaRev.alertas || []).length ? ` · ⚠️ ${d.iaRev.alertas.length} alerta${d.iaRev.alertas.length === 1 ? '' : 's'}` : ''}`]);
   if (!enDetalle && !d.pago && !d.anterior) { const sp = sugerenciaPagoXmlInv(d); if (sp) out.push(['#1D4ED8', `💡 El XML dice: ${escA(sp.txt)}`]); }
   if (d.sinXml) {
@@ -17760,6 +17761,45 @@ function htmlIaRevDteInv(d) {
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${pend.length > 1 ? `<button class="btn-add" style="padding:6px 10px;background:#7C3AED" onclick="dteAplicarIaInv('${d.id}')">✓ Aplicar lo sugerido (${pend.length})</button>` : ''}<button class="btn-add" id="ia-rev-btn" style="padding:6px 10px;background:var(--fondo);color:var(--negro)" onclick="dteRevisarIaInv('${d.id}')">↻ Revisar de nuevo</button></div>
     <div style="font-size:11px;color:var(--acero);margin-top:4px">Son sugerencias: revisa antes de aplicar.</div></div>`;
 }
+// ══ ⚙️ Proceso automático de facturas y guías (función procesar-dte en Netlify) ══
+// Después de cada revisión del robot (o al pedirlo) hace solo: buzón → documentos, forma de pago del XML,
+// crédito con vencimiento, revisión con IA, lo seguro aplicado solo y la búsqueda de los XML que faltan.
+let procesoDteInv = null;
+const URL_PROCESAR_DTE = '/api/procesar-dte';
+function lineaProcesoDteInv() {
+  const p = procesoDteInv, r = robotSiiInv || {}, auto = r.autoAplicar !== false;
+  const u = p && p.ultimo;
+  const partes = u ? [u.nuevos ? `${u.nuevos} nuevo${u.nuevos === 1 ? '' : 's'}` : '', u.completados ? `${u.completados} completado${u.completados === 1 ? '' : 's'} con XML` : '', u.creditoXml ? `${u.creditoXml} a crédito según el XML` : '', u.ia ? `${u.ia} revisado${u.ia === 1 ? '' : 's'} con IA` : '', u.autoDocs ? `${u.autoDocs} completado${u.autoDocs === 1 ? '' : 's'} solo${u.autoDocs === 1 ? '' : 's'}` : '', u.xmlPedido ? 'pidió al robot buscar los XML que faltan' : ''].filter(Boolean) : [];
+  const estado = !p ? 'todavía no ha corrido' : p.enCurso && Date.now() - (p.enCursoTs || 0) < 15 * 60000 ? '⏳ procesando ahora…' : u ? `${haceTxtInv(p.ultimoTs || u.fin)}${partes.length ? ': ' + partes.join(' · ') : ': sin novedades'}` : '';
+  const err = u && (u.errores || []).length ? `<div style="color:#B45309">⚠️ ${escA(u.errores.slice(0, 2).join(' · '))}</div>` : '';
+  return `<div style="font-size:12px;color:var(--acero);margin-bottom:8px;line-height:1.5">⚙️ <b>Proceso automático</b> (después de cada revisión del robot): ${estado}${err}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px"><button class="btn-add" style="padding:4px 10px" onclick="procesarDteAhoraInv()">▶ Procesar ahora</button>
+    <button class="btn-add" style="padding:4px 10px;background:var(--fondo);color:var(--negro)" onclick="autoAplicarDteInv(${!auto})" title="Si está activo, lo seguro (cuenta, solo contabilidad, recepción y crédito cuando la IA está segura) se completa solo. Nunca ingresa a bodega.">${auto ? '🤖 Completa solo lo seguro: Sí' : '🤖 Completa solo lo seguro: No'}</button></div></div>`;
+}
+window.procesarDteAhoraInv = async function() {
+  try {
+    if (!sesionPinIA) { sesionPinIA = (prompt('Ingresa tu PIN para procesar con IA') || '').trim(); if (!sesionPinIA) return; }
+    await setDoc(doc(dbInv, 'dte_recibidos', '_proceso'), { pedidoTs: Date.now(), pedidoPor: currentUser || '' }, { merge: true }).catch(() => {});
+    const r = await fetch(URL_PROCESAR_DTE, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: currentUser || '', pin: sesionPinIA }) });
+    if (r.status === 404) { toast('Falta publicar la función procesar-dte en Netlify', false); return; }
+    toast('▶ Procesando: en 1 a 3 minutos aparecen los resultados (si el PIN no es válido, no hace nada)', true);
+  } catch (e) { toast('Error: ' + e.message, false); }
+};
+window.autoAplicarDteInv = async function(v) {
+  try { await updateDoc(doc(dbInv, 'dte_recibidos', '_robot'), { autoAplicar: !!v }); toast(v ? '✓ Lo seguro se completa solo (nunca ingresa a bodega)' : '✓ Solo sugiere: no completa nada solo', true); }
+  catch (e) { toast('Error: ' + e.message, false); }
+};
+const autoSinRevisarInv = d => !!(d.auto && (d.auto.campos || []).length && !d.auto.revisado);
+window.dteAutoOkInv = async function(id) {
+  const d = dteRecibidosInv.find(x => x.id === id); if (!d || !d.auto) return;
+  try { await updateDoc(doc(dbInv, 'dte_recibidos', id), { auto: { ...d.auto, revisado: true, revisadoPor: currentUser || '', revisadoTs: Date.now() } }); toast('✓ Revisado', true); } catch (e) { toast('Error: ' + e.message, false); }
+};
+window.dteAutoOkTodosInv = async function() {
+  const l = dteRecibidosInv.filter(autoSinRevisarInv); if (!l.length) return;
+  if (!confirm(`¿Marcar como revisados los ${l.length} documentos completados solos?`)) return;
+  for (const d of l) { try { await updateDoc(doc(dbInv, 'dte_recibidos', d.id), { auto: { ...d.auto, revisado: true, revisadoPor: currentUser || '', revisadoTs: Date.now() } }); } catch (e) {} }
+  toast('✓ Revisados', true);
+};
 // ══ Facturas sin XML (vienen del Registro de Compras del SII) ══
 // JC, 19-12-2026: "me llegan muchas facturas en la app que falta el XML, entonces no sé a qué corresponden".
 // 1) Pistas en cada factura: guías del mismo proveedor que suman su monto, una factura anterior por el mismo monto,
@@ -24193,7 +24233,7 @@ function renderDteRecibidosInv(soloLista) {
   const hayCompradores = compradoresActivosInv().length > 0;
   const sinDefinir = d => !d.anterior && pendienteDteInv(d);
   const sinCuenta = d => !d.anterior && esCodificableDteInv(d) && !d.cuenta;
-  const filtros = { despachar: porDespachar, sinfactura: pendienteFacturaGuiaInv, pagar: porPagar, sindefinir: sinDefinir, sincuenta: sinCuenta, revisar: d => !!d.revision, consulta: d => consultaAbiertaInv(d), sinxml: d => !!d.sinXml && typeof d.tipo === 'number' };
+  const filtros = { despachar: porDespachar, sinfactura: pendienteFacturaGuiaInv, pagar: porPagar, sindefinir: sinDefinir, sincuenta: sinCuenta, revisar: d => !!d.revision, consulta: d => consultaAbiertaInv(d), sinxml: d => !!d.sinXml && typeof d.tipo === 'number', auto: autoSinRevisarInv };
   // Al buscar se busca en todos los grupos, no solo en el que está abierto
   let lista = q ? dteRecibidosInv.filter(d => textoBuscaDteInv(d).includes(q)) : dteRecibidosInv.filter(d => d.tipo !== 'CU').filter(d => filtros[filtroDteInv] ? filtros[filtroDteInv](d) : (filtroDteInv === 'todos' || grupoDteInv(d) === filtroDteInv));
   const porLlegada = q || filtroDteInv !== 'pagar';
@@ -24211,7 +24251,8 @@ function renderDteRecibidosInv(soloLista) {
   const nSinIa = !q && ['sindefinir', 'pendientes', 'sinxml', 'consulta', 'revisar'].includes(filtroDteInv) ? lista.filter(d => typeof d.tipo === 'number' && !d.iaRev).length : 0;
   const bannersIa = (nCredXml ? `<div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45">💡 <b>${nCredXml} documento${nCredXml === 1 ? '' : 's'}</b> sin forma de pago definida ${nCredXml === 1 ? 'trae' : 'traen'} en el XML que ${nCredXml === 1 ? 'es' : 'son'} a crédito, con su vencimiento. <button class="btn-add" style="padding:5px 10px;margin-top:4px" onclick="aplicarCreditoXmlMasivoInv()">✓ Aplicar a ${nCredXml === 1 ? 'ese' : 'los ' + nCredXml}</button></div>` : '')
     + (nSinIa ? `<div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">🤖 La IA puede revisar ${nSinIa === 1 ? 'el documento' : `los ${Math.min(nSinIa, 40)} documentos`} de esta lista y sugerir qué hacer, el pago, la cuenta y avisar si hay algo raro. <span id="ia-lista-est" style="font-weight:700"></span></span><button class="btn-add" style="padding:6px 10px;background:#7C3AED" onclick="dteRevisarIaListaInv()">🤖 Revisar con IA</button></div>` : '');
-  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + bannersIa + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
+  const bannerAuto = filtroDteInv === 'auto' && !q && lista.length ? `<div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45">🤖 <b>${lista.length} documento${lista.length === 1 ? '' : 's'}</b> que el proceso automático completó solo (cuenta, pago, recepción o solo contabilidad). Ábrelos para revisar; si está bien, toca «✓ Está bien». <button class="btn-add" style="padding:5px 10px;margin-top:4px;background:#7C3AED" onclick="dteAutoOkTodosInv()">✓ Todos están bien</button></div>` : '';
+  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + bannerAuto + bannersIa + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
     + (lista.length > tope ? `<button class="btn-add" style="width:100%;justify-content:center;margin-top:8px" onclick="dteVerMasDteInv()">Ver ${lista.length - tope} más</button>` : '');
   if (soloLista) { const l = document.getElementById('dte-lista'); if (l) { l.innerHTML = htmlLista; return; } }
   const chip = (f, t, n) => `<span class="cultivo-chip${filtroDteInv === f ? ' sel' : ''}" onclick="setFiltroDteInv('${f}')">${t}${n != null ? ` (${n})` : ''}</span>`;
@@ -24225,6 +24266,7 @@ function renderDteRecibidosInv(soloLista) {
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-secondary" style="flex:1;min-width:160px;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px" onclick="abrirPlanCuentasInv()">📒 Plan de cuentas</button><button class="btn btn-secondary" style="flex:1;min-width:160px;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px" onclick="exportarCodificacionInv()">⬇️ Exportar mes (Excel)</button></div>
     <button class="btn btn-secondary" style="width:100%;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px;margin-bottom:8px" onclick="rcvCompararInv()">🔍 Comparar con el Registro de Compras del SII</button>
     ${lineaRobotInv()}
+    ${lineaProcesoDteInv()}
     <details style="font-size:12px;color:var(--acero);margin-bottom:8px"><summary style="cursor:pointer">¿De dónde saco el XML?</summary>
       <div style="margin-top:6px;line-height:1.5">
         • <strong>Del SII</strong> (todo lo que te facturan llega ahí): sii.cl → Servicios online → Factura electrónica → Sistema de facturación gratuito → Historial de DTE y respuesta a documentos recibidos → <em>Ver documentos recibidos</em> → filtra por fechas → <em>Archivo Respaldo</em> (hasta 20 por vez) y súbelo aquí.<br>
@@ -24236,7 +24278,7 @@ function renderDteRecibidosInv(soloLista) {
       ${chip('pendientes', '📥 Por ingresar', cuenta('pendientes'))}${chip('ingresado', '✓ Ya enviados', cuenta('ingresado'))}${chip('ignorado', '🧾 Solo contabilidad', cuenta('ignorado'))}${cuenta('notas') ? chip('notas', 'Notas de crédito/débito', cuenta('notas')) : ''}${chip('todos', '📚 Todas las recibidas', dteTodosInv ? dteRecibidosInv.length : null)}
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
+      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(autoSinRevisarInv).length; return n || filtroDteInv === 'auto' ? chip('auto', '🤖 Completados solos', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
     </div>
     <input type="text" id="dte-busca" placeholder="🔎 Buscar en todo: proveedor, RUT, N°, monto o producto" value="${escA(dteBuscarInv)}" oninput="buscarDteInv(this.value)" style="width:100%;box-sizing:border-box;margin-bottom:8px">
     <div id="dte-lista">${htmlLista}</div>`;
@@ -24557,6 +24599,7 @@ function suscribirDteInv() {
   });
   onSnapshot(doc(dbInv, 'dte_recibidos', '_plan_cuentas'), sn => { planCuentasInv = sn.exists() ? (sn.data().cuentas || []) : []; renderDteRecibidosInv(); renderConfigContInv(); }, e => console.warn('plan_cuentas', e));
   onSnapshot(query(collection(dbInv, 'dte_recibidos'), where('buzon', '==', true)), snap => { if (snap.docs.length) procesarBuzonInv(snap); }, e => console.warn('buzón SII', e));
+  onSnapshot(doc(dbInv, 'dte_recibidos', '_proceso'), sn => { procesoDteInv = sn.exists() ? sn.data() : null; renderDteRecibidosInv(); }, e => console.warn('proceso', e));
   onSnapshot(doc(dbInv, 'dte_recibidos', '_robot'), sn => { robotSiiInv = sn.exists() ? sn.data() : null; renderDteRecibidosInv(); renderConfigContInv(); try { cerrarBusquedaXmlInv(); } catch (e) {} }, e => console.warn('robot', e));
   onSnapshot(doc(dbInv, 'dte_recibidos', '_proveedores'), sn => { provCfgInv = sn.exists() ? (sn.data().p || {}) : {}; renderDteRecibidosInv(); renderConfigContInv(); }, e => console.warn('proveedores', e));
   onSnapshot(doc(dbInv, 'dte_recibidos', '_dudas'), sn => { dudasCfgInv = sn.exists() ? sn.data() : null; renderConfigContInv(); }, e => console.warn('dudas', e));
