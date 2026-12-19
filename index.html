@@ -16549,7 +16549,7 @@ function parsearDtesXmlInv(txt) {
     out.push({ id: idDteInv(rutEmisor, tipo, folio), tipo, folio, fecha: valInv(id, 'FchEmis'), fchVenc: valInv(id, 'FchVenc'), rutEmisor, razonSocial: valInv(em, 'RznSoc') || valInv(em, 'RznSocEmisor'),
       giro: (valInv(em, 'GiroEmis') || valInv(em, 'GiroEmisor')).slice(0, 120), rutReceptor: normRutDte(valInv(re, 'RUTRecep')), razonSocialReceptor: valInv(re, 'RznSocRecep'),
       neto: Math.round(neto), exento: Math.round(exe), iva: Math.round(numInv(tot, 'IVA')), total: Math.round(numInv(tot, 'MntTotal')),
-      ajusteGlobal: factor !== 1 ? Math.round((factor - 1) * 10000) / 100 : 0, bruto, indTraslado: valInv(id, 'IndTraslado'), items, refs, xml });
+      ajusteGlobal: factor !== 1 ? Math.round((factor - 1) * 10000) / 100 : 0, bruto, indTraslado: valInv(id, 'IndTraslado'), pagoXml: pagoDeXmlInv(id), items, refs, xml });
   }
   return out;
 }
@@ -17551,6 +17551,7 @@ function bloquePagoInv(d) {
   const e = estadoPagoInv(d);
   const btn = (v, t, sel) => `<button class="btn-add" style="padding:6px 10px;${sel ? '' : 'background:var(--fondo);color:var(--negro)'}" onclick="dtePagoInv('${d.id}','${v}')">${t}</button>`;
   return `<div style="border:1px solid var(--borde);border-radius:10px;padding:10px;margin:10px 0"><div style="font-weight:700;font-size:13px;margin-bottom:6px">💰 Pago: <span style="color:${e.fg}">${e.t}</span></div>
+    ${htmlSugPagoXmlInv(d)}
     ${(d.pago === 'cuenta' || d.pago === 'caja') && d.pagada ? `<div style="font-size:12px;color:var(--acero);margin-bottom:6px;overflow-wrap:anywhere">${d.pagoFecha ? fmtFechaInv(d.pagoFecha) + ' · ' : ''}${textoFormaPagoInv({ forma: d.pagoForma, medio: d.pago, detalle: d.pagoDetalle, nro: d.pagoNro, chequeFecha: d.chequeFecha, formaOtro: d.formaOtro })}${d.pagadoPor ? ' · pagó ' + escA(d.pagadoPor) : ''}${d.pago === 'caja' ? (d.rendida ? ' · ✅ rendida' : ' · pendiente de rendir') : ''}${linkComprobanteInv(d, d.id, -1)}</div>` : ''}
     <div style="display:flex;gap:6px;flex-wrap:wrap">${btn('cuenta', '🏦 De la cuenta', d.pago === 'cuenta')}${btn('credito', '💳 A crédito', d.pago === 'credito')}${btn('caja', '💵 Caja chica', d.pago === 'caja')}${d.pago ? btn('', '↩ Sin definir', false) : ''}</div>
     ${d.pago === 'credito' ? `<div style="font-size:12px;margin-top:8px;line-height:1.6">Total ${pesoInv(d.total || 0)}${ncsDeFacturaInv(d).map(n => ` · nota de crédito N° ${escA(n.folio)} −${pesoInv(n.total)}`).join('')}${(d.abonos || []).length ? ` · abonado ${pesoInv(sumAbonosInv(d))}` : ''} · <strong>saldo ${pesoInv(saldoPagarInv(d))}</strong><br>Vence: ${d.vence ? fmtFechaInv(d.vence) : 'sin fecha'} · <a href="#" onclick="event.preventDefault();dteEditarVenceInv('${d.id}')">cambiar</a>
@@ -17600,11 +17601,164 @@ function avisosDteInv(d, enDetalle) {
   }
   if (d.tipo === 52) { const f = facturaDeGuiaInv(d); if (f) out.push(['#1D4ED8', `🔗 Facturada en la factura N° ${f.folio}${f.estado === 'ingresado' ? ' (ya ingresada a bodega)' : ''}`]); }
   if (DTE_NOTAS.includes(d.tipo) && (d.refs || []).length) out.push(['#1D4ED8', `🔗 Corrige: ${(d.refs || []).map(r => `${TIPOS_DTE_INV[Number(r.tipo)] ? abrevTipoDte(Number(r.tipo)) : 'Doc ' + escA(r.tipo)} N° ${escA(r.folio)}${r.razon ? ' (' + escA(r.razon) + ')' : ''}`).join(', ')}`]);
+  if (!enDetalle && d.iaRev && d.iaRev.resumen) out.push(['#6D28D9', `🤖 ${escA(d.iaRev.resumen)}${(d.iaRev.alertas || []).length ? ` · ⚠️ ${d.iaRev.alertas.length} alerta${d.iaRev.alertas.length === 1 ? '' : 's'}` : ''}`]);
+  if (!enDetalle && !d.pago && !d.anterior) { const sp = sugerenciaPagoXmlInv(d); if (sp) out.push(['#1D4ED8', `💡 El XML dice: ${escA(sp.txt)}`]); }
   if (d.sinXml) {
     out.push(['#B45309', `⏳ Falta el detalle (XML)${d.origen === 'rcv' ? ': está en el Registro de Compras del SII, pero el XML no llegó a la bandeja del SII que lee el robot' : ''}. ${siiDteConfig && siiDteConfig.configurado ? `<a href="#" onclick="event.preventDefault();dteReintentarXmlInv('${d.id}')">↻ Bajarlo del SII</a>` : `Si lo tienes en el correo, súbelo con 📂 Importar XML; si no, pídelo con 📨 Preguntar al proveedor${robotSiiInv && !robotSiiInv.pausado ? ` o <a href="#" onclick="event.preventDefault();buscarXmlFaltantesInv()">🔄 búscalo de nuevo en el SII</a>` : ''}.`}`]);
     if (enDetalle) try { const h = htmlPistasSinXmlInv(d); if (h) out.push(['#1D4ED8', h]); } catch (e) { console.warn('pistas', e); }
   }
   return out;
+}
+// ══ Forma de pago y vencimiento que trae el XML (JC, 19-12-2026: "en general dice si es pago contado o crédito y su vencimiento; lo debe revisar la app para sugerirlo") ══
+// FmaPago: 1 contado, 2 crédito, 3 sin costo · FchVenc · TermPagoDias/Glosa · MntPagos (calendario) · MedioPago · FchCancel
+const MEDIO_PAGO_DTE = { CH: 'cheque', CF: 'cheque a fecha', LT: 'letra', EF: 'efectivo', PE: 'transferencia o pago a cuenta corriente', TC: 'tarjeta', OT: 'otro medio' };
+function pagoDeXmlInv(idDoc) {
+  const dias = parseInt(valInv(idDoc, 'TermPagoDias'), 10);
+  return { forma: valInv(idDoc, 'FmaPago') || '', medio: valInv(idDoc, 'MedioPago') || '', dias: Number.isFinite(dias) ? dias : null, glosa: valInv(idDoc, 'TermPagoGlosa').slice(0, 80),
+    vence: valInv(idDoc, 'FchVenc') || '', cancel: valInv(idDoc, 'FchCancel') || '',
+    cuotas: tagsInv(idDoc, 'MntPagos').map(m => ({ fecha: valInv(m, 'FchPago'), monto: Math.round(numInv(m, 'MntPago')) })).filter(c => c.fecha).slice(0, 12) };
+}
+function sugerenciaPagoXmlInv(d) {
+  const p = d.pagoXml; if (!p || !esPagableDteInv(d)) return null;
+  const cu = p.cuotas || [];
+  const vence = parseVenceInv(p.vence) || (cu.length ? cu[cu.length - 1].fecha : '') || (p.dias > 0 && d.fecha ? sumarDiasInv(d.fecha, p.dias) : '');
+  if (p.forma === '2' || (!p.forma && vence)) return { forma: 'credito', vence, txt: `crédito${p.dias > 0 ? ` a ${p.dias} días` : p.glosa ? ` (${p.glosa})` : ''}${vence ? `, vence ${fmtFechaInv(vence)}` : ''}${cu.length > 1 ? ` (${cu.length} cuotas)` : ''}` };
+  if (p.forma === '1') return { forma: 'contado', sugiere: p.medio === 'EF' ? 'caja' : 'cuenta', txt: `contado${MEDIO_PAGO_DTE[p.medio] ? ' · ' + MEDIO_PAGO_DTE[p.medio] : ''}${p.cancel ? ` · pagada el ${fmtFechaInv(p.cancel)}` : ''}` };
+  if (p.forma === '3') return { forma: 'sincosto', txt: 'sin costo (entrega gratuita)' };
+  return null;
+}
+function htmlSugPagoXmlInv(d) {
+  const s = sugerenciaPagoXmlInv(d); if (!s) return '';
+  const caja = 'background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:6px 8px;font-size:12.5px;margin-bottom:8px;line-height:1.45';
+  if (d.pago) {
+    const choca = (s.forma === 'credito' && d.pago !== 'credito') || (s.forma === 'contado' && d.pago === 'credito');
+    const venceDistinto = s.forma === 'credito' && d.pago === 'credito' && s.vence && d.vence && s.vence !== d.vence;
+    return choca || venceDistinto ? `<div style="${caja};background:#FFFBEB;border-color:#FDE68A">⚠️ El XML dice <b>${escA(s.txt)}</b>${venceDistinto ? `, y aquí vence el ${fmtFechaInv(d.vence)}` : ''}. Revisa que esté bien.${venceDistinto ? ` <a href="#" onclick="event.preventDefault();dtePagoCreditoXmlInv('${d.id}','${s.vence}')">Usar ${fmtFechaInv(s.vence)}</a>` : ''}</div>` : '';
+  }
+  if (s.forma === 'credito') return `<div style="${caja}">💡 El XML dice: <b>${escA(s.txt)}</b> <button class="btn-add" style="padding:5px 10px;margin-left:4px" onclick="dtePagoCreditoXmlInv('${d.id}','${s.vence || ''}')">✓ Usar: a crédito${s.vence ? ', vence ' + fmtFechaInv(s.vence) : ''}</button></div>`;
+  if (s.forma === 'contado') return `<div style="${caja}">💡 El XML dice: <b>${escA(s.txt)}</b>. Elige con qué se pagó: <button class="btn-add" style="padding:5px 10px" onclick="dtePagoInv('${d.id}','${s.sugiere}')">${s.sugiere === 'caja' ? '💵 Caja chica' : '🏦 De la cuenta'}</button></div>`;
+  return `<div style="${caja}">💡 El XML dice: <b>${escA(s.txt)}</b>.</div>`;
+}
+window.dtePagoCreditoXmlInv = async function(id, vence) {
+  const v = /^\d{4}-\d{2}-\d{2}$/.test(vence || '') ? vence : '';
+  try { await updateDoc(doc(dbInv, 'dte_recibidos', id), { pago: 'credito', vence: v, pagoPor: currentUser || '', pagoTs: Date.now(), pagoDetalle: '', pagada: false, fechaPago: 0, pagadoPor: '', rendida: false });
+    toast(`✓ A crédito${v ? ', vence ' + fmtFechaInv(v) : ''}`, true); } catch (e) { toast('Error: ' + e.message, false); }
+};
+// Los documentos que llegaron antes de esto: se lee la forma de pago del XML guardado (una vez por documento)
+let pagoXmlLeyendoInv = false; const pagoXmlIntentadoInv = new Set();
+async function completarPagoXmlInv() {
+  if (pagoXmlLeyendoInv) return;
+  const c = dteRecibidosInv.filter(d => d.xmlId && d.pagoXml === undefined && esPagableDteInv(d) && !d.anterior && !pagoXmlIntentadoInv.has(d.id)).slice(0, 40);
+  if (!c.length) return; pagoXmlLeyendoInv = true;
+  try {
+    for (let i = 0; i < c.length; i += 5) await Promise.all(c.slice(i, i + 5).map(async d => {
+      pagoXmlIntentadoInv.add(d.id);
+      try { const sn = await getDoc(doc(dbInv, 'docs_fotos', d.xmlId)); const x = sn.exists() ? String(sn.data().data || '') : ''; const idd = tagInv(x, 'IdDoc');
+        await updateDoc(doc(dbInv, 'dte_recibidos', d.id), { pagoXml: idd ? pagoDeXmlInv(idd) : { forma: '' } }); } catch (e) { console.warn('pagoXml', d.id, e); }
+    }));
+  } finally { pagoXmlLeyendoInv = false; }
+}
+const creditoXmlPendienteInv = d => !d.pago && !d.anterior && (() => { const s = sugerenciaPagoXmlInv(d); return !!(s && s.forma === 'credito' && s.vence); })();
+window.aplicarCreditoXmlMasivoInv = async function() {
+  const l = dteRecibidosInv.filter(creditoXmlPendienteInv); if (!l.length) return;
+  if (!confirm(`¿Marcar ${l.length} documento${l.length === 1 ? '' : 's'} como a crédito, con el vencimiento que trae su XML?`)) return;
+  let n = 0;
+  for (const d of l) { const s = sugerenciaPagoXmlInv(d); try { await updateDoc(doc(dbInv, 'dte_recibidos', d.id), { pago: 'credito', vence: s.vence, pagoPor: currentUser || '', pagoTs: Date.now(), pagoDetalle: '', pagada: false, fechaPago: 0, pagadoPor: '', rendida: false }); n++; } catch (e) {} }
+  toast(`✓ ${n} documento${n === 1 ? '' : 's'} a crédito con su vencimiento`, true);
+};
+
+// ══ 🤖 Revisión con IA de facturas y guías (JC, 19-12-2026: "la app debe tener IA para revisar las facturas y guías") ══
+// La IA lee cada documento (detalle, forma de pago del XML, guías, historial del proveedor y plan de cuentas) y sugiere:
+// a qué corresponde, qué hacer (bodega o solo contabilidad), recepción, pago y vencimiento, cuenta contable y alertas.
+// Se guarda en el documento (iaRev) y se acepta con un toque.
+const QH_IA_DTE = { bodega: '📥 Ingresar a bodega', solo_contabilidad: '🧾 Solo contabilidad', por_recibir: '🚚 Por recibir (llega después)', dudoso: '❔ No está claro' };
+const PAGO_IA_DTE = { credito: '💳 A crédito', cuenta: '🏦 De la cuenta (contado)', caja: '💵 Caja chica', dudoso: '❔ No está claro' };
+function payloadRevisionDteInv(d) {
+  const invN = new Set((productosInv || []).map(p => normNom(p.nombre)).filter(n => n.length > 3));
+  const enInv = n => { const k = normNom(n); if (!k) return false; if (invN.has(k)) return true; for (const x of invN) if (x.length > 5 && (k.includes(x) || x.includes(k))) return true; return false; };
+  const prov = docsProvDteInv(d).filter(x => typeof x.tipo === 'number').sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || ''))).slice(0, 6)
+    .map(x => ({ tipo: abrevTipoDte(x.tipo), folio: x.folio, fecha: x.fecha, total: x.total, decidido: { pendientes: 'sin decidir', ingresado: 'ingresado a bodega', ignorado: 'solo contabilidad', notas: 'nota' }[grupoDteInv(x)] || grupoDteInv(x), cuenta: x.cuenta ? `${x.cuenta} ${x.cuentaNombre || ''}`.trim() : '', pago: x.pago || '', diasVence: x.vence && x.fecha ? Math.round((Date.parse(x.vence) - Date.parse(x.fecha)) / 864e5) : null, recepcion: x.recepcion || '', productos: (x.items || []).slice(0, 4).map(i => i.nombre) }));
+  let suman = []; try { if (d.sinXml) { const p = pistasSinXmlInv(d); suman = (p.guias || []).map(g => ({ folio: g.folio, fecha: g.fecha, total: g.total, productos: (g.items || []).slice(0, 5).map(i => i.nombre) })); } } catch (e) {}
+  return { id: d.id, tipo: abrevTipoDte(d.tipo) || String(d.tipo), folio: d.folio, fecha: d.fecha, proveedor: d.razonSocial || '', rut: d.rutEmisor, giro: d.giro || '', receptor: d.razonSocialReceptor || '',
+    neto: d.neto || 0, iva: d.iva || 0, exento: d.exento || 0, total: d.total || 0, sinXml: !!d.sinXml, pagoXml: d.pagoXml || null, fchVencXml: d.fchVenc || '',
+    referencias: (d.refs || []).slice(0, 8), detalle: (d.items || []).slice(0, 40).map(i => ({ nombre: i.nombre, cantidad: i.cantidad, unidad: i.unidad, precio: i.precio, monto: i.monto != null ? i.monto : i.montoItem, enInventario: enInv(i.nombre) })),
+    guiasAsociadas: esFacturaDteInv(d) ? guiasAsignadasInv(d).map(g => ({ folio: g.folio, fecha: g.fecha, total: g.total, estado: grupoDteInv(g), productos: (g.items || []).slice(0, 5).map(i => i.nombre) })) : [],
+    guiasQueSumanElMonto: suman, facturaDeEstaGuia: d.tipo === 52 ? (() => { const f = facturaDeGuiaInv(d); return f ? `N° ${f.folio}` : ''; })() : '',
+    yaDefinido: { queHacer: grupoDteInv(d) === 'pendientes' ? '' : grupoDteInv(d), recepcion: d.recepcion || '', pago: d.pago || '', vence: d.vence || '', cuenta: d.cuenta || '' },
+    historialProveedor: prov };
+}
+async function revisarDtesIaInv(ids, prog) {
+  if (!sesionPinIA) { sesionPinIA = (prompt('Ingresa tu PIN para usar la revisión con IA') || '').trim(); if (!sesionPinIA) return 0; }
+  const plan = (planCuentasInv || []).map(c => ({ c: c.c, n: c.n })), docs = ids.map(id => dteRecibidosInv.find(x => x.id === id)).filter(Boolean);
+  let n = 0;
+  for (let i = 0; i < docs.length; i += 6) {
+    const lote = docs.slice(i, i + 6); if (prog) prog(i, docs.length);
+    const resp = await fetch(URL_LECTOR_DOC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: currentUser, pin: sesionPinIA, modo: 'revisar_dte', documentos: lote.map(payloadRevisionDteInv), plan, hoy: hoyIsoInv() }) });
+    if (resp.status === 401) { sesionPinIA = ''; throw new Error('PIN no válido para la IA'); }
+    const j = await resp.json().catch(() => ({}));
+    if (!resp.ok || !j.ok) throw new Error(j.error || 'La IA no pudo revisar (' + resp.status + ')');
+    for (const r of j.documentos || []) {
+      if (!lote.some(x => x.id === r.id)) continue;
+      const cta = r.cuenta && cuentaPorCodInv(r.cuenta) ? String(r.cuenta) : '';
+      const rev = { ts: Date.now(), por: currentUser || '', resumen: String(r.resumen || '').slice(0, 240), queHacer: QH_IA_DTE[r.que_hacer] ? r.que_hacer : 'dudoso', queHacerMotivo: String(r.que_hacer_motivo || '').slice(0, 200),
+        recepcion: ['recibida', 'despacho', 'no_aplica'].includes(r.recepcion) ? r.recepcion : '', pago: PAGO_IA_DTE[r.pago] ? r.pago : 'dudoso', vence: /^\d{4}-\d{2}-\d{2}$/.test(r.vence || '') ? r.vence : '', pagoMotivo: String(r.pago_motivo || '').slice(0, 200),
+        cuenta: cta, cuentaMotivo: String(r.cuenta_motivo || '').slice(0, 200) + (r.cuenta && !cta ? ` (sugirió ${String(r.cuenta).slice(0, 20)}, que no está en el plan)` : ''), alertas: (r.alertas || []).map(a => String(a).slice(0, 200)).slice(0, 6), confianza: ['alta', 'media', 'baja'].includes(r.confianza) ? r.confianza : 'media' };
+      try { await updateDoc(doc(dbInv, 'dte_recibidos', r.id), { iaRev: rev }); n++; } catch (e) { console.warn('iaRev', e); }
+    }
+  }
+  if (prog) prog(docs.length, docs.length);
+  return n;
+}
+window.dteRevisarIaInv = async function(id) {
+  const b = document.getElementById('ia-rev-btn'); if (b) { b.disabled = true; b.textContent = '🤖 Revisando…'; }
+  try { const n = await revisarDtesIaInv([id]); if (n) toast('✓ Revisado por la IA', true); else if (b) { b.disabled = false; b.textContent = '🤖 Revisar con IA'; } }
+  catch (e) { toast('⚠️ ' + e.message, false); if (b) { b.disabled = false; b.textContent = '🤖 Revisar con IA'; } }
+};
+let revisandoIaListaInv = false;
+window.dteRevisarIaListaInv = async function() {
+  if (revisandoIaListaInv) return;
+  const ids = (dteOrdenVistaInv || []).map(id => dteRecibidosInv.find(x => x.id === id)).filter(d => d && typeof d.tipo === 'number' && !d.iaRev).slice(0, 40).map(d => d.id);
+  if (!ids.length) { toast('Todos los de esta lista ya tienen revisión de la IA', true); return; }
+  if (!confirm(`La IA va a revisar ${ids.length} documento${ids.length === 1 ? '' : 's'} de esta lista (unos segundos por cada 6). ¿Seguir?`)) return;
+  revisandoIaListaInv = true; const el = () => document.getElementById('ia-lista-est');
+  try { const n = await revisarDtesIaInv(ids, (i, t) => { const e = el(); if (e) e.textContent = `🤖 Revisando ${Math.min(i + 6, t)} de ${t}…`; });
+    toast(`✓ La IA revisó ${n} documento${n === 1 ? '' : 's'}: ábrelos para aceptar sus sugerencias`, true); }
+  catch (e) { toast('⚠️ ' + e.message, false); }
+  revisandoIaListaInv = false; const e = el(); if (e) e.textContent = '';
+};
+// Lo que la IA sugiere y todavía no está hecho (para "Aplicar lo sugerido")
+function pendientesIaDteInv(d) {
+  const r = d.iaRev; if (!r) return [];
+  const out = [], g = grupoDteInv(d), er = esFacturaDteInv(d) ? estadoRecepcionInv(d) : null;
+  if (g === 'pendientes' && r.queHacer === 'solo_contabilidad') out.push(['qh', () => dteMarcarInv(d.id, 'ignorado')]);
+  if (g === 'pendientes' && r.queHacer === 'por_recibir' && esFacturaDteInv(d)) out.push(['qh', () => dteEnviarPorRecibirInv(d.id)]);
+  if (er && er.k === '' && (r.recepcion === 'recibida' || r.recepcion === 'despacho') && !(r.queHacer === 'por_recibir' && g === 'pendientes')) out.push(['rec', () => dteRecepcionInv(d.id, r.recepcion)]);
+  if (!d.pago && esPagableDteInv(d) && r.pago === 'credito') out.push(['pago', () => dtePagoCreditoXmlInv(d.id, r.vence)]);
+  if (esCodificableDteInv(d) && !d.cuenta && r.cuenta) out.push(['cta', () => dteGuardarCuentaInv(d.id, r.cuenta)]);
+  return out;
+}
+window.dteAplicarIaInv = async function(id, solo) {
+  const d = dteRecibidosInv.find(x => x.id === id); if (!d) return;
+  const l = pendientesIaDteInv(d).filter(([k]) => !solo || k === solo);
+  for (const [, fn] of l) { try { await fn(); } catch (e) {} }
+};
+function htmlIaRevDteInv(d) {
+  const r = d.iaRev, caja = 'border:1px solid #DDD6FE;background:#F5F3FF;border-radius:10px;padding:8px 10px;margin:8px 0;font-size:12.5px;line-height:1.45';
+  if (!r) return `<div style="${caja};display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="flex:1 1 180px">🤖 La IA puede revisar este documento y sugerir qué hacer, el pago, la cuenta y si hay algo raro.</span><button class="btn-add" id="ia-rev-btn" style="padding:6px 10px;background:#7C3AED" onclick="dteRevisarIaInv('${d.id}')">🤖 Revisar con IA</button></div>`;
+  const g = grupoDteInv(d), er = esFacturaDteInv(d) ? estadoRecepcionInv(d) : null, pend = pendientesIaDteInv(d), tiene = k => pend.some(([x]) => x === k);
+  const ok = '<span style="color:var(--verde);font-weight:700">✓</span>';
+  const bt = (k, t) => `<button class="btn-add" style="padding:3px 8px;font-size:11.5px;background:#7C3AED" onclick="dteAplicarIaInv('${d.id}','${k}')">${t}</button>`;
+  const fila = (lab, val, mot, estado) => `<div style="margin-top:4px"><b>${lab}:</b> ${val} ${estado || ''}${mot ? `<div style="font-size:11.5px;color:var(--acero)">${escA(mot)}</div>` : ''}</div>`;
+  const L = [];
+  if (r.queHacer && d.tipo !== 52) L.push(fila('Qué hacer', QH_IA_DTE[r.queHacer] || r.queHacer, r.queHacerMotivo, g !== 'pendientes' ? ok : tiene('qh') ? bt('qh', 'Aplicar') : r.queHacer === 'bodega' ? `<button class="btn-add" style="padding:3px 8px;font-size:11.5px;background:#7C3AED" onclick="dteAccInv('dteAIngresoInv',1,'${d.id}')">Ir a ingresar</button>` : ''));
+  if (er && r.recepcion && r.recepcion !== 'no_aplica') L.push(fila('Recepción', r.recepcion === 'recibida' ? '✅ Llegó con la factura' : '🚚 Llega después con guías', '', er.k !== '' ? ok : tiene('rec') ? bt('rec', 'Aplicar') : ''));
+  if (esPagableDteInv(d) && r.pago && r.pago !== 'dudoso') L.push(fila('Pago', `${PAGO_IA_DTE[r.pago]}${r.vence ? ', vence ' + fmtFechaInv(r.vence) : ''}`, r.pagoMotivo, d.pago ? (d.pago === r.pago ? ok : '<span style="color:#B45309">(aquí está distinto)</span>') : tiene('pago') ? bt('pago', 'Aplicar') : `<button class="btn-add" style="padding:3px 8px;font-size:11.5px;background:#7C3AED" onclick="dtePagoInv('${d.id}','${r.pago}')">Registrar</button>`));
+  if (esCodificableDteInv(d) && r.cuenta) { const c = cuentaPorCodInv(r.cuenta); L.push(fila('Cuenta', `${escA(r.cuenta)} ${escA((c && c.n) || '')}`, r.cuentaMotivo, d.cuenta ? (String(d.cuenta) === r.cuenta ? ok : '<span style="color:#B45309">(aquí hay otra)</span>') : bt('cta', 'Aplicar'))); }
+  return `<div style="${caja}"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>🤖 Revisión de la IA</b><span style="font-size:11px;color:var(--acero)">confianza ${escA(r.confianza)} · ${haceTxtInv(r.ts)}</span></div>
+    <div style="margin-top:4px;font-size:13px">${escA(r.resumen)}</div>${L.join('')}
+    ${(r.alertas || []).length ? `<div style="margin-top:6px;color:#B45309">${r.alertas.map(a => '⚠️ ' + escA(a)).join('<br>')}</div>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">${pend.length > 1 ? `<button class="btn-add" style="padding:6px 10px;background:#7C3AED" onclick="dteAplicarIaInv('${d.id}')">✓ Aplicar lo sugerido (${pend.length})</button>` : ''}<button class="btn-add" id="ia-rev-btn" style="padding:6px 10px;background:var(--fondo);color:var(--negro)" onclick="dteRevisarIaInv('${d.id}')">↻ Revisar de nuevo</button></div>
+    <div style="font-size:11px;color:var(--acero);margin-top:4px">Son sugerencias: revisa antes de aplicar.</div></div>`;
 }
 // ══ Facturas sin XML (vienen del Registro de Compras del SII) ══
 // JC, 19-12-2026: "me llegan muchas facturas en la app que falta el XML, entonces no sé a qué corresponden".
@@ -24053,7 +24207,11 @@ function renderDteRecibidosInv(soloLista) {
   const cargandoTodo = q && !dteTodosInv;
   const avisoBusca = q ? `<div style="font-size:12px;color:var(--acero);margin:0 2px 6px">${cargandoTodo ? '⏳ Buscando también en los documentos antiguos…' : `🔎 ${lista.length} resultado${lista.length === 1 ? '' : 's'} en todos los grupos (${dteRecibidosInv.length} documentos en la app)`}</div>` : '';
   const vacioBusca = `<div class="empty" style="line-height:1.5">${cargandoTodo ? 'Buscando…' : `No está en la app.<br><span style="font-size:12px">Puede que el robot no la haya bajado (por ejemplo, si la factura es a nombre de otra empresa o el SII entregó más de 20 ese día). Búscala en el Registro de Compras del SII; si está ahí, súbela con 📂 Importar XML. Si es anterior a noviembre, búscala en Cuentas por pagar → 📚 Anteriores.</span>`}</div>`;
-  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
+  const nCredXml = !q && ['sindefinir', 'pendientes', 'pagar'].includes(filtroDteInv) ? dteRecibidosInv.filter(creditoXmlPendienteInv).length : 0;
+  const nSinIa = !q && ['sindefinir', 'pendientes', 'sinxml', 'consulta', 'revisar'].includes(filtroDteInv) ? lista.filter(d => typeof d.tipo === 'number' && !d.iaRev).length : 0;
+  const bannersIa = (nCredXml ? `<div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45">💡 <b>${nCredXml} documento${nCredXml === 1 ? '' : 's'}</b> sin forma de pago definida ${nCredXml === 1 ? 'trae' : 'traen'} en el XML que ${nCredXml === 1 ? 'es' : 'son'} a crédito, con su vencimiento. <button class="btn-add" style="padding:5px 10px;margin-top:4px" onclick="aplicarCreditoXmlMasivoInv()">✓ Aplicar a ${nCredXml === 1 ? 'ese' : 'los ' + nCredXml}</button></div>` : '')
+    + (nSinIa ? `<div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">🤖 La IA puede revisar ${nSinIa === 1 ? 'el documento' : `los ${Math.min(nSinIa, 40)} documentos`} de esta lista y sugerir qué hacer, el pago, la cuenta y avisar si hay algo raro. <span id="ia-lista-est" style="font-weight:700"></span></span><button class="btn-add" style="padding:6px 10px;background:#7C3AED" onclick="dteRevisarIaListaInv()">🤖 Revisar con IA</button></div>` : '');
+  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + bannersIa + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
     + (lista.length > tope ? `<button class="btn-add" style="width:100%;justify-content:center;margin-top:8px" onclick="dteVerMasDteInv()">Ver ${lista.length - tope} más</button>` : '');
   if (soloLista) { const l = document.getElementById('dte-lista'); if (l) { l.innerHTML = htmlLista; return; } }
   const chip = (f, t, n) => `<span class="cultivo-chip${filtroDteInv === f ? ' sel' : ''}" onclick="setFiltroDteInv('${f}')">${t}${n != null ? ` (${n})` : ''}</span>`;
@@ -24082,6 +24240,7 @@ function renderDteRecibidosInv(soloLista) {
     </div>
     <input type="text" id="dte-busca" placeholder="🔎 Buscar en todo: proveedor, RUT, N°, monto o producto" value="${escA(dteBuscarInv)}" oninput="buscarDteInv(this.value)" style="width:100%;box-sizing:border-box;margin-bottom:8px">
     <div id="dte-lista">${htmlLista}</div>`;
+  setTimeout(() => { try { completarPagoXmlInv(); } catch (e) {} }, 1500);
 }
 
 // ── Detalle ──
@@ -24098,6 +24257,7 @@ window.dteVerInv = function(id) {
     <div style="font-size:13px;margin:6px 0 10px;line-height:1.5"><strong>${escA(d.razonSocial || '')}</strong> · RUT ${rutFmtDte(d.rutEmisor)}${d.giro ? `<br><span style="color:var(--acero)">${escA(d.giro)}</span>` : ''}<br>Fecha ${fechaCortaDte(d.fecha)}${d.razonSocialReceptor ? ` · Para ${escA(d.razonSocialReceptor)} (${rutFmtDte(d.rutReceptor)})` : ''}</div>
     ${bloqueConsultaInv(d)}
     ${avisosDteInv(d, true).map(([c, t]) => `<div style="font-size:12px;color:${c};margin-bottom:4px">${t}</div>`).join('')}
+    ${typeof d.tipo === 'number' && !d.anterior ? htmlIaRevDteInv(d) : ''}
     ${(() => { const acc = accionesDteInv(d), f = faltaDteInv(d); return (f.length ? `<div style="font-size:13px;color:#B45309;font-weight:700;margin:6px 0">Falta: ${f.join(' · ')}${dejadaDteInv(d)}</div>` : `<div style="font-size:13px;color:var(--verde);font-weight:700;margin:6px 0">✓ Todo definido</div>`) + (acc.length ? `<div style="border:2px solid ${g === 'pendientes' ? 'var(--verde)' : 'var(--borde)'};border-radius:10px;padding:10px;margin:10px 0"><div style="font-weight:700;font-size:13px;margin-bottom:6px">${g === 'pendientes' ? '📥 ¿Qué hacemos con este documento?' : '⚙️ Acciones'}</div><div style="display:flex;gap:6px;flex-wrap:wrap">${acc.join('')}</div></div>` : ''); })()}
     ${bloqueCompraInv(d)}${bloqueRecepcionInv(d)}${bloquePagoInv(d)}${bloqueCuentaInv(d)}${bloqueRevisionInv(d)}
     ${filas ? `<div style="border-top:1px solid var(--borde)">${filas}</div>` : '<div class="empty">Sin detalle de productos</div>'}

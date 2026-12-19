@@ -532,6 +532,43 @@ const HERRAMIENTA_EQUIV = {
 const PROMPT_EQUIV = `Eres asesor técnico de compras de una empresa agrícola chilena (avellanos, cerezos, cultivos). Se pidió cotizar ciertos productos (agroquímicos, coadyuvantes, fertilizantes) y algunos proveedores ofrecieron otro nombre comercial. Para cada producto pedido indica su ingrediente activo y concentración, y para cada oferta llama UNA vez a la herramienta revisar_equivalencias diciendo si equivale al producto pedido al que fue asignada. Si la oferta corresponde claramente a OTRO de los productos pedidos (por ejemplo, el proveedor la puso en otro orden), indica ese item_id en corresponde_a y evalúa la equivalencia contra ese producto.
 ${REGLAS_EQUIV}`;
 
+// 📨 Contabilidad → Facturas y guías: la IA revisa los documentos recibidos y sugiere lo que falta completar
+// (JC, 19-12-2026: "la app debe tener IA para revisar las facturas y guías"; "en general [el XML] dice si es pago contado o crédito y su vencimiento")
+const HERRAMIENTA_REVISAR_DTE = {
+  name: 'revisar_documentos',
+  description: 'Entrega, para cada documento recibido, a qué corresponde y la sugerencia de lo que falta completar en la app.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      documentos: { type: 'array', items: { type: 'object', properties: {
+        id: { type: 'string', description: 'id del documento, tal como viene' },
+        resumen: { type: 'string', description: 'A qué corresponde, en una frase corta en español de Chile (ej. "Urea y superfosfato para el maíz, despachados con 2 guías")' },
+        que_hacer: { type: 'string', enum: ['bodega', 'solo_contabilidad', 'por_recibir', 'dudoso'], description: 'bodega = son productos que se guardan en bodega (agroquímicos, fertilizantes, semillas, repuestos, insumos); solo_contabilidad = servicios, arriendos, combustible cargado directo, fletes, consumos, honorarios, gastos generales; por_recibir = productos facturados que todavía no llegan (factura anticipada o con guías pendientes); dudoso = no se puede saber' },
+        que_hacer_motivo: { type: 'string' },
+        recepcion: { type: 'string', enum: ['recibida', 'despacho', 'no_aplica', 'dudoso'], description: 'Solo facturas de productos: recibida = llegó con la factura; despacho = llega después con guías; no_aplica = servicios' },
+        pago: { type: 'string', enum: ['credito', 'cuenta', 'caja', 'dudoso'], description: 'credito = queda por pagar con vencimiento; cuenta = pagada al contado desde la cuenta corriente (transferencia, tarjeta, cheque al día); caja = pagada en efectivo con caja chica' },
+        vence: { type: 'string', description: 'Solo si pago = credito: fecha de vencimiento AAAA-MM-DD (del XML; si no, fecha + plazo del XML; si no, el plazo habitual del proveedor)' },
+        pago_motivo: { type: 'string', description: 'De dónde sale (ej. "el XML dice crédito, vence 15-01-2027", "el proveedor siempre es a 30 días")' },
+        cuenta: { type: 'string', description: 'Código de la cuenta contable del plan de cuentas (solo códigos de la lista); vacío si no hay una clara' },
+        cuenta_motivo: { type: 'string' },
+        alertas: { type: 'array', items: { type: 'string' }, description: 'Cosas raras o a revisar, cortas: montos que no calzan, precio muy distinto al histórico, posible duplicado, IVA mal calculado, documento a nombre de otra empresa, vencimiento ya pasado, etc. Vacío si no hay' },
+        confianza: { type: 'string', enum: ['alta', 'media', 'baja'] },
+      }, required: ['id', 'resumen', 'que_hacer', 'pago', 'confianza'] } },
+    },
+    required: ['documentos'],
+  },
+};
+const PROMPT_REVISAR_DTE = `Eres el asistente contable de una empresa agrícola chilena (campo con cultivos anuales, frutales y avellanos). Revisas facturas y guías de despacho recibidas de proveedores y sugieres cómo registrarlas en la app de la empresa. Una persona acepta o corrige tus sugerencias.
+
+Para cada documento llama a la herramienta revisar_documentos (UNA vez, con todos los documentos):
+- resumen: a qué corresponde, en una frase corta y concreta (productos, servicio, para qué).
+- que_hacer: bodega si son productos que se guardan en bodega (mira el detalle y si los productos ya existen en el inventario: marca "en inventario"); solo_contabilidad si es servicio, arriendo, consumo, flete, combustible u otro gasto que no se guarda; por_recibir si son productos facturados que aún no llegan. Usa lo que se decidió antes con el mismo proveedor como guía fuerte.
+- recepcion: solo para facturas de productos. Si hay guías del proveedor asociadas o que suman el monto, o la factura cita guías, es "despacho"; si no, normalmente "recibida".
+- pago y vence: lo que diga el XML manda (FmaPago 1 = contado, 2 = crédito; FchVenc; plazo). Si el XML no lo dice, usa lo habitual del proveedor. Contado: cuenta (transferencia, tarjeta, cheque al día) o caja (efectivo, montos chicos de comercio local). Las guías de despacho no se pagan: pago = "dudoso" y sin vence.
+- cuenta: el código del plan de cuentas que corresponde; prefiere la que se usó antes con ese proveedor si calza con lo que se compró. Solo códigos de la lista. Las guías de despacho no llevan cuenta.
+- alertas: solo cosas concretas que alguien debería revisar.
+- Si el documento no tiene detalle (sin XML), dilo en el resumen y apóyate en el historial del proveedor y en las guías que suman el monto; baja la confianza.
+- Sé breve. Formatos chilenos: punto de miles, coma decimal.`;
 // 📋 Inventario: ficha técnica o ficha de costo de un cultivo (JC, 18-12-2026: "me mandaron la ficha de costo donde salen los productos,
 // y me gustaría saber qué productos tengo en el inventario", "revisar los ingredientes activos… y ver equivalencias con lo que tengo";
 // "las fichas vienen divididas por fungicida, insecticida, con criterios distintos a los míos: lo importante es el ingrediente activo o el nombre comercial")
@@ -727,6 +764,28 @@ export default async function handler(request) {
       msgs = [...msgs, { role: 'assistant', content: d8.content || [] }, { role: 'user', content: 'Registra lo cotizado llamando a la herramienta registrar_cotizacion.' }];
     }
     return json({ error: 'No se pudo leer la cotización' }, 502);
+  }
+  if (body.modo === 'revisar_dte') {
+    const docs = (Array.isArray(body.documentos) ? body.documentos : []).slice(0, 10);
+    if (!docs.length) return json({ error: 'No hay documentos para revisar' }, 400);
+    const recorta = (v, n) => { const t = JSON.stringify(v == null ? null : v); return t.length > n ? t.slice(0, n) + '…' : t; };
+    const plan = (Array.isArray(body.plan) ? body.plan : []).slice(0, 500).map(c => `${String((c && c.c) || '').slice(0, 20)} ${String((c && c.n) || '').slice(0, 70)}`).join('\n').slice(0, 16000);
+    const texto = PROMPT_REVISAR_DTE + '\n\nHoy: ' + String(body.hoy || '').slice(0, 10) + '\nEmpresa receptora: ' + String(body.empresa || '').slice(0, 120)
+      + '\n\nPlan de cuentas (código nombre):\n' + (plan || '(no cargado: deja cuenta vacía)')
+      + '\n\nDocumentos (JSON):\n' + docs.map(d => recorta(d, 9000)).join('\n\n');
+    let msgs = [{ role: 'user', content: [{ type: 'text', text: texto }] }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r12;
+      try {
+        r12 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 12000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_REVISAR_DTE], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r12.ok) { let d = ''; try { const e = await r12.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r12.status + ')' + d }, 502); }
+      const d12 = await r12.json(), u12 = (d12.content || []).find(b => b.type === 'tool_use' && b.name === 'revisar_documentos');
+      if (u12) return json({ ok: true, documentos: (u12.input && u12.input.documentos) || [] });
+      msgs = [...msgs, { role: 'assistant', content: d12.content || [] }, { role: 'user', content: 'Entrega la revisión llamando a la herramienta revisar_documentos.' }];
+    }
+    return json({ error: 'No se pudo revisar' }, 502);
   }
   if (body.modo === 'ficha') {
     const docs = Array.isArray(body.documentos) ? body.documentos : [], texto = String(body.texto || '').trim().slice(0, 30000);
