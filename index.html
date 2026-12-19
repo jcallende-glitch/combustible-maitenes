@@ -22122,6 +22122,146 @@ window.merClaudeNotasInv = async function() {
   try { await setDoc(doc(dbInv, 'flujo_caja', '_claude_mercados'), { notas: v, ts: Date.now(), por: currentUser || '' }, { merge: true }); flujoClaudeMerInv = { ...flujoClaudeMerInv, notas: v, ts: Date.now() }; toast('✓ Conclusiones guardadas: van en el próximo informe', true); }
   catch (e) { toast('No se pudieron guardar: ' + e.message, false); }
 };
+// ══ 📋 Inventario → Revisar una ficha técnica o de costo con IA: qué productos de la ficha tengo (mismo producto, equivalente por ingrediente activo) y cuáles faltan ══
+// JC, 18-12-2026: "me mandaron la ficha de costo… me gustaría saber qué productos tengo en el inventario"; "revisar los ingredientes activos y ver equivalencias con lo que tengo";
+// "las fichas vienen divididas por fungicida, insecticida, con criterios distintos a los míos: lo importante es el ingrediente activo o el nombre comercial".
+let fichaArchInv = [], fichaResInv = null;
+const REL_FICHA = {
+  mismo: { ic: '✅', t: 'Lo tienes', c: 'var(--verde)', bg: '#ECF1E8' },
+  equivalente: { ic: '🔁', t: 'Equivalente', c: '#1D4ED8', bg: '#EFF6FF' },
+  distinta_concentracion: { ic: '⚖️', t: 'Otra concentración', c: '#B45309', bg: '#FFFBEB' },
+  parcial: { ic: '◐', t: 'Comparte ingrediente', c: '#6B21A8', bg: '#FAF5FF' },
+  falta: { ic: '❌', t: 'No lo tienes', c: '#B91C1C', bg: '#FDECEC' },
+};
+const fmtFichaInv = (n, d = 2) => n == null || !isFinite(n) ? '' : Number(n).toLocaleString('es-CL', { maximumFractionDigits: d });
+// Ingrediente activo (o ley, en fertilizantes) que la app conoce de un producto del inventario
+function iaInventarioFichaInv(p) {
+  if (p.ingredienteActivo) return p.ingredienteActivo;
+  if (p.ley && typeof p.ley === 'object') { const l = Object.entries(p.ley).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${k} ${v}%`); if (l.length) return 'fertilizante, ley: ' + l.join(', '); }
+  try { const c = composDeNombreCotInv(p.nombre); if (c && c.ia) return c.ia + (c.conc ? ' ' + c.conc : ''); } catch (e) {}
+  return '';
+}
+const stockTxtFichaInv = p => { const t = stockTotalInv(p), por = BODEGAS_INV.map(b => [b, stockInv(p, b)]).filter(([, v]) => v > 0); return `${fmtFichaInv(t)} ${p.unidad || ''}`.trim() + (por.length > 1 ? ` (${por.map(([b, v]) => `${b.replace(/^Bodega /, '')} ${fmtFichaInv(v)}`).join(' · ')})` : por.length === 1 ? ` en ${por[0][0]}` : ''); };
+window.abrirFichaInv = function() {
+  fichaArchInv = [];
+  modalElegirDteInv('📋 Revisar una ficha técnica o de costo', 'Sube la ficha (PDF o fotos) o pega su texto. La IA la lee completa, saca los ingredientes activos de cada producto y busca en tu inventario lo que tienes: el mismo producto o un equivalente, sin importar cómo lo agrupe la ficha.', [`
+    <label class="btn" style="width:100%;justify-content:center;cursor:pointer;margin-bottom:6px">📎 Elegir PDF o fotos<input type="file" accept="application/pdf,image/*" multiple style="display:none" onchange="fichaArchivosInv(this)"></label>
+    <div id="ficha-archs" style="font-size:12px;color:var(--acero);margin-bottom:6px"></div>
+    <textarea id="ficha-txt" rows="4" placeholder="…o pega aquí el texto de la ficha (por ejemplo, copiado de un correo o un Excel)" style="width:100%;box-sizing:border-box;font-size:13px;padding:8px;border:1px solid var(--borde);border-radius:8px"></textarea>
+    <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin:8px 0;text-transform:none;font-weight:400"><input type="checkbox" id="ficha-con-stock" checked style="width:18px;height:18px"> Comparar solo con productos que tienen stock</label>
+    <button class="btn btn-verde" id="ficha-btn" style="width:100%;justify-content:center" onclick="fichaRevisarInv()">🤖 Revisar con IA</button>
+    <div id="ficha-est" style="font-size:12.5px;margin-top:8px"></div>
+    ${(() => { try { const u = JSON.parse(localStorage.getItem('fichaUltimaInv') || 'null'); return u && u.ficha ? `<button class="btn" style="width:100%;justify-content:center;margin-top:8px" onclick="fichaVerUltimaInv()">🕘 Ver la última revisada (${escA(u.ficha.titulo || u.ficha.cultivo || 'ficha')}, ${new Date(u.ts).toLocaleDateString('es-CL')})</button>` : ''; } catch (e) { return ''; } })()}`]);
+};
+window.fichaArchivosInv = function(inp) {
+  fichaArchInv = [...fichaArchInv, ...Array.from(inp.files || [])].slice(0, 6);
+  const el = document.getElementById('ficha-archs'); if (el) el.innerHTML = fichaArchInv.map(f => `📄 ${escA(f.name)} <span style="color:var(--acero)">(${Math.round(f.size / 1024)} KB)</span>`).join('<br>');
+};
+window.fichaRevisarInv = async function() {
+  const est = document.getElementById('ficha-est'), btn = document.getElementById('ficha-btn');
+  const texto = ((document.getElementById('ficha-txt') || {}).value || '').trim(), conStock = !!(document.getElementById('ficha-con-stock') || {}).checked;
+  if (!texto && !fichaArchInv.length) { est.innerHTML = '<span style="color:#B45309">Sube la ficha o pega su texto.</span>'; return; }
+  const prods = (productosInv || []).filter(p => p.nombre && (!conStock || stockTotalInv(p) > 0));
+  if (!prods.length) { est.innerHTML = '<span style="color:#B45309">No hay productos en el inventario para comparar' + (conStock ? ' con stock' : '') + '.</span>'; return; }
+  try {
+    if (!sesionPinIA) { sesionPinIA = (prompt('Ingresa tu PIN para usar la lectura con IA') || '').trim(); if (!sesionPinIA) return; }
+    if (btn) { btn.disabled = true; btn.textContent = '🤖 Leyendo la ficha…'; }
+    est.innerHTML = `<span style="color:var(--acero)">Leyendo la ficha y comparando con ${prods.length} productos del inventario… (puede tardar hasta un minuto)</span>`;
+    const urls = [];
+    for (const f of fichaArchInv) { const b = f.type.startsWith('image/') ? await comprimirImagen(f) : f; urls.push(await new Promise((ok, no) => { const rd = new FileReader(); rd.onload = () => ok(rd.result); rd.onerror = () => no(new Error('No se pudo leer ' + f.name)); rd.readAsDataURL(b); })); }
+    const mapa = {}, inventario = prods.map((p, i) => { const id = 'i' + (i + 1); mapa[id] = p.id; return { id, nombre: p.nombre, ia: iaInventarioFichaInv(p), unidad: p.unidad || '', stock: stockTotalInv(p) }; });
+    const resp = await fetch(URL_LECTOR_DOC, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: currentUser, pin: sesionPinIA, modo: 'ficha', texto, documentos: urls, inventario, hoy: hoyIsoInv() }) });
+    if (resp.status === 401) { sesionPinIA = ''; throw new Error('PIN no válido para la lectura con IA'); }
+    const j = await resp.json().catch(() => ({}));
+    if (!resp.ok || !j.ficha) throw new Error(j.error || (resp.status === 504 || resp.status === 502 ? 'la lectura tardó demasiado: prueba con menos páginas o pega solo la parte de los productos' : 'No se pudo leer la ficha (' + resp.status + ')'));
+    fichaResInv = { ficha: j.ficha, mapa, ts: Date.now(), conStock, cortada: !!j.cortada };
+    try { localStorage.setItem('fichaUltimaInv', JSON.stringify(fichaResInv)); } catch (e) {}
+    renderFichaResInv();
+  } catch (e) { if (est) est.innerHTML = `<span style="color:#B91C1C">⚠️ ${escA(e.message)}</span>`; if (btn) { btn.disabled = false; btn.textContent = '🤖 Revisar con IA'; } }
+};
+window.fichaVerUltimaInv = function() { try { fichaResInv = JSON.parse(localStorage.getItem('fichaUltimaInv') || 'null'); } catch (e) { fichaResInv = null; } if (fichaResInv) renderFichaResInv(); };
+// Une lo que dijo la IA con el inventario de hoy (stock actual) y agrega coincidencias exactas de nombre que la IA haya pasado por alto
+function analisisFichaInv() {
+  const R = fichaResInv, F = R.ficha || {}, ha = Number(R.ha != null ? R.ha : (F.por_hectarea ? (F.superficie_ha > 0 && F.superficie_ha !== 1 ? F.superficie_ha : 1) : 1)) || 1;
+  const porId = Object.fromEntries((productosInv || []).map(p => [p.id, p]));
+  const filas = (F.productos || []).map((x, k) => {
+    const vistos = new Set(), m = [];
+    (x.en_inventario || []).forEach(e => { const pid = R.mapa[e.id], p = pid && porId[pid]; if (!p || vistos.has(p.id)) return; vistos.add(p.id); m.push({ p, rel: REL_FICHA[e.relacion] ? e.relacion : 'parcial', factor: Number(e.factor) > 0 ? Number(e.factor) : null, exp: e.explicacion || '' }); });
+    if (x.nombre_comercial) (productosInv || []).forEach(p => { if (!vistos.has(p.id) && (!R.conStock || stockTotalInv(p) > 0) && coincideNombreCotInv(x.nombre_comercial, p.nombre)) { vistos.add(p.id); m.unshift({ p, rel: 'mismo', factor: null, exp: 'Mismo nombre comercial' }); } });
+    const orden = ['mismo', 'equivalente', 'distinta_concentracion', 'parcial']; m.sort((a, b) => orden.indexOf(a.rel) - orden.indexOf(b.rel));
+    const necesita = x.cantidad_total > 0 ? x.cantidad_total * (F.por_hectarea ? ha : 1) : null;
+    const uMismo = (p, u) => { const a = String(p.unidad || '').toLowerCase().replace(/s$/, ''), b = String(u || '').toLowerCase().replace(/s$/, ''); return !!a && (a === b || (/^(l|lt|litro)$/.test(a) && /^(l|lt|litro)$/.test(b)) || (/^(kg|kilo)$/.test(a) && /^(kg|kilo)$/.test(b))); };
+    // ¿Alcanza? Suma el stock de los que sirven (mismo, equivalente, y otra concentración con su factor), en la unidad de la ficha
+    let cubre = null;
+    if (necesita && x.unidad) { const sirven = m.filter(y => (y.rel === 'mismo' || y.rel === 'equivalente' || (y.rel === 'distinta_concentracion' && y.factor)) && uMismo(y.p, x.unidad));
+      if (sirven.length) cubre = sirven.reduce((a, y) => a + stockTotalInv(y.p) / (y.rel === 'distinta_concentracion' ? y.factor : 1), 0); }
+    const conStock = m.filter(y => stockTotalInv(y.p) > 0), mejor = conStock[0] || m[0];
+    const estado = !m.length || !conStock.length ? 'falta' : mejor.rel;
+    return { k, x, m, necesita, cubre, estado };
+  });
+  return { F, ha, filas };
+}
+function renderFichaResInv() {
+  const { F, ha, filas } = analisisFichaInv(), cuenta = k => filas.filter(f => f.estado === k).length;
+  const chip = (k, n) => n ? `<span style="display:inline-block;background:${REL_FICHA[k].bg};color:${REL_FICHA[k].c};border-radius:12px;padding:3px 10px;font-size:12px;font-weight:700;margin:2px 4px 2px 0">${REL_FICHA[k].ic} ${n} ${{ mismo: 'los tienes', equivalente: 'con equivalente', distinta_concentracion: 'otra concentración', parcial: 'parcial', falta: 'faltan' }[k]}</span>` : '';
+  const secciones = [...new Set(filas.map(f => f.x.seccion || 'Productos'))];
+  const tarjeta = f => { const x = f.x, R = REL_FICHA[f.estado], dosis = x.dosis != null ? `${fmtFichaInv(x.dosis)} ${x.unidad_dosis || ''}`.trim() + (x.aplicaciones > 1 ? ` × ${fmtFichaInv(x.aplicaciones, 0)} aplic.` : '') : '';
+    const nec = f.necesita ? `${F.por_hectarea ? 'Necesitas' : 'La ficha usa'} ${fmtFichaInv(f.necesita)} ${x.unidad || ''}${F.por_hectarea ? ` para ${fmtFichaInv(ha)} ha` : ''}` : '';
+    const alc = f.necesita && f.cubre != null ? (f.cubre >= f.necesita ? ` · <b style="color:var(--verde)">alcanza ✓</b>` : ` · <b style="color:#B91C1C">faltan ${fmtFichaInv(f.necesita - f.cubre)} ${escA(x.unidad || '')}</b>`) : '';
+    return `<div style="border:1px solid var(--borde);border-left:4px solid ${R.c};border-radius:8px;padding:8px 10px;margin-bottom:8px;background:var(--blanco)">
+      <div style="display:flex;justify-content:space-between;gap:4px 8px;align-items:flex-start;flex-wrap:wrap"><div style="min-width:0;flex:1 1 170px"><b style="overflow-wrap:anywhere">${escA(x.nombre_comercial || x.ingrediente_activo || 'Producto')}</b>
+        <div style="font-size:12px;color:var(--acero);overflow-wrap:anywhere">${x.nombre_comercial ? '🧪 ' + escA(x.ingrediente_activo || '–') : 'solo ingrediente activo'}${x.concentracion ? ' · ' + escA(x.concentracion) : ''}${x.nombre_comercial && x.ia_de_ficha === false ? ' <span title="La ficha no lo traía: lo agregó la IA">(según la IA)</span>' : ''}</div></div>
+        <span style="white-space:nowrap;font-size:11.5px;font-weight:700;color:${R.c};background:${R.bg};border-radius:10px;padding:2px 8px">${R.ic} ${R.t}</span></div>
+      ${dosis || x.momento || nec ? `<div style="font-size:12px;margin-top:3px">${[dosis && 'Dosis ' + escA(dosis), x.momento && escA(x.momento)].filter(Boolean).join(' · ')}${nec ? `<div>${escA(nec)}${alc}</div>` : ''}</div>` : ''}
+      ${f.m.length ? `<div style="margin-top:6px">${f.m.map(y => { const r = REL_FICHA[y.rel], st = stockTotalInv(y.p);
+        return `<div style="font-size:12.5px;padding:4px 0;border-top:1px dashed var(--borde)"><span style="color:${r.c};font-weight:700">${r.ic} ${{ mismo: 'Mismo', equivalente: 'Equivalente', distinta_concentracion: 'Otra concentración', parcial: 'Comparte ingrediente' }[y.rel]}:</span> <b>${escA(y.p.nombre)}</b> — ${st > 0 ? `stock <b>${escA(stockTxtFichaInv(y.p))}</b>` : '<span style="color:#B91C1C">sin stock</span>'}${y.factor ? ` · <span title="litros o kilos de este que reemplazan 1 del de la ficha">factor ${fmtFichaInv(y.factor)}</span>` : ''}
+          ${y.exp ? `<div style="font-size:11.5px;color:var(--acero)">${escA(y.exp)}</div>` : ''}</div>`; }).join('')}</div>` : ''}
+      ${x.texto_original ? `<details style="margin-top:4px"><summary style="cursor:pointer;font-size:11px;color:var(--acero)">Línea de la ficha</summary><div style="font-size:11.5px;color:var(--acero);white-space:pre-wrap">${escA(x.texto_original)}</div></details>` : ''}</div>`; };
+  const faltan = filas.filter(f => f.estado === 'falta');
+  modalElegirDteInv(`📋 ${escA(F.titulo || 'Ficha revisada')}`, [F.cultivo && '🌱 ' + escA(F.cultivo), F.empresa && escA(F.empresa), `${filas.length} productos`, fichaResInv.conStock ? 'comparada con lo que tiene stock' : 'comparada con todo el inventario'].filter(Boolean).join(' · '), [`
+    ${fichaResInv.cortada ? '<div style="background:#FEF3C7;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px">La ficha era muy larga y la lectura pudo quedar incompleta: revisa que estén todos los productos.</div>' : ''}
+    <div style="margin-bottom:6px">${chip('mismo', cuenta('mismo'))}${chip('equivalente', cuenta('equivalente'))}${chip('distinta_concentracion', cuenta('distinta_concentracion'))}${chip('parcial', cuenta('parcial'))}${chip('falta', cuenta('falta'))}</div>
+    ${F.por_hectarea ? `<div style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin:6px 0 10px"><span>La ficha es por hectárea. Hectáreas a sembrar:</span><input type="number" min="0" step="0.1" value="${ha}" style="width:80px;padding:6px;font-size:14px" onchange="fichaHaInv(this.value)"></div>` : ''}
+    ${F.nota ? `<div style="font-size:12px;color:var(--acero);margin-bottom:8px">💬 ${escA(F.nota)}</div>` : ''}
+    ${secciones.map(sec => `<div style="font-size:13px;font-weight:800;margin:10px 0 6px;text-transform:uppercase;letter-spacing:.03em;color:var(--acero)">${escA(sec)}</div>${filas.filter(f => (f.x.seccion || 'Productos') === sec).map(tarjeta).join('')}`).join('')}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn btn-verde" style="flex:1 1 140px;justify-content:center" onclick="fichaCopiarInv()">📋 Copiar resumen</button>
+      ${faltan.length && esAdminPleno() ? `<button class="btn" style="flex:1 1 140px;justify-content:center" onclick="fichaCotizarInv()">🛒 Cotizar los ${faltan.length} que faltan</button>` : ''}
+      <button class="btn" style="flex:1 1 140px;justify-content:center" onclick="abrirFichaInv()">🔄 Revisar otra ficha</button></div>
+    <div style="font-size:11px;color:var(--acero);margin-top:8px">La IA puede equivocarse con las equivalencias: revisa la etiqueta (ingrediente activo, concentración y registro para el cultivo) antes de reemplazar un producto.</div>`]);
+}
+window.fichaHaInv = function(v) { if (!fichaResInv) return; fichaResInv.ha = Math.max(0, Number(String(v).replace(',', '.')) || 0); try { localStorage.setItem('fichaUltimaInv', JSON.stringify(fichaResInv)); } catch (e) {} renderFichaResInv(); };
+function textoFichaInv() {
+  const { F, ha, filas } = analisisFichaInv(), L = [];
+  L.push(`📋 ${F.titulo || 'Ficha revisada'}${F.cultivo ? ' · ' + F.cultivo : ''}${F.empresa ? ' · ' + F.empresa : ''}`, `Revisada contra el inventario el ${new Date(fichaResInv.ts).toLocaleDateString('es-CL')}${F.por_hectarea ? ` · cantidades para ${fmtFichaInv(ha)} ha` : ''}`, '');
+  filas.forEach(f => { const x = f.x, R = REL_FICHA[f.estado];
+    L.push(`${R.ic} ${x.nombre_comercial || x.ingrediente_activo}${x.nombre_comercial ? ` (${x.ingrediente_activo || '?'}${x.concentracion ? ' ' + x.concentracion : ''})` : ''}${x.dosis != null ? ` · dosis ${fmtFichaInv(x.dosis)} ${x.unidad_dosis || ''}` : ''}${f.necesita ? ` · necesita ${fmtFichaInv(f.necesita)} ${x.unidad || ''}` : ''}${f.necesita && f.cubre != null ? (f.cubre >= f.necesita ? ' · alcanza' : ` · faltan ${fmtFichaInv(f.necesita - f.cubre)} ${x.unidad || ''}`) : ''}`);
+    f.m.forEach(y => L.push(`   - ${{ mismo: 'mismo', equivalente: 'equivalente', distinta_concentracion: 'otra concentración', parcial: 'comparte ingrediente' }[y.rel]}: ${y.p.nombre} — stock ${stockTxtFichaInv(y.p)}${y.factor ? ` (factor ${fmtFichaInv(y.factor)})` : ''}`)); });
+  return L.join('\n');
+}
+window.fichaCopiarInv = async function() {
+  const t = textoFichaInv();
+  try { await navigator.clipboard.writeText(t); toast('✓ Resumen copiado', true); return; } catch (e) {}
+  try { const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;top:0;opacity:0'; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); toast('✓ Resumen copiado', true); } catch (e) { toast('No se pudo copiar', false); }
+};
+// Lleva los que faltan a una cotización nueva (con nombre, ingrediente activo y la cantidad que pide la ficha)
+window.fichaCotizarInv = function() {
+  const { F, filas } = analisisFichaInv(), faltan = filas.filter(f => f.estado === 'falta'); if (!faltan.length) return;
+  const dlg = document.getElementById('dte-elegir'); if (dlg) dlg.remove();
+  abrirSeccion('cotizaciones');
+  setTimeout(() => {
+    try {
+      cotNuevaInv(); const D = cotizDocInv, r0 = (D.razones || [])[0];
+      D.titulo = (F.cultivo ? F.cultivo + ' · ' : '') + 'productos de la ficha';
+      D.items = faltan.map(f => { const it = itemNuevoCotInv(), x = f.x; it.nombre = x.nombre_comercial || ''; it.ia = [x.ingrediente_activo, x.concentracion].filter(Boolean).join(' '); it.conIa = !!it.ia; it.equiv = true;
+        if (x.dosis != null && COT_DOSIS_U.includes(x.unidad_dosis)) it.dosis = { v: x.dosis, u: x.unidad_dosis };
+        const u = /^(l|lt|litro)/i.test(x.unidad || '') ? 'L' : /^(kg|kilo)/i.test(x.unidad || '') ? 'kg' : COT_CANT_U.includes(x.unidad) ? x.unidad : 'L'; it.unidad = u;
+        if (r0 && f.necesita) it.rs = { [r0.id]: { cant: Math.ceil(f.necesita * 100) / 100 } };
+        return it; });
+      renderCotizInv(); toast(`🛒 Cotización nueva con ${faltan.length} productos: revisa cantidades y razón social`, true);
+    } catch (e) { toast('No se pudo armar la cotización: ' + e.message, false); }
+  }, 400);
+};
 // ══ 📋 Cotizaciones: lo que se quiere cotizar (nombre comercial y/o ingrediente activo, dosis, cantidad por razón social y fecha de pago) → PDF para los grupos de WhatsApp de cada proveedor ══
 let cotizEnvioMsgInv = '';
 let cotizListaInv = [], cotizCfgInv = null, cotizSubInv = false, cotizEditIdInv = null, cotizDocInv = null, cotizGuardarTInv = null, cotizPdfInv = null, cotizVistaInv = 'lista', cotizPrecioQInv = '';
@@ -26125,6 +26265,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
             <input type="checkbox" id="inv-check-avisaje" onchange="toggleSoloAvisajeInv()"> 🐝 Requieren avisaje
           </label>
           <button class="btn btn-secondary" id="inv-btn-vista" onclick="toggleVistaInv()">🔬 Agrupar por ingrediente activo</button>
+          <button class="btn btn-secondary" style="width:auto;background:#F5F3FF" onclick="abrirFichaInv()">📋 Revisar ficha de costo</button>
           <button class="btn btn-secondary solo-admin-inv" style="width:auto" onclick="abrirImportarCsvInv()">📄 Importar CSV</button>
           <button class="btn btn-secondary" style="width:auto" onclick="abrirDevolucionInv()">↩️ Devolución</button>
           <button class="btn btn-secondary" style="width:auto" onclick="abrirTraspasoInv()">🔁 Traspaso entre bodegas</button>

@@ -532,6 +532,54 @@ const HERRAMIENTA_EQUIV = {
 const PROMPT_EQUIV = `Eres asesor técnico de compras de una empresa agrícola chilena (avellanos, cerezos, cultivos). Se pidió cotizar ciertos productos (agroquímicos, coadyuvantes, fertilizantes) y algunos proveedores ofrecieron otro nombre comercial. Para cada producto pedido indica su ingrediente activo y concentración, y para cada oferta llama UNA vez a la herramienta revisar_equivalencias diciendo si equivale al producto pedido al que fue asignada. Si la oferta corresponde claramente a OTRO de los productos pedidos (por ejemplo, el proveedor la puso en otro orden), indica ese item_id en corresponde_a y evalúa la equivalencia contra ese producto.
 ${REGLAS_EQUIV}`;
 
+// 📋 Inventario: ficha técnica o ficha de costo de un cultivo (JC, 18-12-2026: "me mandaron la ficha de costo donde salen los productos,
+// y me gustaría saber qué productos tengo en el inventario", "revisar los ingredientes activos… y ver equivalencias con lo que tengo";
+// "las fichas vienen divididas por fungicida, insecticida, con criterios distintos a los míos: lo importante es el ingrediente activo o el nombre comercial")
+const HERRAMIENTA_FICHA = {
+  name: 'registrar_ficha',
+  description: 'Registra los productos (insumos) de una ficha técnica o ficha de costo y con qué productos del inventario se corresponde cada uno.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      titulo: { type: 'string', description: 'Título o tipo de documento, ej. "Ficha de costo poroto verde 2026-27"' },
+      cultivo: { type: 'string', description: 'Cultivo, si lo dice' },
+      superficie_ha: { type: 'number', description: 'Hectáreas a las que corresponde la ficha, si lo dice (si es por hectárea, 1)' },
+      por_hectarea: { type: 'boolean', description: 'true si las cantidades de la ficha son por hectárea' },
+      empresa: { type: 'string', description: 'Quién emite la ficha (empresa, agroindustria, asesor), si lo dice' },
+      nota: { type: 'string', description: 'Comentario corto útil para el agricultor (ej. que faltan dosis, que hay productos sin nombre comercial)' },
+      productos: { type: 'array', items: { type: 'object', properties: {
+        seccion: { type: 'string', description: 'Sección o grupo como viene en la ficha (ej. "Fungicidas", "Herbicidas", "Fertilización", "Semilla", "Coadyuvantes")' },
+        nombre_comercial: { type: 'string', description: 'Nombre comercial tal como viene; vacío si solo da el ingrediente activo' },
+        ingrediente_activo: { type: 'string', description: 'Ingrediente(s) activo(s): el de la ficha o, si no lo trae, el que sabes del producto registrado en Chile (SAG). Para fertilizantes, la composición (ej. "urea 46% N")' },
+        concentracion: { type: 'string', description: 'Concentración o ley, ej. "250 g/L", "46% N"; vacío si no se sabe' },
+        ia_de_ficha: { type: 'boolean', description: 'true si el ingrediente activo viene escrito en la ficha; false si lo agregaste tú' },
+        dosis: { type: 'number' }, unidad_dosis: { type: 'string', description: 'ej. "L/ha", "kg/ha", "cc/100 L"' },
+        aplicaciones: { type: 'number', description: 'Número de aplicaciones, si lo dice' },
+        cantidad_total: { type: 'number', description: 'Cantidad total del producto según la ficha (por hectárea o para la superficie, según por_hectarea), si se puede saber' },
+        unidad: { type: 'string', description: 'Unidad de cantidad_total: "L", "kg", "unidades", "sacos"' },
+        momento: { type: 'string', description: 'Momento o labor (ej. "presiembra", "floración"), si lo dice' },
+        costo: { type: 'number', description: 'Costo que indica la ficha para ese producto (total de la línea), si lo trae' },
+        moneda: { type: 'string', enum: ['$', 'US$', 'UF'] },
+        texto_original: { type: 'string', description: 'La línea de la ficha, corta, para revisarla' },
+        en_inventario: { type: 'array', description: 'Productos del inventario que corresponden a este, del más al menos parecido (máximo 4). Vacío si no hay ninguno', items: { type: 'object', properties: {
+          id: { type: 'string', description: 'id del producto del inventario, tal como viene en la lista' },
+          relacion: { type: 'string', enum: ['mismo', 'equivalente', 'distinta_concentracion', 'parcial'], description: 'mismo = el mismo producto comercial (aunque cambie la escritura, el sufijo o el envase); equivalente = otro nombre comercial con los mismos ingredientes activos y la misma concentración; distinta_concentracion = mismos ingredientes activos con otra concentración; parcial = comparte solo alguno de los ingredientes activos (mezclas)' },
+          factor: { type: 'number', description: 'Solo en distinta_concentracion: litros o kilos del producto del inventario que reemplazan 1 L o kg del de la ficha (ej. ficha 250 g/L, inventario 500 g/L → 0.5)' },
+          explicacion: { type: 'string', description: 'Explicación corta en español (qué tiene cada uno)' } }, required: ['id', 'relacion'] } },
+      }, required: ['ingrediente_activo', 'en_inventario'] } },
+    },
+    required: ['productos'],
+  },
+};
+const PROMPT_FICHA = `Eres asesor agronómico de una empresa agrícola chilena. Recibes una ficha técnica o ficha de costo de un cultivo (PDF, fotos o texto), normalmente enviada por una agroindustria o un asesor, y la lista de productos que el agricultor tiene en su inventario (con su id, ingrediente activo si lo tiene registrado, unidad y stock).
+
+Lee la ficha COMPLETA y llama UNA vez a la herramienta registrar_ficha con TODOS los insumos que trae (agroquímicos, fertilizantes, enmiendas, semillas, coadyuvantes), en el orden en que vienen. No incluyas labores, maquinaria, mano de obra ni fletes.
+- Las fichas vienen divididas con criterios propios (fungicidas, insecticidas, herbicidas, fertilización…) que no tienen por qué coincidir con las categorías del inventario: NO compares por categoría. Compara por ingrediente activo y por nombre comercial.
+- Para cada producto de la ficha da su ingrediente activo y concentración: los de la ficha o, si no los trae, los que sabes del producto registrado en Chile (SAG); en ese caso ia_de_ficha = false. Si la ficha solo da el ingrediente activo (sin marca), nombre_comercial queda vacío.
+- en_inventario: busca en TODA la lista del inventario, sin importar la categoría, los productos que corresponden. Los nombres del inventario vienen como se compraron (pueden venir abreviados, con el envase o con otra escritura). Muchos productos del inventario no tienen el ingrediente activo registrado: usa lo que sabes de esos nombres comerciales en Chile. Ordena del más al menos parecido. No pongas productos con otros ingredientes activos aunque sirvan para lo mismo.
+- No inventes: si no conoces la composición de un nombre comercial, no lo marques como equivalente.
+- Formatos chilenos: el punto separa miles y la coma los decimales. "cc" = mL, "gr" = gramos, "lt" = litros.
+- dosis y cantidades: como vienen. cantidad_total = dosis × aplicaciones (en L o kg) si la ficha no la da y se puede calcular; si no, vacío.`;
 // 📈 Mercados: precios publicados en Chile desde una foto, PDF o texto (JC, 15-12-2026: "para el caso del trigo, debería poder
 // actualizar registros con foto, para que la IA lo analice; por ejemplo Carozzi ya está publicando precios", "que es un dato concreto")
 const HERRAMIENTA_PRECIO_MER = {
@@ -679,6 +727,34 @@ export default async function handler(request) {
       msgs = [...msgs, { role: 'assistant', content: d8.content || [] }, { role: 'user', content: 'Registra lo cotizado llamando a la herramienta registrar_cotizacion.' }];
     }
     return json({ error: 'No se pudo leer la cotización' }, 502);
+  }
+  if (body.modo === 'ficha') {
+    const docs = Array.isArray(body.documentos) ? body.documentos : [], texto = String(body.texto || '').trim().slice(0, 30000);
+    if (!texto && !docs.length) return json({ error: 'Sube la ficha (PDF o fotos) o pega el texto' }, 400);
+    if (docs.length > 6) return json({ error: 'Sube hasta 6 fotos o PDF' }, 400);
+    let tot = 0; const cont = [];
+    for (const du of docs) {
+      const m = /^data:(application\/pdf|image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(du || '');
+      if (!m) return json({ error: 'Formato no válido (PDF o imagen)' }, 400);
+      tot += m[2].length * 0.75; if (tot > MAX_BYTES_TOTAL) return json({ error: 'Los archivos pesan demasiado' }, 413);
+      cont.push(m[1] === 'application/pdf' ? { type: 'document', source: { type: 'base64', media_type: m[1], data: m[2] } } : { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    }
+    const inv = (Array.isArray(body.inventario) ? body.inventario : []).slice(0, 600).map(x => ({ id: String((x && x.id) || '').slice(0, 12), nombre: String((x && x.nombre) || '').slice(0, 100), ia: String((x && x.ia) || '').slice(0, 140), unidad: String((x && x.unidad) || '').slice(0, 12), stock: Number(x && x.stock) || 0 })).filter(x => x.id && x.nombre);
+    const lista = inv.map(x => `${x.id} | ${x.nombre} | ${x.ia || '—'} | ${x.stock} ${x.unidad}`).join('\n');
+    cont.push({ type: 'text', text: PROMPT_FICHA + '\n\nInventario (id | nombre | ingrediente activo registrado | stock):\n' + (lista || '(vacío)') + '\n\nHoy: ' + String(body.hoy || '').slice(0, 10) + (texto ? '\n\nFicha (texto pegado):\n' + texto : '\n\nLa ficha viene en los archivos adjuntos.') });
+    let msgs = [{ role: 'user', content: cont }];
+    for (let intento = 0; intento < 2; intento++) {
+      let r11;
+      try {
+        r11 = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+          body: JSON.stringify({ model: MODELO, max_tokens: 20000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_FICHA], tool_choice: { type: 'auto' }, messages: msgs }) });
+      } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+      if (!r11.ok) { let d = ''; try { const e = await r11.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + r11.status + ')' + d }, 502); }
+      const d11 = await r11.json(), u11 = (d11.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_ficha');
+      if (u11) return json({ ok: true, ficha: u11.input, cortada: d11.stop_reason === 'max_tokens' });
+      msgs = [...msgs, { role: 'assistant', content: d11.content || [] }, { role: 'user', content: 'Registra los productos de la ficha llamando a la herramienta registrar_ficha.' }];
+    }
+    return json({ error: 'No se pudo leer la ficha' }, 502);
   }
   if (body.modo === 'precio_mercado') {
     const docs = Array.isArray(body.documentos) ? body.documentos : [], texto = String(body.texto || '').trim().slice(0, 20000);
