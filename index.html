@@ -12,7 +12,7 @@
 <script defer src="https://cdn.jsdelivr.net/npm/togeojson@0.16.0/togeojson.js"></script>
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, where, setDoc, getDoc, updateDoc, increment, limit, getDocs, serverTimestamp, writeBatch, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, where, setDoc, getDoc, updateDoc, increment, limit, getDocs, serverTimestamp, writeBatch, arrayUnion, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyAVsios3N97MQVPJLC94qEOXGJNmKzK9RI",
@@ -3546,6 +3546,7 @@ function entrarConResultado(result) {
     showScreen('app');
     mostrarSelectorSecciones();
     irASeccionInicial();
+    setTimeout(() => { try { vigilarBuzonBancoInv(); } catch (e) {} }, 2500); // lo que deje el robot del banco se carga solo
     if (result.pinInicial) setTimeout(() => mostrarCambioPin(true), 500);
     return;
   }
@@ -19270,7 +19271,7 @@ window.cxpGuardarVariasInv = async function() {
 // Conciliar = ligar el movimiento con pagos ya registrados en Cuentas por pagar (abonos[i].bancoMov / pagoBancoMov), con
 // facturas por pagar (crea el pago con desdeBanco) o con una cuenta contable.
 // ═══════════════════════════════════════════════════════════════════════════════════════════════
-let bancoIaEstInv = null, bancoIaProcInv = false;
+let bancoIaEstInv = null, bancoIaProcInv = false, bancoRobotInv = null, bancoBuzonInv = [], bancoBuzonProcInv = false;
 let bancoMovsInv = null, bancoSubInv = false, bancoErrInv = '', bancoMesInv = '', bancoFiltroInv = 'pagos', bancoReglasInv = [], bancoAliasMapInv = {}, bancoBuscaInv = '';
 const bancoActivoInv = () => { const t = document.getElementById('tc-cont-banco'); return !!(t && t.classList.contains('active')); };
 function refrescarContBancoInv() {
@@ -19288,6 +19289,10 @@ function suscribirBancoInv() {
     bancoMovsInv = all.filter(x => !x.id.startsWith('_')); bancoErrInv = '';
     bancoIaEstInv = all.find(x => x.id === '_ia') || null;
     if (bancoIaEstInv && bancoIaEstInv.estado === 'listo' && !bancoIaEstInv.procesado) procesarIaBancoInv();
+    // Lo que dejó el robot del banco (PC fijo): se carga solo, igual que si lo subieras tú
+    bancoRobotInv = all.find(x => x.id === '_robot') || null;
+    bancoBuzonInv = all.filter(x => x.id.startsWith('_buzon_') && x.buzon);
+    if (bancoBuzonInv.some(b => !b.mapeo)) setTimeout(procesarBuzonBancoInv, 400);
     if (bancoActivoInv()) renderBancoInv();
     refrescarContBancoInv();
   }, e => { console.warn('banco', e); bancoMovsInv = bancoMovsInv || []; bancoErrInv = e.message || String(e); if (bancoActivoInv()) renderBancoInv(); });
@@ -19443,19 +19448,95 @@ function bancoIdsInv(movs) {
   return movs.map(m => { const base = [m.fecha, m.cargo, m.abono, m.nro || '', normNom(m.glosa).replace(/\s+/g, '').slice(0, 40)].join('|'); const n = occ[base] = (occ[base] || 0) + 1; return 'm' + m.fecha.replace(/-/g, '') + '_' + hashBancoInv(base + '#' + n); });
 }
 const bancoReglaParaInv = m => { const g = normNom(m.glosa); return bancoReglasInv.find(r => r.txt && g.includes(normNom(r.txt)) && (!r.lado || r.lado === (m.cargo ? 'cargo' : 'abono'))); };
+// Lee un archivo ya abierto (cartola o detalle de transferencias). Devuelve 'mapeo' si no reconoce las columnas.
+async function bancoProcesarHojasInv(nombre, hojas) {
+  let det = null;
+  try { const g = JSON.parse(localStorage.getItem('bancoMapeo') || 'null'); if (g && hojas[g.hoja] && JSON.stringify((hojas[g.hoja][g.fila] || []).map(String)) === g.firma) det = g; } catch (e) {}
+  if (!det) { const dt = bancoDetectarTransfInv(hojas); if (dt) { await bancoGuardarTransfInv(nombre, bancoExtraerTransfInv(hojas[dt.hoja], dt)); return 'ok'; } }
+  det = det || bancoDetectarInv(hojas);
+  if (!det) return 'mapeo';
+  await bancoGuardarMovsInv(nombre, bancoExtraerInv(hojas[det.hoja], det));
+  return 'ok';
+}
 window.bancoSubirInv = async function(inp) {
   const files = [...(inp.files || [])]; inp.value = '';
   if (bancoMovsInv === null) { toast('Cargando los movimientos ya subidos; intenta en unos segundos', false); return; }
   for (const file of files) {
     let hojas; try { hojas = await bancoLeerArchivoInv(file); } catch (e) { toast('No pude leer ' + file.name + ': ' + e.message, false); continue; }
-    let det = null;
-    try { const g = JSON.parse(localStorage.getItem('bancoMapeo') || 'null'); if (g && hojas[g.hoja] && JSON.stringify((hojas[g.hoja][g.fila] || []).map(String)) === g.firma) det = g; } catch (e) {}
-    if (!det) { const dt = bancoDetectarTransfInv(hojas); if (dt) { await bancoGuardarTransfInv(file.name, bancoExtraerTransfInv(hojas[dt.hoja], dt)); continue; } }
-    det = det || bancoDetectarInv(hojas);
-    if (!det) { bancoMapeoInv(file.name, hojas); return; }
-    await bancoGuardarMovsInv(file.name, bancoExtraerInv(hojas[det.hoja], det));
+    if (await bancoProcesarHojasInv(file.name, hojas) === 'mapeo') { bancoMapeoInv(file.name, hojas); return; }
   }
 };
+// ── Robot del banco: deja los archivos en banco_movs/_buzon_*; la app los lee sola y borra el buzón ──
+// Al entrar solo se mira si hay algo en el buzón (consulta chica); recién ahí se cargan los movimientos
+let bancoBuzonVigiladoInv = false;
+function vigilarBuzonBancoInv() {
+  if (bancoBuzonVigiladoInv || !verValoresInv()) return; bancoBuzonVigiladoInv = true;
+  onSnapshot(query(collection(dbInv, 'banco_movs'), where('buzon', '==', true)), sn => { if (sn.docs.some(d => !d.data().mapeo)) suscribirBancoInv(); }, e => { console.warn('buzón banco', e); bancoBuzonVigiladoInv = false; });
+}
+function archivoBuzonBancoInv(b) {
+  const bin = atob(b.b64 || ''), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return new File([u], b.nombre || 'cartola.xls');
+}
+async function procesarBuzonBancoInv() {
+  if (bancoBuzonProcInv || bancoMovsInv === null || !verValoresInv()) return;
+  const lista = bancoBuzonInv.filter(b => !b.mapeo).sort((a, b) => (a.ts || 0) - (b.ts || 0) || a.id.localeCompare(b.id));
+  if (!lista.length) return;
+  bancoBuzonProcInv = true;
+  try {
+    for (const b of lista) {
+      const ref = doc(dbInv, 'banco_movs', b.id);
+      // Si hay dos celulares abiertos, solo uno lo carga
+      let mio = false;
+      try { mio = await runTransaction(dbInv, async tx => { const s = await tx.get(ref); if (!s.exists()) return false; const t = s.data().tomado; if (t && Date.now() - (t.ts || 0) < 180000) return false; tx.update(ref, { tomado: { por: currentUser || '', ts: Date.now() } }); return true; }); } catch (e) { console.warn('buzón banco', e); }
+      if (!mio) continue;
+      let hojas;
+      try { hojas = await bancoLeerArchivoInv(archivoBuzonBancoInv(b)); }
+      catch (e) { if (/cargando la herramienta/.test(e.message)) { await updateDoc(ref, { tomado: null }).catch(() => {}); break; } await updateDoc(ref, { mapeo: true, error: String(e.message || e).slice(0, 200), tomado: null }).catch(() => {}); continue; }
+      const r = await bancoProcesarHojasInv('🤖 ' + (b.nombre || ''), hojas);
+      if (r === 'mapeo') await updateDoc(ref, { mapeo: true, tomado: null }).catch(() => {});
+      else await deleteDoc(ref).catch(() => {});
+      await new Promise(r => setTimeout(r, 900)); // que la lista quede al día antes del siguiente archivo (cartola ↔ transferencias)
+    }
+  } finally { bancoBuzonProcInv = false; }
+}
+window.bancoBuzonMapeoInv = async function(id) {
+  const b = bancoBuzonInv.find(x => x.id === id); if (!b) return;
+  let hojas; try { hojas = await bancoLeerArchivoInv(archivoBuzonBancoInv(b)); } catch (e) { toast('No pude leer ' + b.nombre + ': ' + e.message, false); return; }
+  window.__bancoBuzonId = id; bancoMapeoInv('🤖 ' + b.nombre, hojas);
+};
+window.bancoBuzonBorrarInv = async function(id) {
+  if (!confirm('¿Descartar este archivo que dejó el robot? No se carga nada.')) return;
+  await deleteDoc(doc(dbInv, 'banco_movs', id)).catch(e => toast('No se pudo: ' + e.message, false));
+};
+const COD_ROBOT_BANCO = {
+  VERIFICACION: 'el banco pidió una verificación (captcha). El robot no la salta: entra tú una vez a Banconexión desde el PC fijo y vuelve a correrlo.',
+  SEGUNDO_FACTOR: 'el banco pidió Mi Pass o un código. El usuario de consulta no debería pedirlo para ver la cartola: revisa su perfil.',
+  CLAVE: 'el banco rechazó el RUT o la clave. No reintenta para no bloquear el usuario: revisa BANCO_RUT y BANCO_CLAVE en config.txt del PC fijo.',
+  NO_ENTRO: 'no pudo entrar al banco. Mándale a Claude el archivo banco-mapa.txt.',
+  SIN_DESCARGA: 'entró pero no encontró dónde descargar. Mándale a Claude el archivo banco-mapa.txt.',
+  CONFIG: 'falta BANCO_RUT o BANCO_CLAVE en config.txt del PC fijo.',
+  SIN_FORMULARIO: 'no encontró dónde poner el RUT y la clave. Mándale a Claude el archivo banco-mapa.txt.',
+  NAVEGADOR: 'no encontró Chrome ni Edge en el PC fijo.',
+  INSTALACION: 'no encontró sus piezas: banco.mjs tiene que estar en C:\\RobotSII, junto al robot del SII.'
+};
+function lineaRobotBancoInv() {
+  const R = bancoRobotInv, bz = bancoBuzonInv, map = bz.filter(b => b.mapeo), cola = bz.filter(b => !b.mapeo);
+  let h = '';
+  if (R) {
+    const t = R.enCurso && Date.now() - (R.inicioTs || 0) < 20 * 60000 ? '⏳ trabajando ahora…'
+      : R.ok ? `✓ ${fmtCuandoRobotBancoInv(R.ultimaEjecucion)}${R.archivos && R.archivos.length ? ` · bajó ${R.archivos.length} archivo${R.archivos.length === 1 ? '' : 's'}` : ''}`
+      : `⚠️ ${fmtCuandoRobotBancoInv(R.ultimoIntento || R.ultimaEjecucion)}: ${escA(COD_ROBOT_BANCO[R.codigo] || R.error || 'no pudo')}`;
+    h += `<div style="font-size:12px;margin:2px 0 6px;color:${R.ok || R.enCurso ? 'var(--acero)' : '#B45309'}">🤖 Robot del banco (PC fijo): ${t}${R.ok && R.ultimaEjecucion && Date.now() - R.ultimaEjecucion > 36 * 3600000 ? ' · <b style="color:#B45309">hace más de un día que no baja nada: revisa que el PC fijo esté prendido</b>' : ''}</div>`;
+  }
+  if (cola.length) h += `<div style="font-size:12px;color:#1D4ED8;margin:2px 0 6px">📥 Cargando ${cola.length} archivo${cola.length === 1 ? '' : 's'} que dejó el robot…</div>`;
+  map.forEach(b => { h += `<div style="font-size:12px;color:#B45309;margin:2px 0 6px;padding:6px 8px;border-radius:8px;background:#FFF7ED">📥 El robot dejó <b>${escA(b.nombre || '')}</b> y no reconocí sus columnas${b.error ? ` (${escA(b.error)})` : ''}. <button class="btn" style="width:auto;padding:2px 8px;font-size:12px" onclick="bancoBuzonMapeoInv('${b.id}')">Indicar columnas</button> <button class="btn" style="width:auto;padding:2px 8px;font-size:12px" onclick="bancoBuzonBorrarInv('${b.id}')">Descartar</button></div>`; });
+  return h;
+}
+function fmtCuandoRobotBancoInv(ts) {
+  if (!ts) return '';
+  const d = new Date(ts), hoy = new Date(), ay = new Date(Date.now() - 86400000), hm = d.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === hoy.toDateString() ? 'hoy ' + hm : d.toDateString() === ay.toDateString() ? 'ayer ' + hm : d.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' }) + ' ' + hm;
+}
 async function bancoGuardarMovsInv(nombre, movs) {
   if (!movs.length) { toast('No encontré movimientos en ' + nombre + '. Mándale el archivo a Claude para ajustar la lectura.', false); return; }
   const ids = bancoIdsInv(movs), exist = new Set((bancoMovsInv || []).flatMap(m => [m.id, m.idCartola].filter(Boolean))), ts = Date.now();
@@ -19505,6 +19586,7 @@ window.bancoMapeoOkInv = async function() {
   try { localStorage.setItem('bancoMapeo', JSON.stringify(det)); } catch (e) {}
   const m = document.getElementById('dte-elegir'); if (m) m.remove();
   await bancoGuardarMovsInv(window.__bancoNombre, bancoExtraerInv(filas, det));
+  if (window.__bancoBuzonId) { await deleteDoc(doc(dbInv, 'banco_movs', window.__bancoBuzonId)).catch(() => {}); window.__bancoBuzonId = null; setTimeout(procesarBuzonBancoInv, 400); }
 };
 
 // ── Cruce: pagos registrados, facturas por pagar, RUT, nombres, N° de factura, reglas e historial ──
@@ -19979,7 +20061,7 @@ window.renderBancoInv = function() {
   suscribirBancoInv(); activarDteTodosInv();
   const subir = `<label class="btn btn-verde" style="display:inline-flex;cursor:pointer;width:auto">📤 Subir cartola o transferencias<input type="file" accept=".xls,.xlsx,.csv,.txt,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" multiple style="display:none" onchange="bancoSubirInv(this)"></label>`;
   const cab = `<div class="panel-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>🔗 Pagos del banco y facturas</span>${subir}</div>
-    <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Sube la <b>cartola</b> y el <b>detalle de transferencias</b> de Banconexión (Excel o CSV), en cualquier orden y las veces que quieras: nada se repite. La app busca a qué factura corresponde cada pago por el RUT, el nombre (aunque venga abreviado), el N° de factura escrito en el mensaje, el monto y la fecha. Tú solo confirmas, y lo que confirmas lo aprende.</div>`;
+    <div style="font-size:12px;color:var(--acero);margin-bottom:8px">Sube la <b>cartola</b> y el <b>detalle de transferencias</b> de Banconexión (Excel o CSV), en cualquier orden y las veces que quieras: nada se repite. La app busca a qué factura corresponde cada pago por el RUT, el nombre (aunque venga abreviado), el N° de factura escrito en el mensaje, el monto y la fecha. Tú solo confirmas, y lo que confirmas lo aprende.</div>${lineaRobotBancoInv()}`;
   if (bancoMovsInv === null) { el.innerHTML = cab + (bancoErrInv ? `<div class="empty">No se pudo cargar: ${escA(bancoErrInv)}</div>` : '<div class="empty">Cargando…</div>'); return; }
   if (!bancoMovsInv.length) { el.innerHTML = cab + '<div class="empty">Todavía no hay pagos. Sube la primera cartola o detalle de transferencias.</div>'; return; }
   const meses = [...new Set(bancoMovsInv.map(m => String(m.fecha).slice(0, 7)))].sort().reverse();
