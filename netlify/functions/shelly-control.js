@@ -9,7 +9,8 @@
 //   SHELLY_SERVER    = servidor que aparece junto a esa clave (ej. shelly-275-eu.shelly.cloud)
 //   SHELLY_DEVICE_ID = id del Shelly de la bomba (opcional)
 // Si no están, se usan los valores de abajo como respaldo.
-const SHELLY_AUTH_KEY_FALLBACK = 'NDVmMTk3dWlk0167718175DB38F81DA5C7CA339041319E247739E9DF934C52B5F8F05EE32F9503C876005A3CACE9';
+// La clave vive solo en Netlify (SHELLY_AUTH_KEY). Ya no hay clave escrita en el código.
+const SHELLY_AUTH_KEY_FALLBACK = '';
 // ─── Núcleo común (igual en shelly-control.js y shelly-status.js) ───────────
 // Shelly declaró «deprecated» la API v1 (/device/...) y ya una vez (jul-2024)
 // dejó de aceptar la clave en el cuerpo del pedido. Por eso se prueban, en orden,
@@ -29,7 +30,7 @@ const esOffline = m => /offline/i.test(m || '');
 
 function claveActual() {
   const k = String(process.env.SHELLY_AUTH_KEY || SHELLY_AUTH_KEY_FALLBACK).trim();
-  return { k, fuente: process.env.SHELLY_AUTH_KEY ? 'netlify' : 'codigo', huella: crypto.createHash('sha256').update(k).digest('hex').slice(0, 8), largo: k.length };
+  return { k, fuente: process.env.SHELLY_AUTH_KEY ? 'netlify' : 'falta', huella: crypto.createHash('sha256').update(k).digest('hex').slice(0, 8), largo: k.length };
 }
 function tapar(txt, k) { txt = String(txt || ''); if (k) txt = txt.split(k).join('***'); return txt.slice(0, 220); }
 
@@ -85,6 +86,7 @@ async function pedir(metodo, accion, key) {
 
 async function ejecutar(accion) {
   const { k, fuente, huella, largo } = claveActual();
+  if (!k) return { ok: false, motivo: 'clave_o_servidor', sinClave: true, intentos: [], servidor: SHELLY_SERVER, fuenteClave: fuente, huella: '', largo: 0, todosAuth: true };
   const orden = metodoBueno ? [metodoBueno, ...METODOS.filter(m => m !== metodoBueno)] : METODOS.slice();
   const intentos = []; const t0 = Date.now(); let reintentosLimite = 0;
   for (const m of orden) {
