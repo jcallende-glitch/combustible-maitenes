@@ -1886,7 +1886,7 @@ function tdBarra(seg, max, alto = 18) {
 function htmlTiposDia(sid, F) {
   const s = sumDe(sid), A = tdAjuste(s, F), p = preciosSolar(s).ret, $k = v => p != null ? ' · ' + pesos(v * p) : '';
   const leyenda = `<div class="hint" style="margin:4px 0 8px"><span style="color:${TD_COL.m}">■</span> Mantención (luces, bombas de agua a las casas) · <span style="color:${TD_COL.o}">■</span> Operación del campo · <span style="color:${TD_COL.r}">■</span> Riego</div>`;
-  const falta = A.sinRiego.length ? `<div class="hint" style="color:#B45309;margin-bottom:8px">💧 ${A.sinRiego.length === 1 ? 'Hay 1 registro' : `Hay ${A.sinRiego.length} registros`} desde el ${fCorta(TD_INICIO)} sin el dato de riego (${A.sinRiego.slice(-4).map(r => fCorta(r.l.fecha)).join(', ')}${A.sinRiego.length > 4 ? '…' : ''}). Márcalo en la columna 💧 del Registro, más abajo: sin ese dato el tramo no entra en la estimación.</div>` : '';
+  const falta = htmlRiegoAtras(F, A);
   let cuerpo;
   if (A.b == null) cuerpo = `<div class="hint">Faltan datos para estimar: se necesitan al menos 3 tramos entre registros con el dato de riego (hay ${A.n}).</div>`;
   else {
@@ -1912,6 +1912,18 @@ function htmlTiposDia(sid, F) {
   }
   return `<div class="panel" id="td-panel"><h2>🔌 Consumo por tipo de día</h2>${leyenda}${falta}${cuerpo}${htmlCalendarioTd(s, F, A)}</div>`;
 }
+// Marcar el riego hacia atrás, período por período (JC, 27-12-2026: "¿cómo elijo hacia atrás si fue con riego o no?")
+function htmlRiegoAtras(F, A) {
+  const todos = F.filter(r => r.a && r.a.fecha >= TD_INICIO), faltan = todos.filter(r => !(r.l.riego in RIEGO_NIV));
+  if (!todos.length) return '';
+  const ver = faltan.length ? faltan : S.tdVerRiego ? todos : [];
+  const dia = f => ['do', 'lu', 'ma', 'mi', 'ju', 'vi', 'sá'][new Date(f + 'T12:00:00').getDay()];
+  const filas = ver.slice().reverse().map(r => `<div style="padding:8px 0;border-top:1px solid var(--borde)">
+      <div style="font-size:13px;font-weight:700;margin-bottom:4px">Del ${dia(r.a.fecha)} ${fCorta(r.a.fecha).slice(0, 5)} ${escA(r.a.hora || '')} al ${dia(r.l.fecha)} ${fCorta(r.l.fecha).slice(0, 5)} ${escA(r.l.hora || '')}${r.cons != null ? ` <span class="hint" style="font-weight:400">· ${num(r.cons)} kWh</span>` : ''}</div>
+      <div style="display:flex;gap:6px">${Object.keys(RIEGO_TXT).map(k => { const on = r.l.riego === k; return `<button class="btn" style="flex:1;width:auto;padding:7px 4px;font-size:13px;${on ? 'background:#0EA5E9;color:#fff;border-color:#0EA5E9' : ''}" onclick="tdRiegoFila('${r.l.id}','${k}')">${k === 'no' ? 'No' : k[0].toUpperCase() + k.slice(1)}</button>`; }).join('')}</div></div>`).join('');
+  if (faltan.length) return `<div style="background:#F0F9FF;border:1px solid #BAE6FD;border-radius:10px;padding:10px;margin-bottom:10px"><div style="font-weight:800;margin-bottom:2px">💧 ¿Hubo riego en estos períodos?</div><div class="hint" style="margin-bottom:4px">Faltan ${faltan.length} desde el ${fCorta(TD_INICIO)}. Toca No, Bajo, Medio o Alto en cada uno; se guarda al tiro.</div>${filas}</div>`;
+  return `<div style="margin-bottom:10px"><button class="btn" style="width:auto;padding:4px 10px;font-size:12px" onclick="S.tdVerRiego=!S.tdVerRiego;render()">💧 ${S.tdVerRiego ? 'Ocultar' : 'Cambiar'} el riego de los períodos anteriores</button>${S.tdVerRiego ? `<div style="background:#F0F9FF;border:1px solid #BAE6FD;border-radius:10px;padding:10px;margin-top:6px">${filas}</div>` : ''}</div>`;
+}
 function htmlCalendarioTd(s, F, A) {
   const hoy = hoyStr(), mes = S.tdMes || hoy.slice(0, 7), [yy, mm] = mes.split('-').map(Number), d1 = new Date(yy, mm - 1, 1), nD = new Date(yy, mm, 0).getDate(), off = (d1.getDay() + 6) % 7;
   const ant = `${mm === 1 ? yy - 1 : yy}-${String(mm === 1 ? 12 : mm - 1).padStart(2, '0')}`, sig = `${mm === 12 ? yy + 1 : yy}-${String(mm === 12 ? 1 : mm + 1).padStart(2, '0')}`;
@@ -1932,12 +1944,12 @@ window.tdCambiarDia = async function (sid, d) {
   const s = sumDe(sid), T = JSON.parse(JSON.stringify(s.tiposDia || {})); T.dias = T.dias || {};
   const w = new Date(d + 'T12:00:00').getDay(), auto = !(w === 0 || FERIADOS_CL.has(d)), cur = tdTrabajo(s, d);
   if (cur.manual) delete T.dias[d]; else T.dias[d] = { op: !auto };
-  try { await updateDoc(doc(db, 'energia_suministros', sid), { tiposDia: T }); s.tiposDia = T; render(); toast(cur.manual ? `${fCorta(d)}: vuelve a lo automático` : `${fCorta(d)}: ${!auto ? 'día de trabajo' : 'solo mantención'}`); }
+  try { await updateDoc(doc(db, 'energia_suministros', sid), { tiposDia: T }); s.tiposDia = T; const y = window.scrollY; render(); window.scrollTo(0, y); toast(cur.manual ? `${fCorta(d)}: vuelve a lo automático` : `${fCorta(d)}: ${!auto ? 'día de trabajo' : 'solo mantención'}`); }
   catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
 window.tdRiegoFila = async function (id, v) {
   const l = S.lec.find(x => x.id === id); if (!l) return;
-  try { await updateDoc(doc(db, 'energia_lecturas', id), { riego: v || null }); l.riego = v || null; render(); toast(v ? '💧 ' + RIEGO_TXT[v] : 'Riego sin dato'); }
+  try { await updateDoc(doc(db, 'energia_lecturas', id), { riego: v || null }); l.riego = v || null; const y = window.scrollY; render(); window.scrollTo(0, y); toast(v ? '💧 ' + RIEGO_TXT[v] : 'Riego sin dato'); }
   catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
 window.tdElegirRiego = v => { const i = $('so-riego'); if (i) i.value = v; document.querySelectorAll('[data-rg]').forEach(b => { const on = b.dataset.rg === v; b.style.background = on ? '#0EA5E9' : ''; b.style.color = on ? '#fff' : ''; b.style.borderColor = on ? '#0EA5E9' : ''; }); };
