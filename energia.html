@@ -1809,6 +1809,139 @@ window.guardarDatosPlanta = async function (sid) {
 };
 // JC, 12-12-2026: "Anotar lecturas debe estar en la sección, pero al lado de Solar, para que sea fácil encontrarlo y llenarlo todos los días"
 // → pestaña propia ✍️ Anotar lecturas (formulario, totales y registro); ☀️ Solar queda con el panel, el informe, el ahorro y el robot.
+// ── 🔌 Consumo por tipo de día (JC, 27-12-2026: "llevar estimación del consumo de la cuenta los días que tenemos gastos
+//    adicionales como riego, los que solo fue operación del campo y los que solo fueron consumos de mantención como luces y
+//    bombas de agua a casa"; "cuando ingreso registro me debe preguntar si hubo riego, alto, medio o bajo; si no hubo riego,
+//    asumir los feriados o domingos solo como mantención; los demás días operación normal sin riego; puede haber domingos y
+//    feriados que sí tienen riego, por eso siempre lo debe preguntar"; desde el 4-12-2026, cuando parten los registros).
+//    Modelo: consumo de cada tramo entre dos registros = mantención (kWh/día, parejo las 24 h) + operación (kWh por hora de
+//    jornada: L-V 8 a 18 h, sábado 8 a 13 h, salvo domingos, feriados y días marcados sin trabajo) + riego (kWh/día de riego
+//    medio × nivel: bajo ½, medio 1, alto 1½, parejo en el tramo). Se ajusta por mínimos cuadrados sin valores negativos. ──
+const TD_INICIO = '2026-12-04', TD_JORNADA = 10;
+const FERIADOS_CL = new Set(['2026-12-08', '2026-12-25', '2027-01-01', '2027-03-26', '2027-03-27', '2027-05-01', '2027-05-21', '2027-06-20', '2027-06-28', '2027-07-16', '2027-08-15', '2027-09-18', '2027-09-19', '2027-10-11', '2027-10-31', '2027-11-01', '2027-12-08', '2027-12-25']);
+const RIEGO_NIV = { no: 0, bajo: 0.5, medio: 1, alto: 1.5 }, RIEGO_TXT = { no: 'Sin riego', bajo: 'Riego bajo', medio: 'Riego medio', alto: 'Riego alto' };
+const TD_COL = { m: '#94A3B8', o: '#F59E0B', r: '#0EA5E9' };
+const fechaDeTs = t => { const x = new Date(t); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+const tsLec = l => new Date(l.fecha + 'T' + (/^\d{1,2}:\d{2}/.test(l.hora || '') ? String(l.hora).padStart(5, '0').slice(0, 5) : '12:00') + ':00').getTime();
+function tdTrabajo(s, d) { // ¿día de trabajo? (automático: no los domingos ni feriados; se puede cambiar tocando el día)
+  const o = ((s.tiposDia || {}).dias || {})[d];
+  if (o && o.op != null) return { op: !!o.op, manual: true };
+  const w = new Date(d + 'T12:00:00').getDay(); return { op: !(w === 0 || FERIADOS_CL.has(d)), manual: false };
+}
+function tdHorasJornada(s, d) { const t = tdTrabajo(s, d); if (!t.op) return null; const w = new Date(d + 'T12:00:00').getDay(); return w === 6 ? [8, 13] : [8, 18]; }
+function tdTramo(s, r) { // horas del tramo, horas de jornada y "días de riego medio" equivalentes
+  const t0 = tsLec(r.a), t1 = tsLec(r.l), paso = 900000; let H = 0, Hw = 0;
+  for (let t = t0; t < t1; t += paso) {
+    const dt = Math.min(paso, t1 - t), m = new Date(t + dt / 2), hr = m.getHours() + m.getMinutes() / 60, j = tdHorasJornada(s, fechaDeTs(m));
+    H += dt / 3600000; if (j && hr >= j[0] && hr < j[1]) Hw += dt / 3600000;
+  }
+  const niv = r.l.riego in RIEGO_NIV ? RIEGO_NIV[r.l.riego] : null;
+  return { H, Hw, R: niv == null ? null : niv * H / 24, t0, t1 };
+}
+function tdResolver(A, y, w) { // mínimos cuadrados ponderados (columnas de A), Gauss con pivote
+  const k = A[0].length, M = Array.from({ length: k }, () => Array(k + 1).fill(0));
+  A.forEach((a, i) => { for (let p = 0; p < k; p++) { for (let q = 0; q < k; q++) M[p][q] += w[i] * a[p] * a[q]; M[p][k] += w[i] * a[p] * y[i]; } });
+  for (let c = 0; c < k; c++) {
+    let piv = c; for (let r2 = c + 1; r2 < k; r2++) if (Math.abs(M[r2][c]) > Math.abs(M[piv][c])) piv = r2;
+    if (Math.abs(M[piv][c]) < 1e-9 * (1 + Math.abs(M[c][c]))) return null; [M[c], M[piv]] = [M[piv], M[c]];
+    for (let r2 = 0; r2 < k; r2++) if (r2 !== c) { const f = M[r2][c] / M[c][c]; for (let q = c; q <= k; q++) M[r2][q] -= f * M[c][q]; }
+  }
+  return M.map((row, c) => row[k] / row[c]);
+}
+function tdAjuste(s, F) {
+  const filas = F.filter(r => r.a && r.cons != null && r.cons >= 0 && r.a.fecha >= TD_INICIO);
+  const sinRiego = filas.filter(r => !(r.l.riego in RIEGO_NIV));
+  const usa = filas.map(r => ({ r, ...tdTramo(s, r) })).filter(x => x.R != null && x.H >= 3);
+  const res = { n: usa.length, sinRiego, usa, b: null, ow: null, rg: null, err: null, estR: 'nunca', estO: 'nunca' };
+  if (usa.length < 3) return res;
+  const fr = usa.map(x => x.R / x.H * 24), fw = usa.map(x => x.Hw / x.H);
+  res.estR = fr.every(v => v < 0.02) ? 'nunca' : Math.max(...fr) - Math.min(...fr) < 0.05 ? 'todo' : 'ok';
+  res.estO = fw.every(v => v < 0.01) ? 'nunca' : 'ok';
+  const cols = { b: x => x.H / 24, o: x => x.Hw, r: x => x.R };
+  const cand = [['b'], ['b', 'o'], ['b', 'r'], ['b', 'o', 'r']].filter(c => (!c.includes('r') || res.estR === 'ok') && (!c.includes('o') || res.estO === 'ok'));
+  const y = usa.map(x => x.r.cons), w = usa.map(x => 1 / x.H);
+  let mejor = null;
+  for (const c of cand) {
+    const A = usa.map(x => c.map(k => cols[k](x))), sol = tdResolver(A, y, w); if (!sol || sol.some(v => v < 0 || !isFinite(v))) continue;
+    const pred = A.map(a => a.reduce((t, v, i) => t + v * sol[i], 0)), sse = pred.reduce((t, p, i) => t + w[i] * (y[i] - p) ** 2, 0);
+    if (!mejor || sse < mejor.sse - 1e-9) mejor = { c, sol, pred, sse };
+  }
+  if (!mejor) return res;
+  const v = k => { const i = mejor.c.indexOf(k); return i >= 0 ? mejor.sol[i] : 0; };
+  res.b = v('b'); res.ow = res.estO === 'ok' ? v('o') : null; res.rg = res.estR === 'ok' ? v('r') : null;
+  res.err = mejor.pred.reduce((t, p, i) => t + Math.abs(y[i] - p), 0) / y.reduce((t, a) => t + a, 0) * 100;
+  // Reparto de lo medido en cada tramo según el modelo
+  res.usa.forEach((x, i) => { const cm = res.b * x.H / 24, co = (res.ow || 0) * x.Hw, cr = (res.rg || 0) * x.R, p = cm + co + cr || 1; x.pm = x.r.cons * cm / p; x.po = x.r.cons * co / p; x.pr = x.r.cons * cr / p; x.pred = mejor.pred[i]; });
+  return res;
+}
+function tdRiegoDelDia(s, F, d) { // nivel de riego del tramo que cubre más horas de ese día
+  const a = new Date(d + 'T00:00:00').getTime(), b = a + 86400000; let mejor = null, hMax = 0;
+  F.forEach(r => { if (!r.a) return; const h = Math.min(b, tsLec(r.l)) - Math.max(a, tsLec(r.a)); if (h > hMax) { hMax = h; mejor = r.l.riego; } });
+  return mejor;
+}
+function tdBarra(seg, max, alto = 18) {
+  const tot = seg.reduce((t, x) => t + (x.v || 0), 0);
+  return `<div style="display:flex;height:${alto}px;border-radius:6px;overflow:hidden;background:var(--borde);width:${max > 0 ? Math.max(4, tot / max * 100) : 0}%">${seg.filter(x => x.v > 0).map(x => `<div title="${escA(x.t)}" style="width:${x.v / tot * 100}%;background:${x.c}"></div>`).join('')}</div>`;
+}
+function htmlTiposDia(sid, F) {
+  const s = sumDe(sid), A = tdAjuste(s, F), p = preciosSolar(s).ret, $k = v => p != null ? ' · ' + pesos(v * p) : '';
+  const leyenda = `<div class="hint" style="margin:4px 0 8px"><span style="color:${TD_COL.m}">■</span> Mantención (luces, bombas de agua a las casas) · <span style="color:${TD_COL.o}">■</span> Operación del campo · <span style="color:${TD_COL.r}">■</span> Riego</div>`;
+  const falta = A.sinRiego.length ? `<div class="hint" style="color:#B45309;margin-bottom:8px">💧 ${A.sinRiego.length === 1 ? 'Hay 1 registro' : `Hay ${A.sinRiego.length} registros`} desde el ${fCorta(TD_INICIO)} sin el dato de riego (${A.sinRiego.slice(-4).map(r => fCorta(r.l.fecha)).join(', ')}${A.sinRiego.length > 4 ? '…' : ''}). Márcalo en la columna 💧 del Registro, más abajo: sin ese dato el tramo no entra en la estimación.</div>` : '';
+  let cuerpo;
+  if (A.b == null) cuerpo = `<div class="hint">Faltan datos para estimar: se necesitan al menos 3 tramos entre registros con el dato de riego (hay ${A.n}).</div>`;
+  else {
+    const o = A.ow != null ? A.ow * TD_JORNADA : null, rg = A.rg;
+    const tipos = [];
+    if (o != null && rg != null) tipos.push(['🚜💧 Día de trabajo con riego medio', [{ v: A.b, c: TD_COL.m, t: 'Mantención' }, { v: o, c: TD_COL.o, t: 'Operación' }, { v: rg, c: TD_COL.r, t: 'Riego' }]]);
+    if (o != null) tipos.push(['🚜 Día de trabajo sin riego', [{ v: A.b, c: TD_COL.m, t: 'Mantención' }, { v: o, c: TD_COL.o, t: 'Operación' }]]);
+    if (rg != null) tipos.push(['🔧💧 Domingo o feriado con riego medio', [{ v: A.b, c: TD_COL.m, t: 'Mantención' }, { v: rg, c: TD_COL.r, t: 'Riego' }]]);
+    tipos.push([`🔧 Domingo o feriado sin riego${A.estR === 'todo' ? ' (incluye el riego)' : ''}`, [{ v: A.b, c: TD_COL.m, t: 'Mantención' }]]);
+    const max = Math.max(...tipos.map(t => t[1].reduce((a, x) => a + x.v, 0)));
+    const tiles = `<div class="grid" style="margin-bottom:10px">
+      <div class="panel" style="margin:0;border-left:5px solid ${TD_COL.m}"><div class="hint">🔧 Mantención (base, todos los días)</div><div style="font-size:20px;font-weight:800">${num(A.b)} kWh/día</div><div class="hint">${p != null ? pesos(A.b * p) + ' al día' : ''}${A.estR === 'todo' ? ' · incluye el riego: todos los tramos tuvieron el mismo riego' : ''}</div></div>
+      <div class="panel" style="margin:0;border-left:5px solid ${TD_COL.o}"><div class="hint">🚜 Operación del campo (extra por jornada)</div><div style="font-size:20px;font-weight:800">${o != null ? '+' + num(o) + ' kWh' : '–'}</div><div class="hint">${o != null ? `lunes a viernes${$k(o)}; sábado, la mitad` : 'faltan registros en horario de trabajo'}</div></div>
+      <div class="panel" style="margin:0;border-left:5px solid ${TD_COL.r}"><div class="hint">💧 Riego medio (extra por día)</div><div style="font-size:20px;font-weight:800">${rg != null ? '+' + num(rg) + ' kWh' : '–'}</div><div class="hint">${rg != null ? `bajo ≈ ${num(rg / 2)} · alto ≈ ${num(rg * 1.5)} kWh${$k(rg)} el medio` : A.estR === 'todo' ? 'para separarlo faltan tramos sin riego o con otro nivel' : 'todavía no hay tramos con riego'}</div></div></div>`;
+    const barras = tipos.map(([t, seg]) => { const tot = seg.reduce((a, x) => a + x.v, 0); return `<div style="margin:0 0 10px"><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:700"><span>${t}</span><span>${num(tot)} kWh${$k(tot)}</span></div>${tdBarra(seg, max)}<div class="hint" style="margin-top:2px">${seg.map(x => `${x.t} ${num(x.v)}`).join(' + ')} kWh</div></div>`; }).join('');
+    // Lo medido, repartido por mes
+    const meses = {}; A.usa.forEach(x => { const k = fechaDeTs((x.t0 + x.t1) / 2).slice(0, 7), M = meses[k] || (meses[k] = { y: 0, m: 0, o: 0, r: 0, h: 0 }); M.y += x.r.cons; M.m += x.pm; M.o += x.po; M.r += x.pr; M.h += x.H; });
+    const MESES = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+    const kM = Object.keys(meses).sort(), maxM = Math.max(...kM.map(k => meses[k].y));
+    const porMes = kM.map(k => { const M = meses[k], pc = v => M.y > 0 ? ' (' + num(v / M.y * 100, 0) + ' %)' : ''; return `<div style="margin:0 0 10px"><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:700"><span>${MESES[+k.slice(5)]} ${k.slice(0, 4)} · ${num(M.h / 24, 1)} días con registro</span><span>${num(M.y)} kWh${$k(M.y)}</span></div>${tdBarra([{ v: M.m, c: TD_COL.m, t: 'Mantención' }, { v: M.o, c: TD_COL.o, t: 'Operación' }, { v: M.r, c: TD_COL.r, t: 'Riego' }], maxM)}<div class="hint" style="margin-top:2px">🔧 ${num(M.m)}${pc(M.m)} · 🚜 ${num(M.o)}${pc(M.o)} · 💧 ${num(M.r)}${pc(M.r)} kWh</div></div>`; }).join('');
+    cuerpo = tiles + `<h3 style="margin:6px 0">Un día típico</h3>` + barras + `<h3 style="margin:12px 0 6px">Consumo medido, repartido por tipo</h3>` + porMes
+      + `<div class="hint">Con ${A.n} tramos entre registros desde el ${fCorta(TD_INICIO)} · el modelo se equivoca en promedio ±${num(A.err, 0)} % por tramo.${p != null ? ` Valorizado a ${pesos(p)}/kWh, lo que costaría comprarlo a Copelec.` : ''} Mientras más registros (mejor si son de mañana y de tarde) y más días distintos (domingos, sin riego, con riego alto o bajo), más fina la estimación.</div>`;
+  }
+  return `<div class="panel" id="td-panel"><h2>🔌 Consumo por tipo de día</h2>${leyenda}${falta}${cuerpo}${htmlCalendarioTd(s, F, A)}</div>`;
+}
+function htmlCalendarioTd(s, F, A) {
+  const hoy = hoyStr(), mes = S.tdMes || hoy.slice(0, 7), [yy, mm] = mes.split('-').map(Number), d1 = new Date(yy, mm - 1, 1), nD = new Date(yy, mm, 0).getDate(), off = (d1.getDay() + 6) % 7;
+  const ant = `${mm === 1 ? yy - 1 : yy}-${String(mm === 1 ? 12 : mm - 1).padStart(2, '0')}`, sig = `${mm === 12 ? yy + 1 : yy}-${String(mm === 12 ? 1 : mm + 1).padStart(2, '0')}`;
+  const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  let celdas = Array(off).fill('<div></div>').join('');
+  for (let i = 1; i <= nD; i++) {
+    const d = `${mes}-${String(i).padStart(2, '0')}`, fuera = d < TD_INICIO || d > hoy, t = tdTrabajo(s, d), rg = fuera ? null : tdRiegoDelDia(s, F, d), j = tdHorasJornada(s, d);
+    const est = A && A.b != null && !fuera ? A.b + (A.ow || 0) * (j ? j[1] - j[0] : 0) + (A.rg || 0) * (RIEGO_NIV[rg] || 0) : null;
+    celdas += `<div ${fuera ? '' : `onclick="tdCambiarDia('${s.id}','${d}')"`} style="border-radius:8px;padding:3px 2px;text-align:center;min-height:46px;cursor:${fuera ? 'default' : 'pointer'};opacity:${fuera ? .35 : 1};background:${t.op ? '#FEF3C7' : '#E2E8F0'};${rg && rg !== 'no' ? `box-shadow:inset 0 -4px 0 ${TD_COL.r};` : ''}${d === hoy ? 'outline:2px solid var(--negro);' : ''}color:#1A1A1A">
+      <div style="font-size:12px;font-weight:800">${i}${t.manual ? '✎' : ''}${FERIADOS_CL.has(d) ? ' <span style="font-size:9px">F</span>' : ''}</div><div style="font-size:13px">${t.op ? '🚜' : '🔧'}${rg && rg !== 'no' ? '💧' : ''}</div>${est != null ? `<div style="font-size:9px;color:#4B5563">≈${num(est)}</div>` : ''}</div>`;
+  }
+  return `<h3 style="margin:14px 0 6px;display:flex;align-items:center;gap:8px"><button class="btn" style="width:auto;padding:2px 10px" onclick="S.tdMes='${ant}';render()">‹</button><span style="flex:1;text-align:center">${MESES[mm - 1]} ${yy}</span><button class="btn" style="width:auto;padding:2px 10px" onclick="S.tdMes='${sig}';render()">›</button></h3>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px;font-size:10px;text-align:center;color:var(--acero);margin-bottom:3px">${['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do'].map(x => `<div>${x}</div>`).join('')}</div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:3px">${celdas}</div>
+    <div class="hint" style="margin-top:6px">🚜 día de trabajo · 🔧 solo mantención (domingos y feriados <b>F</b>) · 💧 hubo riego (sale de lo que marcas en cada registro) · ≈ kWh estimados del día. Toca un día para cambiar entre trabajo y solo mantención (por ejemplo, un 24 o 31 sin trabajo, o un domingo trabajado); queda marcado con ✎.</div>`;
+}
+window.tdCambiarDia = async function (sid, d) {
+  const s = sumDe(sid), T = JSON.parse(JSON.stringify(s.tiposDia || {})); T.dias = T.dias || {};
+  const w = new Date(d + 'T12:00:00').getDay(), auto = !(w === 0 || FERIADOS_CL.has(d)), cur = tdTrabajo(s, d);
+  if (cur.manual) delete T.dias[d]; else T.dias[d] = { op: !auto };
+  try { await updateDoc(doc(db, 'energia_suministros', sid), { tiposDia: T }); s.tiposDia = T; render(); toast(cur.manual ? `${fCorta(d)}: vuelve a lo automático` : `${fCorta(d)}: ${!auto ? 'día de trabajo' : 'solo mantención'}`); }
+  catch (e) { toast('No se pudo guardar: ' + e.message, false); }
+};
+window.tdRiegoFila = async function (id, v) {
+  const l = S.lec.find(x => x.id === id); if (!l) return;
+  try { await updateDoc(doc(db, 'energia_lecturas', id), { riego: v || null }); l.riego = v || null; render(); toast(v ? '💧 ' + RIEGO_TXT[v] : 'Riego sin dato'); }
+  catch (e) { toast('No se pudo guardar: ' + e.message, false); }
+};
+window.tdElegirRiego = v => { const i = $('so-riego'); if (i) i.value = v; document.querySelectorAll('[data-rg]').forEach(b => { const on = b.dataset.rg === v; b.style.background = on ? '#0EA5E9' : ''; b.style.color = on ? '#fff' : ''; b.style.borderColor = on ? '#0EA5E9' : ''; }); };
+const selRiegoFila = l => `<select onchange="tdRiegoFila('${l.id}',this.value)" style="padding:2px 4px;font-size:12px;width:auto;${l.riego ? '' : 'border-color:#F59E0B'}"><option value="" ${l.riego ? '' : 'selected'}>💧 ?</option>${Object.keys(RIEGO_TXT).map(k => `<option value="${k}" ${l.riego === k ? 'selected' : ''}>${k === 'no' ? 'No' : k[0].toUpperCase() + k.slice(1)}</option>`).join('')}</select>`;
 function rSolar(modo) {
   const SS = sumsSolar();
   if (!SS.length) {
@@ -1832,6 +1965,7 @@ function rSolar(modo) {
     <div class="field"><label>FusionSolar · rendimiento total</label><div style="display:flex;gap:6px"><input type="text" id="so-fus" inputmode="decimal" style="flex:1" value="${vFus}" placeholder="${ul && ul.fusion != null ? 'Último: ' + (uniFus() === 'MWh' ? num(ul.fusion / 1000, 3) : num(ul.fusion, 1)) : 'El total acumulado que muestra la app'}"><select id="so-uni" style="width:auto" onchange="setUniFus(this.value)"><option ${uniFus() === 'MWh' ? 'selected' : ''}>MWh</option><option ${uniFus() === 'kWh' ? 'selected' : ''}>kWh</option></select>${S.fsEst && S.fsEst.totalKwh != null ? `<button class="btn" type="button" style="width:auto;white-space:nowrap" onclick="traerFusion('${sid}')">⚡ Del robot</button>` : ''}</div></div>
     <div id="so-prev" class="hint" style="margin:4px 0 8px"></div>
     <div class="hint" style="margin-bottom:6px">Copia el número del medidor tal cual, sin el factor: la app lo multiplica por ${String(K).replace('.', ',')} (si cambias el factor, queda guardado para la cuenta). FusionSolar va como lo muestra, en MWh: la app lo pasa a kWh. Con la inyección se calcula el autoconsumo; sin ella, solo lo retirado y lo generado.</div>
+    <div class="field"><label>💧 ¿Hubo riego desde el registro anterior?</label><input type="hidden" id="so-riego" value="${E && E.riego ? E.riego : ''}"><div style="display:flex;gap:6px;flex-wrap:wrap">${Object.keys(RIEGO_TXT).map(k => { const on = E && E.riego === k; return `<button type="button" class="btn" data-rg="${k}" style="width:auto;flex:1;min-width:70px;padding:8px 6px;${on ? 'background:#0EA5E9;color:#fff;border-color:#0EA5E9' : ''}" onclick="tdElegirRiego('${k}')">${k === 'no' ? 'No' : k[0].toUpperCase() + k.slice(1)}</button>`; }).join('')}</div><div class="hint">Si no hubo riego: los domingos y feriados cuentan solo como mantención y los demás días como operación normal.</div></div>
     <div class="field"><label>Observación (opcional)</label><input id="so-obs" value="${E ? escA(E.obs || '') : ''}"></div>
     <button class="btn btn-verde btn-full" onclick="guardarSolar('${sid}')">💾 ${E ? 'Guardar cambios' : 'Guardar registro'}</button>${E ? `<button class="btn btn-full" style="margin-top:6px" onclick="S.editLec=null;render()">Cancelar</button>` : ''}</div>`;
   // Totales desde el primer registro con los datos
@@ -1843,19 +1977,20 @@ function rSolar(modo) {
     <div class="panel" style="margin:0"><div class="hint">Autoconsumo (de lo generado)</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${gA > 0 ? num(aA / gA * 100, 1) + ' %' : '–'}</div><div class="hint">${gA > 0 ? num(aA) + ' kWh usados en el campo' : 'falta la inyección'}</div></div>
     <div class="panel" style="margin:0"><div class="hint">Consumo cubierto con solar</div><div style="font-size:22px;font-weight:800;color:var(--verde)">${cA > 0 ? num(aA / cA * 100, 1) + ' %' : '–'}</div><div class="hint">${cA > 0 ? 'de ' + num(cA) + ' kWh consumidos' : 'falta la inyección'}</div></div></div>` : '';
   const filas = F.slice().reverse(), PR = preciosSolar(s);
-  const tabla = `<div class="panel"><h2>Registro</h2>${filas.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th class="n">Medidor × ${String(K).replace('.', ',')}</th><th class="n">FusionSolar (MWh)</th><th class="n">Retirado</th><th class="n">Inyectado</th><th class="n">Generado</th><th class="n">Autoconsumo</th><th class="n">Cubierto con solar</th><th class="n">Ahorro estimado</th><th></th></tr></thead><tbody>${filas.map(r => { const ah = ahorroFila(r, PR); return `<tr>
+  const tabla = `<div class="panel"><h2>Registro</h2>${filas.length ? `<div class="tw"><table><thead><tr><th>Fecha</th><th class="n">Medidor × ${String(K).replace('.', ',')}</th><th class="n">FusionSolar (MWh)</th><th class="n">Retirado</th><th class="n">Inyectado</th><th class="n">Generado</th><th class="n">Autoconsumo</th><th class="n">Cubierto con solar</th><th class="n">Ahorro estimado</th><th>💧 Riego</th><th></th></tr></thead><tbody>${filas.map(r => { const ah = ahorroFila(r, PR); return `<tr>
       <td>${fCorta(r.l.fecha)} ${escA(r.l.hora || '')}${r.h != null ? `<div class="hint">${r.h >= 48 ? num(r.h / 24, 1) + ' días' : num(r.h, 1) + ' h'}</div>` : ''}${r.l.obs ? `<div class="hint">${escA(r.l.obs)}</div>` : ''}</td>
       <td class="n">${r.l.lectura != null ? num(r.l.lectura * r.K, 0) + ' kWh' : '–'}<div class="hint">${r.l.lectura != null ? num(r.l.lectura, 2) : ''}${r.l.inyectada != null ? ' · iny. ' + num(r.l.inyectada, 2) : ''}</div></td>
       <td class="n">${r.l.fusion != null ? num(r.l.fusion / 1000, 3) : '–'}</td>
       <td class="n">${r.ret != null ? num(r.ret) + ' kWh' : '–'}</td><td class="n">${r.iny != null ? num(r.iny) + ' kWh' : '–'}</td><td class="n">${r.gen != null ? num(r.gen, 1) + ' kWh' : '–'}</td>
       <td class="n">${r.pAuto != null ? `<b>${num(r.pAuto, 1)} %</b><div class="hint">${num(r.auto, 1)} kWh</div>` : '–'}</td><td class="n">${r.pCub != null ? `<b>${num(r.pCub, 1)} %</b><div class="hint">de ${num(r.cons, 1)} kWh</div>` : '–'}</td>
       <td class="n">${ah.a != null || ah.i != null ? `<b>${pesos((ah.a || 0) + (ah.i || 0))}</b><div class="hint">${ah.a != null ? 'auto ' + pesos(ah.a) : ''}${ah.i != null ? ' · iny ' + pesos(ah.i) : ''}</div>` : '–'}</td>
+      <td>${r.a ? selRiegoFila(r.l) : ''}</td>
       <td style="white-space:nowrap"><button class="btn" style="padding:4px 8px;width:auto" title="Editar" onclick="editarLecturaSolar('${r.l.id}')">✏️</button> <button class="btn btn-rojo" style="padding:4px 8px;width:auto" onclick="borrarLectura('${r.l.id}')">✕</button></td></tr>`; }).join('')}</tbody></table></div>
     <div class="hint" style="margin-top:6px">Cada fila compara con el registro anterior. Retirado e inyectado = diferencia del medidor × factor. Generado = diferencia del total de FusionSolar. Autoconsumo = generado − inyectado (lo que los paneles dieron y se usó en el campo), en % de lo generado. Cubierto con solar = autoconsumo ÷ (retirado + autoconsumo). Ahorro estimado = autoconsumo × lo que se deja de pagar por kWh + inyectado × lo que paga Copelec por kWh (neto).</div>` : '<div class="hint">Todavía no hay registros. El primero sirve de punto de partida; desde el segundo se calculan las diferencias.</div>'}</div>`;
   setTimeout(() => ['so-ret', 'so-iny', 'so-fus', 'so-fac'].forEach(id => { const e = $(id); if (e) e.oninput = () => previaSolar(sid); }), 0);
   if ((S.fsDias || []).length) setTimeout(asegurarClimaSolar, 0);
   setTimeout(iniciarEscuchaSolar, 0);
-  if (modo === 'anotar') return form + htmlDatosPlanta(sid) + tiles + tabla;
+  if (modo === 'anotar') return form + htmlDatosPlanta(sid) + tiles + htmlTiposDia(sid, F) + tabla;
   return htmlTableroSolar(sid) + htmlAhoraSolar() + `<button class="btn btn-full" style="margin-bottom:12px" onclick="setTab('anotar')">✍️ Anotar las lecturas del medidor${ul ? ` · último registro ${fCorta(ul.fecha)} ${escA(ul.hora || '')}` : ''}</button>` + htmlInformeSolar(sid) + htmlAhorroSolar(s, F) + htmlFusionAuto();
 }
 window.previaSolar = function (sid) {
@@ -1879,6 +2014,8 @@ window.guardarSolar = async function (sid) {
   const s = sumDe(sid), fecha = $('so-fecha').value, hora = $('so-hora').value || horaAhora(), ret = parseNum($('so-ret').value), iny = parseNum($('so-iny').value), fus = fusKwh(), fac = parseNum($('so-fac').value);
   if (!fecha || (ret == null && fus == null)) { toast('Anota al menos el medidor o FusionSolar', false); return; }
   if (!fac || fac <= 0) { toast('Revisa el factor', false); return; }
+  const riego = ($('so-riego') || {}).value || '';
+  if (!riego) { toast('💧 Indica si hubo riego desde el registro anterior (No, Bajo, Medio o Alto)', false); const r0 = document.querySelector('[data-rg]'); if (r0) r0.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
   const ed = S.editLec ? S.lec.find(l => l.id === S.editLec) : null;
   const F = filasSolar(sid).filter(r => !ed || r.l.id !== ed.id), ul = ed ? null : F.length ? F[F.length - 1].l : null;
   if (ul && ret != null && ul.lectura != null && ret < ul.lectura && !confirm(`El medidor (${num(ret, 2)}) marca menos que el registro anterior (${num(ul.lectura, 2)}). ¿Guardar igual?`)) return;
@@ -1886,8 +2023,8 @@ window.guardarSolar = async function (sid) {
   if (ul && fus != null && ul.fusion != null && fus - ul.fusion > 20000 && !confirm(`Entre este registro y el anterior FusionSolar sumaría ${num((fus - ul.fusion) / 1000, 1)} MWh. ¿Está bien la unidad (MWh o kWh)?`)) return;
   try {
     if (fac !== (s.constante || 1)) await updateDoc(doc(db, 'energia_suministros', sid), { constante: fac });
-    if (ed) await updateDoc(doc(db, 'energia_lecturas', ed.id), { fecha, hora, lectura: ret, inyectada: iny, fusion: fus, obs: $('so-obs').value.trim(), editado_por: USER.nombre, tsEdit: Date.now() });
-    else await addDoc(collection(db, 'energia_lecturas'), { suministro: sid, fecha, hora, lectura: ret, inyectada: iny, fusion: fus, solar: true, origen: 'manual', obs: $('so-obs').value.trim(), reinicio: false, registrado_por: USER.nombre, ts: Date.now() });
+    if (ed) await updateDoc(doc(db, 'energia_lecturas', ed.id), { fecha, hora, lectura: ret, inyectada: iny, fusion: fus, riego, obs: $('so-obs').value.trim(), editado_por: USER.nombre, tsEdit: Date.now() });
+    else await addDoc(collection(db, 'energia_lecturas'), { suministro: sid, fecha, hora, lectura: ret, inyectada: iny, fusion: fus, riego, solar: true, origen: 'manual', obs: $('so-obs').value.trim(), reinicio: false, registrado_por: USER.nombre, ts: Date.now() });
     S.editLec = null; await cargarTodo(); render(); toast(ed ? '✓ Registro corregido' : '✓ Registro guardado');
   } catch (e) { toast('Error: ' + e.message, false); }
 };
