@@ -1438,6 +1438,7 @@ async function actualizarDatosCampo(manual) {
       potreros: (d.potreros || []).filter(p => Array.isArray(p.poligono) && p.poligono.length >= 3).map(p => ({ nombre: p.nombre, poligono: p.poligono, cultivo: p.tipo === 'frutal' ? (p.cultivoPermanente || null) : null })),
       zonas: sz.exists() ? (sz.data().zonas || []) : [],
       anchosCultivo: sz.exists() && sz.data().anchosCultivo ? sz.data().anchosCultivo : null,
+      cuadrillas: (datosCampo && datosCampo.cuadrillas) || [],
       ts: Date.now()
     };
     ls.set('cosecha_datos_campo', datosCampo);
@@ -1494,10 +1495,40 @@ function quitarSesion(msj) {
   pintarBarraEquipo();
 }
 // Después de entrar (con PIN o desde la app): elige equipo y parte
-function entrarComo(nombre, admin) {
+// ── Quién va en cada máquina, asignado antes por el administrador (config/cosecha_equipo) ──
+// JC (28-12-2026): "debería poder tener antes asignado quién estará en la cosechadora y quién en el carro, para que si están
+// los 2 conectados, se enlacen automáticamente"
+const normNom = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+function asignacionDe(nombre) {
+  const cs = (datosCampo && datosCampo.cuadrillas) || [], n = normNom(nombre);
+  const c1 = cs.find(c => c.cosechadora && normNom(c.opCos) === n); if (c1) return { rol: 'cosechadora', c: c1 };
+  const c2 = cs.find(c => c.cosechadora && normNom(c.opCarro) === n); if (c2) return { rol: 'cestari', c: c2 };
+  return null;
+}
+async function traerCuadrillas() {
+  if (!navigator.onLine) return;
+  try { const sn = await conTimeout(getDoc(doc(db, 'config', 'cosecha_equipo')), 8000); datosCampo.cuadrillas = sn.exists() ? (sn.data().cuadrillas || []) : []; ls.set('cosecha_datos_campo', datosCampo); } catch (e) { console.warn('cuadrillas', e); }
+}
+function aplicarAsignacion(nombre) {
+  const A = asignacionDe(nombre); if (!A) return null;
+  const c = A.c;
+  rol = A.rol; ls.set('cosecha_rol', rol);
+  if (A.rol === 'cosechadora') {
+    if (ajustes.equipo !== c.cosechadora) { aplicando = false; ls.set('cosecha_aplicando', false); const a = activa(); if (a && a.equipo && a.equipo !== c.cosechadora) { activaId = null; guardarAplicaciones(); } }
+    ajustes = { ...ajustes, equipo: c.cosechadora, prestador: !!c.prestador, ...(Number(c.ancho) > 0 ? { ancho: Number(c.ancho) } : {}), ...(c.vmin !== '' && c.vmin != null && isFinite(c.vmin) ? { vmin: Number(c.vmin) } : {}), ...(Number(c.vmax) > 0 ? { vmax: Number(c.vmax) } : {}) };
+    ls.set('cosecha_ajustes', ajustes);
+  } else { ceSel = [c.cosechadora]; ls.set('cestari_cos', ceSel); }
+  mostrarAviso(A.rol === 'cosechadora' ? `👥 Hoy vas en la cosechadora ${c.cosechadora}${c.opCarro ? ' · carro tolva: ' + c.opCarro : ''}` : `👥 Hoy vas en el carro tolva de ${c.cosechadora}${c.opCos ? ' (' + c.opCos + ')' : ''}`);
+  ls.set('cosecha_asig_dia', diaLocal(Date.now()));
+  return A;
+}
+async function entrarComo(nombre, admin) {
   sesion = { nombre, admin, ts: Date.now() }; ls.set('cosecha_sesion', sesion);
   cerrarCapa('capa-login');
+  await traerCuadrillas();
+  const asig = aplicarAsignacion(nombre);
   if (rol === 'cestari') { abrirCestari(); return; }
+  if (asig) { if (jornadaVigente()) { pintarBarraEquipo(); redibujarAplicado(); pintarAplicacion(); pedirPantalla(); iniciarGPS(); subir(); enlazarCosechadora(); } else aplicarTractor(ajustes.equipo); return; }
   const mios = equiposDe(nombre);
   eqElegido = '';
   if (admin || !mios.length) { eqElegido = mios[0] || ''; abrirAjustes(); return; }
@@ -1955,6 +1986,13 @@ document.getElementById('aviso').onclick = e => { e.target.style.display = 'none
     else abrirAjustes();
   }
   actualizarDatosCampo(false);
+  // Asignación del día (si el administrador cambió quién va dónde, se aplica una vez al día)
+  if (sesion) traerCuadrillas().then(() => {
+    if (ls.get('cosecha_asig_dia', '') === diaLocal(Date.now())) return;
+    const antes = rol + '|' + (rol === 'cestari' ? ceSel.join(',') : ajustes.equipo);
+    const A = aplicarAsignacion(sesion.nombre);
+    if (A && antes !== rol + '|' + (rol === 'cestari' ? ceSel.join(',') : ajustes.equipo)) setTimeout(() => location.reload(), 1500);
+  });
   subir();
   traerAbiertasCompartidas().then(traerTrazosOtros);
   enlazarCosechadora();

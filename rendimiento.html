@@ -93,6 +93,14 @@
     </div>
     <div class="field"><label>Cultivos (según la siembra de cada potrero)</label><div class="chips" id="av-cultivos"></div></div>
   </div>
+  <div class="panel">
+    <details id="eq-det">
+      <summary>👥 Quién va en cada máquina <span class="nota" id="eq-res"></span></summary>
+      <div class="nota" style="margin:6px 0 8px">Asigna antes de la cosecha quién va en cada cosechadora y quién en su carro tolva (Cestari). Al entrar con su PIN al Modo cosecha, a cada uno se le abre su máquina, y los dos celulares quedan enlazados solos. El ancho de corte y las velocidades se le cargan a la cosechadora.</div>
+      <div id="eq-filas"></div>
+      <div style="display:flex;gap:8px;margin-top:8px" id="eq-bot"><button class="btn btn-sec" onclick="eqAgregar()">➕ Agregar cosechadora</button><button class="btn btn-verde" style="flex:1" onclick="eqGuardar()">💾 Guardar</button></div>
+    </details>
+  </div>
   <div class="panel"><div id="av-kpis"><span class="nota">Elige uno o más cultivos.</span></div></div>
   <div id="mapa-av"></div>
   <div id="av-ley" class="nota" style="margin:6px 2px 12px"></div>
@@ -876,6 +884,52 @@ window.guardarResultados = async function () {
   } catch (e) { toast('No se pudo guardar: ' + e.message, false); }
 };
 
+// ── 👥 Quién va en cada máquina (config/cosecha_equipo) ──
+// JC (28-12-2026): "debería poder tener antes asignado quién estará en la cosechadora y quién en el carro, para que si están los 2 conectados, se enlacen automáticamente"
+let EQC = [], operadoresCfg = [], ENL = {};
+const normNomEq = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+const vacioCuad = () => ({ cosechadora: '', opCos: '', opCarro: '', ancho: '', vmin: 2, vmax: 6, prestador: false });
+function pintarEquipoCos() {
+  const ed = !!(usuario && usuario.admin), ops = [...new Set([...operadoresCfg, ...Object.keys(permisosPruebas || {})])].filter(Boolean).sort((a, b) => a.localeCompare(b));
+  const sel = (i, campo, v) => `<select ${ed ? '' : 'disabled'} onchange="eqCampo(${i},'${campo}',this.value)"><option value="">—</option>${ops.map(o => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}${v && !ops.includes(v) ? `<option selected>${esc(v)}</option>` : ''}</select>`;
+  const vivo = eq => { const u = Object.values(AV.ubic || {}).find(x => x.equipo === eq && x.modo === 'cosecha'); return u && Date.now() - (u.ts || 0) < 3 * 60000; };
+  const enl = eq => { const e = ENL[clave(eq)]; return e && Date.now() - (e.ts || 0) < 3 * 60000 ? e : null; };
+  $('eq-filas').innerHTML = EQC.length ? EQC.map((c, i) => `<div style="border:1px solid var(--borde);border-radius:10px;padding:10px;margin-bottom:8px">
+      <div class="grid">
+        <div class="field"><label>🌾 Cosechadora</label><input list="eq-lista" value="${esc(c.cosechadora || '')}" ${ed ? '' : 'disabled'} onchange="eqCampo(${i},'cosechadora',this.value)" placeholder="equipo o prestador"></div>
+        <div class="field"><label>Operador de la cosechadora</label>${sel(i, 'opCos', c.opCos)}</div>
+        <div class="field"><label>⚖️ Operador del carro tolva</label>${sel(i, 'opCarro', c.opCarro)}</div>
+        <div class="field"><label>Ancho de corte (m)</label><input type="number" step="0.1" value="${c.ancho ?? ''}" ${ed ? '' : 'disabled'} onchange="eqCampo(${i},'ancho',this.value)"></div>
+        <div class="field"><label>Cosechando entre (km/h)</label><div style="display:flex;gap:6px;align-items:center"><input type="number" step="0.5" value="${c.vmin ?? ''}" ${ed ? '' : 'disabled'} onchange="eqCampo(${i},'vmin',this.value)"><span>y</span><input type="number" step="0.5" value="${c.vmax ?? ''}" ${ed ? '' : 'disabled'} onchange="eqCampo(${i},'vmax',this.value)"></div></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px">
+        <label class="chk" style="margin:0"><input type="checkbox" ${c.prestador ? 'checked' : ''} ${ed ? '' : 'disabled'} onchange="eqCampo(${i},'prestador',this.checked)"> Prestador de servicio</label>
+        <span class="nota" style="flex:1">${c.cosechadora ? `${vivo(c.cosechadora) ? '🟢 cosechadora en línea' : '⚪ cosechadora sin conectar'} · ${enl(c.cosechadora) ? `🔗 enlazada con el carro de ${esc(enl(c.cosechadora).cestari || '')}` : '⚪ carro sin conectar'}` : ''}</span>
+        ${ed ? `<button class="btn btn-sec btn-mini" onclick="eqQuitar(${i})">🗑 Quitar</button>` : ''}
+      </div></div>`).join('') + `<datalist id="eq-lista">${(equiposConfig || []).map(e => `<option value="${esc(typeof e === 'string' ? e : e.nombre || '')}">`).join('')}</datalist>`
+    : '<div class="nota">Todavía no hay asignaciones.</div>';
+  $('eq-bot').style.display = ed ? 'flex' : 'none';
+  resumenEq();
+}
+function resumenEq() { $('eq-res').textContent = EQC.length ? `· ${EQC.filter(c => c.cosechadora).map(c => `${c.cosechadora}: ${c.opCos || '—'} + carro ${c.opCarro || '—'}`).join(' · ')}` : ''; }
+window.eqCampo = (i, k, v) => { EQC[i][k] = k === 'prestador' ? !!v : v; if (k === 'cosechadora') pintarEquipoCos(); else resumenEq(); };
+window.eqAgregar = () => { EQC.push(vacioCuad()); pintarEquipoCos(); };
+window.eqQuitar = i => { if (confirm('¿Quitar esta cosechadora de la asignación?')) { EQC.splice(i, 1); pintarEquipoCos(); } };
+window.eqGuardar = async function () {
+  const n = normNomEq, c = EQC.filter(x => String(x.cosechadora || '').trim());
+  for (const x of c) { if (x.opCos && x.opCarro && n(x.opCos) === n(x.opCarro)) { toast(`${x.cosechadora}: la misma persona no puede ir en la cosechadora y en el carro`, false); return; } }
+  const todos = c.flatMap(x => [x.opCos, x.opCarro]).filter(Boolean).map(n), dup = todos.find((v, i) => todos.indexOf(v) !== i);
+  if (dup) { toast('Una persona está asignada a dos lugares: revisa', false); return; }
+  const limpio = c.map(x => ({ cosechadora: String(x.cosechadora).trim(), opCos: x.opCos || '', opCarro: x.opCarro || '', ancho: x.ancho === '' ? null : Number(x.ancho) || null, vmin: x.vmin === '' || x.vmin == null ? null : Number(x.vmin), vmax: x.vmax === '' ? null : Number(x.vmax) || null, prestador: !!x.prestador }));
+  try { await setDoc(doc(db, 'config', 'cosecha_equipo'), { cuadrillas: limpio, ts: Date.now(), por: usuario ? usuario.nombre : null }); toast('✓ Asignación guardada: al entrar al Modo cosecha se les abre su máquina'); }
+  catch (e) { toast('No se pudo guardar: ' + e.message, false); }
+};
+function iniciarEquipoCos() {
+  onSnapshot(doc(db, 'config', 'cosecha_equipo'), sn => { const d = sn.exists() ? sn.data() : {}; if (!document.activeElement || !$('eq-filas').contains(document.activeElement)) { EQC = (d.cuadrillas || []).map(x => ({ ...vacioCuad(), ...x, ancho: x.ancho ?? '', vmin: x.vmin ?? '', vmax: x.vmax ?? '' })); pintarEquipoCos(); } }, e => console.warn('equipo cosecha', e));
+  onSnapshot(collection(db, 'cosecha_enlace'), sn => { ENL = Object.fromEntries(sn.docs.map(x => [x.id, x.data()])); pintarEquipoCos(); }, e => console.warn('enlace', e));
+  setInterval(pintarEquipoCos, 60000);
+}
+
 // ════ 🛰 Avance en vivo y ⚖️ pesajes de romana (JC, 28-12-2026: "rendimiento por potrero y avance en vivo";
 //      kilos de "romana propia o báscula" y "estimado por tolva"; cosecha propia o de prestador según el cultivo) ════
 const G_AV = 2; // celda (m) para medir la superficie cosechada
@@ -1325,6 +1379,7 @@ function revisarAcceso() {
   let d = {};
   try { const s = await getDoc(doc(db, 'config', 'datos')); d = s.exists() ? s.data() : {}; } catch (e) { toast('No se pudo leer la configuración: ' + e.message, false); }
   permisosPruebas = d.permisosPruebas || {};
+  operadoresCfg = d.operadores || [];
   revisarAcceso(); await accesoListo;
   equiposConfig = d.equipos || [];
   potreros = (d.potreros || []).filter(p => polValido(p.poligono)).map(p => {
@@ -1344,7 +1399,7 @@ function revisarAcceso() {
   let dAv = null; try { dAv = localStorage.getItem('av_desde'); } catch (e) {}
   $('av-desde').value = dAv || diaMenos(diaISO(Date.now()), 60);
   let v = 'avance'; try { v = localStorage.getItem('rend_vista') || 'avance'; } catch (e) {}
-  pintarCultivosAv(); verVista(v); iniciarAvance();
+  pintarCultivosAv(); verVista(v); iniciarAvance(); iniciarEquipoCos();
 })();
 </script>
 </body>
