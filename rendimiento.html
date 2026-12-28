@@ -291,6 +291,7 @@ let PTS = {};               // equipo → puntos ordenados
 let cambiosDesc = {};       // id → { kgEditado?, anulada? } sin guardar
 let R = null;               // resultado del cálculo
 let PES_AN = [];            // pesajes de romana del período (análisis)
+let REC_AN = [];            // kilos anotados en el carro tolva (análisis)
 
 function normPoly(pol) { return (pol || []).map(c => Array.isArray(c) ? [Number(c[0]), Number(c[1])] : [Number(c.lat), Number(c.lng)]); }
 function polValido(arr) { return Array.isArray(arr) && arr.length >= 3; }
@@ -339,6 +340,8 @@ window.cargar = async function () {
     const sd = await getDocs(query(collection(db, 'cosecha_descargas'), where('dia', '>=', dPrev), where('dia', '<=', d1)));
     DESC = sd.docs.map(x => ({ id: x.id, ...x.data() })).filter(x => isFinite(x.t)).sort((a, b) => a.t - b.t);
     try { const sp = await getDocs(query(collection(db, 'cosecha_pesajes'), where('dia', '>=', dPrev), where('dia', '<=', diaMenos(d1, -4)))); PES_AN = sp.docs.map(x => ({ id: x.id, ...x.data() })); } catch (e) { PES_AN = []; console.warn('pesajes', e); }
+    try { const sr = await getDocs(query(collection(db, 'cosecha_cestari'), where('dia', '>=', dPrev), where('dia', '<=', d1))); REC_AN = sr.docs.map(x => ({ id: x.id, ...x.data() })); } catch (e) { REC_AN = []; console.warn('carro', e); }
+    DESC = descargasConCarro(DESC, REC_AN);
     const enRango = DESC.filter(x => x.dia >= d0 && x.dia <= d1 && !x.anulada);
     if (!enRango.length) {
       PTS = {}; R = null; limpiarMapa();
@@ -462,16 +465,16 @@ function procesar(encuadrar) {
   tolvasR.sort((a, b) => a.t - b.t).forEach((t, i) => { t.n = i + 1; });
   const kgBruto = tolvasR.filter(t => t.m2 > 0).reduce((s, t) => s + t.kg, 0);
   const kgReal = Number($('kgreal').value) || 0;
-  const FP = factoresPesaje(DESC, PES_AN, kgDe, anuladaDe);
-  const fMan = !FP.n && kgReal > 0 && kgBruto > 0 ? kgReal / kgBruto : null;
-  const conP = tolvasR.filter(t => FP.map.has(t.id)).length;
-  $('nota-cal').textContent = FP.n ? `Calibrado con ${FP.n} pesaje${FP.n === 1 ? '' : 's'} de romana (pestaña ⚖️): ${conP} de ${tolvasR.length} tolvas con su propio pesaje; el resto con el factor promedio ${nf(FP.global, 3)}. Este campo no se usa mientras haya pesajes.`
+  const KR = kilosReales(DESC, PES_AN, anuladaDe, d => (cambiosDesc[d.id] && cambiosDesc[d.id].kgEditado != null) ? cambiosDesc[d.id].kgEditado : d.kgEditado);
+  const fMan = !KR.nP && !KR.nR && kgReal > 0 && kgBruto > 0 ? kgReal / kgBruto : null;
+  const conFijo = tolvasR.filter(t => KR.fijo(t.d) != null).length, conP = tolvasR.filter(t => KR.fac.has(t.id)).length;
+  $('nota-cal').textContent = (KR.nP || KR.nR) ? `Kilos reales: ${conFijo} tolva${conFijo === 1 ? '' : 's'} con los kilos del carro tolva o corregidos a mano, ${conP} con el pesaje de su camión (⚖️)${tolvasR.length - conFijo - conP > 0 ? `; las otras ${tolvasR.length - conFijo - conP} con el factor promedio ${nf(KR.global, 3)}` : ''}. Este campo no se usa mientras haya kilos reales.`
     : fMan ? `Factor de calibración: ${nf(fMan, 3)} (tolvas suman ${fmtKg(kgBruto)}; romana ${fmtKg(kgReal)}).` : 'Si pesaste los camiones, anótalos en ⚖️ Pesajes de romana (cada camión con sus descargas). O pon aquí el total del período: todos los kilos se ajustan en la misma proporción.';
   tolvasR.forEach(t => {
-    t.fac = FP.map.get(t.id) ?? FP.global ?? fMan ?? 1; t.kgCal = t.kg * t.fac;
+    t.kgCal = KR.kgFinal(t.d, fMan); t.sinKg = t.kgCal == null; t.fac = t.kg > 0 && !t.sinKg ? t.kgCal / t.kg : 1;
     const base = modo === 'tiempo' ? t.msEf : t.m2;
-    t.segs.forEach(s => { s.kg = base > 0 ? t.kgCal * (modo === 'tiempo' ? s.msEf : s.m2) / base : 0; });
-    t.kgha = t.m2 > 0 ? t.kgCal / (t.m2 / 10000) : null;
+    t.segs.forEach(s => { s.kg = t.sinKg ? null : base > 0 ? t.kgCal * (modo === 'tiempo' ? s.msEf : s.m2) / base : 0; });
+    t.kgha = t.m2 > 0 && !t.sinKg ? t.kgCal / (t.m2 / 10000) : null;
     t.velMedia = t.ms ? t.sv / t.ms : null;
   });
   // kg/ha raros: muy lejos de la mediana de las tolvas
@@ -481,7 +484,7 @@ function procesar(encuadrar) {
   // 5) Sectores
   const celdas = new Map();
   segsR.forEach(s => {
-    if (!s.m2 || !s.celdas) return;
+    if (!s.m2 || !s.celdas || s.kg == null) return;
     const kgM2 = s.kg / s.m2;
     s.celdas.forEach((m2, ck) => {
       let c = celdas.get(ck);
@@ -518,12 +521,12 @@ function procesar(encuadrar) {
   segsR.forEach(s => {
     const k = s.pot || 'Fuera de potreros';
     const p = P[k] || (P[k] = { nombre: k, kg: 0, m2: 0, ms: 0, sv: 0, tolvas: new Set(), equipos: new Set(), dias: new Set() });
-    p.kg += s.kg || 0; p.m2 += s.m2; p.ms += s.dt; p.sv += s.kmh * s.dt; p.tolvas.add(s.tolva.n); p.equipos.add(s.eq); p.dias.add(diaISO(s.t1));
+    p.kg += s.kg || 0; p.m2 += s.m2; if (s.kg != null) p.m2Kg = (p.m2Kg || 0) + s.m2; p.ms += s.dt; p.sv += s.kmh * s.dt; p.tolvas.add(s.tolva.n); p.equipos.add(s.eq); p.dias.add(diaISO(s.t1));
   });
   Object.values(P).forEach(p => {
     const cfg = potreros.find(x => x.nombre === p.nombre);
     p.haPot = cfg ? cfg.ha : null;
-    p.ha = p.m2 / 10000; p.kgha = p.ha > 0 ? p.kg / p.ha : null;
+    p.ha = p.m2 / 10000; p.kgha = p.m2Kg > 0 ? p.kg / (p.m2Kg / 10000) : null;
     p.pct = p.haPot ? p.ha / p.haPot * 100 : null;
     p.haH = p.ms ? p.ha / (p.ms / 3600000) : null; p.vel = p.ms ? p.sv / p.ms : null;
     // estadística de sectores (ponderada por superficie)
@@ -541,11 +544,13 @@ function procesar(encuadrar) {
     });
     p.cultivo = cultivoDe[p.nombre] || null;
   });
-  const kgTot = tolvasR.filter(t => t.m2 > 0).reduce((s, t) => s + t.kgCal, 0);
-  const factor = kgBruto > 0 ? kgTot / kgBruto : 1;
+  const kgTot = tolvasR.filter(t => t.m2 > 0 && !t.sinKg).reduce((s, t) => s + t.kgCal, 0);
+  const m2Kg = segsR.filter(x => x.kg != null).reduce((s, x) => s + x.m2, 0);
+  const kgBrutoK = tolvasR.filter(t => t.m2 > 0 && !t.sinKg && t.kg > 0).reduce((s, t) => s + t.kg, 0);
+  const factor = kgBrutoK > 0 ? tolvasR.filter(t => t.m2 > 0 && !t.sinKg && t.kg > 0).reduce((s, t) => s + t.kgCal, 0) / kgBrutoK : 1;
   const m2Tot = segsR.reduce((s, x) => s + x.m2, 0);
   const msTot = segsR.reduce((s, x) => s + x.dt, 0);
-  R = { segs: segsR, segsNo, tolvas: tolvasR, celdas: listaC, potreros: P, C, factor, kgTot, m2Tot, msTot, enCurso, nFueraVel, nFueraPot, med, aLL };
+  R = { segs: segsR, segsNo, tolvas: tolvasR, celdas: listaC, potreros: P, C, factor, kgTot, m2Tot, m2Kg, msTot, enCurso, nFueraVel, nFueraPot, med, aLL };
   avisos();
   pintarTablas();
   dibujar();
@@ -556,6 +561,8 @@ window.procesar = procesar;
 function avisos() {
   const a = [];
   if (R.enCurso.m2 > 500) a.push(`<div class="aviso">🧺 Hay ${nf(R.enCurso.m2 / 10000, 2)} ha cosechadas después de la última descarga (tolva en curso): no se cuentan hasta que se marque la descarga.</div>`);
+  const sinKg = R.tolvas.filter(t => t.sinKg && t.m2 > 0);
+  if (sinKg.length) a.push(`<div class="aviso">⚖️ ${sinKg.length} descarga(s) todavía sin kilos (${nf(sinKg.reduce((s, t) => s + t.m2, 0) / 10000, 2)} ha): falta que el carro tolva anote su carga. Esa superficie no entra en el rendimiento ni en el mapa.</div>`);
   const sinSup = R.tolvas.filter(t => t.m2 <= 0);
   if (sinSup.length) a.push(`<div class="aviso mal">⚠️ ${sinSup.length} descarga(s) sin superficie cosechada antes (¿se marcó dos veces, o el GPS no grabó?). Sus kilos no se reparten: revísalas en la tabla de tolvas.</div>`);
   if (R.nFueraVel > 10 * 60000) a.push(`<div class="aviso">ℹ️ ${Math.round(R.nFueraVel / 60000)} min con el botón en "cosechando" pero fuera del rango de velocidad: no se contaron (vueltas, esperas o traslados).</div>`);
@@ -567,7 +574,7 @@ const fmtH = ms => { const m = Math.round(ms / 60000); return m >= 60 ? `${Math.
 function pintarTablas() {
   if (!R) { $('kpis').innerHTML = '<span class="nota">Sin datos.</span>'; $('tab-pot').innerHTML = ''; $('tab-tolvas').innerHTML = ''; $('info-sec').textContent = ''; return; }
   const kp = (v, l) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`;
-  const ha = R.m2Tot / 10000, kgha = ha ? R.kgTot / ha : null;
+  const ha = R.m2Tot / 10000, kgha = R.m2Kg ? R.kgTot / (R.m2Kg / 10000) : null;
   $('kpis').innerHTML = kp(fmtKg(R.kgTot), R.factor !== 1 ? `cosechados (calibrado ×${nf(R.factor, 3)})` : 'cosechados (según tolvas)') +
     kp(nf(ha, 2) + ' ha', 'cosechadas') + kp(kgha ? fmtKg(kgha) : '—', 'promedio por ha') + kp(kgha ? nf(kgha / 100, 1) : '—', 'qq/ha') +
     kp(String(R.tolvas.length), 'tolvas descargadas') + kp(fmtH(R.msTot), 'cosechando') +
@@ -596,10 +603,10 @@ function filasTolvas() {
     const t = R.tolvas.find(x => x.id === d.id), an = anuladaDe(d), kg = kgDe(d), edit = cambiosDesc[d.id] || {};
     const pots = t ? Object.entries(t.pots).sort((a, b) => b[1] - a[1]).map(([n]) => esc(n)).join(', ') : '';
     return `<tr class="${an ? 'anulada' : (t && t.raro ? 'raro' : '')}"><td>${t ? t.n : '—'}</td><td>${esc(d.equipo || '')}</td><td>${diaTxt(d.t)}</td><td>${horaTxt(d.t)}${d.manual ? ' ✍️' : ''}</td>
-      <td class="n"><input type="number" step="50" value="${Math.round(kg)}" onchange='editarKg(${JSON.stringify(d.id)}, this.value)'${edit.kgEditado != null || d.kgEditado != null ? ' style="border-color:#F5A623"' : ''}></td>
+      <td class="n">${d.virtual ? `<b>${fmtKg(d.kgReal)}</b><div class="nota">⚖️ anotada en el carro</div>` : `<input type="number" step="50" value="${Math.round(kg)}" onchange='editarKg(${JSON.stringify(d.id)}, this.value)'${edit.kgEditado != null || d.kgEditado != null ? ' style="border-color:#F5A623"' : ''}>${d.kgReal != null ? `<div class="nota">⚖️ carro ${fmtKg(d.kgReal)}</div>` : ''}`}</td>
       <td class="n">${t ? nf(t.m2 / 10000, 2) : '—'}</td><td class="n">${t && t.kgha ? '<b>' + nf(t.kgha, 0) + '</b>' : '—'}</td><td class="n">${t && t.kgha ? nf(t.kgha / 100, 1) : '—'}</td>
       <td>${pots || (t && t.m2 <= 0 ? '<span style="color:#B91C1C">sin superficie</span>' : '')}</td><td class="n">${t ? fmtH(t.ms) : '—'}</td><td class="n">${t ? nf(t.velMedia, 1) : '—'}</td>
-      <td><input type="checkbox" ${an ? 'checked' : ''} onchange='anular(${JSON.stringify(d.id)}, this.checked)'></td>
+      <td>${d.virtual ? '' : `<input type="checkbox" ${an ? 'checked' : ''} onchange='anular(${JSON.stringify(d.id)}, this.checked)'>`}</td>
       <td>${t && t.segs.length ? `<button class="btn btn-sec btn-mini" onclick='verTolva(${t.n})'>Ver</button>` : ''}</td></tr>`;
   }).join('');
 }
@@ -612,6 +619,7 @@ function pintarBotonGuardar() { const n = Object.keys(cambiosDesc).length; $('bt
 window.guardarDescargas = async function () {
   try {
     for (const [id, c] of Object.entries(cambiosDesc)) {
+      if (id.startsWith('ce_')) continue;
       const data = { tsEdit: Date.now(), editadoPor: usuario ? usuario.nombre : null };
       if (c.kgEditado != null) data.kgEditado = c.kgEditado;
       if (c.anulada != null) data.anulada = c.anulada;
@@ -820,17 +828,51 @@ window.guardarResultados = async function () {
 // ════ 🛰 Avance en vivo y ⚖️ pesajes de romana (JC, 28-12-2026: "rendimiento por potrero y avance en vivo";
 //      kilos de "romana propia o báscula" y "estimado por tolva"; cosecha propia o de prestador según el cultivo) ════
 const G_AV = 2; // celda (m) para medir la superficie cosechada
-const AV = { desde: null, sel: null, lotes: {}, desc: [], pes: [], ubic: {}, cos: [], subs: [], subsEq: {}, grids: {}, res: null, t: null, cargado: false, editPes: null, marcadas: new Set(), mapa: null, capaPot: null, capaCub: null, capaEq: null };
+const AV = { desde: null, sel: null, lotes: {}, desc: [], recs: [], pes: [], ubic: {}, cos: [], subs: [], subsEq: {}, grids: {}, res: null, t: null, cargado: false, editPes: null, marcadas: new Set(), mapa: null, capaPot: null, capaCub: null, capaEq: null };
 const kgEstD = d => d.kgEditado != null ? d.kgEditado : d.kg;
 const diasEntre = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 86400000);
-function factoresPesaje(descs, pes, kgFn = kgEstD, anul = d => !!d.anulada) {
-  const porId = new Map(descs.map(d => [d.id, d])), map = new Map(); let sK = 0, sE = 0, n = 0;
-  (pes || []).forEach(p => {
-    const ds = (p.descargas || []).map(id => porId.get(id)).filter(d => d && !anul(d)), est = ds.reduce((s, d) => s + (kgFn(d) || 0), 0);
-    if (!(est > 0 && p.kg > 0)) return;
-    const f = p.kg / est; ds.forEach(d => map.set(d.id, f)); sK += p.kg; sE += est; n++;
+// Une las anotaciones del carro tolva (cosecha_cestari, romana del Cestari) con las descargas de la cosechadora:
+// 1) enlace explícito, 2) misma cosechadora y ±15 min, la más cercana. Igual que en cosecha.html.
+function unirCestari(descs, recs) {
+  const kg = new Map(), recDe = new Map(), libresR = [];
+  const vivas = recs.filter(r => !r.anulada && r.kg > 0), ds = descs.filter(d => !d.anulada);
+  const porId = new Map(ds.map(d => [d.id, d])), porCes = new Map(ds.filter(d => d.cestari).map(d => [d.cestari, d.id]));
+  vivas.forEach(r => {
+    let lista = (r.descargas && r.descargas.length ? r.descargas : r.descarga ? [r.descarga] : []).filter(id => porId.has(id));
+    if (!lista.length && porCes.has(r.id)) lista = [porCes.get(r.id)];
+    if (!lista.length) { libresR.push(r); return; }
+    // una carga del carro puede juntar varias descargas de la cosechadora: los kilos se reparten según la superficie de cada una
+    const pesos = lista.map(id => porId.get(id).m2 || 0), tot = pesos.reduce((a, b) => a + b, 0);
+    lista.forEach((id, i) => kg.set(id, (kg.get(id) || 0) + r.kg * (tot > 0 ? pesos[i] / tot : 1 / lista.length)));
+    recDe.set(r.id, lista);
   });
-  return { map, global: sE > 0 ? sK / sE : null, n };
+  const pares = [];
+  libresR.forEach(r => ds.forEach(d => { if (kg.has(d.id) || d.equipo !== r.cosechadora) return; const dt = Math.abs(d.t - r.t); if (dt <= 15 * 60000) pares.push([dt, r, d]); }));
+  pares.sort((a, b) => a[0] - b[0]);
+  const usadas = new Set();
+  pares.forEach(([, r, d]) => { if (usadas.has(r.id) || kg.has(d.id)) return; kg.set(d.id, r.kg); recDe.set(r.id, [d.id]); usadas.add(r.id); });
+  return { kg, recDe, sueltas: libresR.filter(r => !usadas.has(r.id)) };
+}
+// Descargas con los kilos del carro; lo que el carro anotó sin descarga de la cosechadora (pasados 20 min) entra como descarga propia
+function descargasConCarro(descs, recs) {
+  const U = unirCestari(descs, recs || []);
+  const out = descs.map(d => { const k = U.kg.get(d.id); return k != null ? { ...d, kgReal: k } : d; });
+  U.sueltas.filter(r => Date.now() - r.t > 20 * 60000).forEach(r => out.push({ id: 'ce_' + r.id, equipo: r.cosechadora, t: r.t, dia: r.dia, kg: r.kg, kgReal: r.kg, virtual: true, potrero: null, operador: r.operador || null, anulada: false }));
+  return out.sort((a, b) => a.t - b.t);
+}
+// Kilos de cada descarga: corregido a mano > carro tolva > pesaje del camión (factor) > promedio de lo pesado > manual > estimado
+function kilosReales(descs, pes, anul = d => !!d.anulada, kgEdit = d => d.kgEditado) {
+  const porId = new Map(descs.map(d => [d.id, d])), fac = new Map(); let sK = 0, sE = 0, nP = 0, nR = 0;
+  const fijo = d => { const e = kgEdit(d); return e != null ? e : d.kgReal != null ? d.kgReal : null; };
+  descs.forEach(d => { if (anul(d) || d.virtual) return; const f = fijo(d); if (f != null && d.kg > 0) { sK += f; sE += d.kg; nR++; } });
+  (pes || []).forEach(p => {
+    const ds = (p.descargas || []).map(id => porId.get(id)).filter(d => d && !anul(d)); if (!ds.length || !(p.kg > 0)) return;
+    const kFix = ds.reduce((s, d) => s + (fijo(d) ?? 0), 0), libres = ds.filter(d => fijo(d) == null), est = libres.reduce((s, d) => s + (d.kg || 0), 0);
+    if (!(est > 0)) return;
+    const f = Math.max(0, p.kg - kFix) / est; libres.forEach(d => fac.set(d.id, f)); sK += p.kg - kFix; sE += est; nP++;
+  });
+  const global = sE > 0 ? sK / sE : null;
+  return { fac, global, nP, nR, fijo, kgFinal: (d, manual) => { const f = fijo(d); if (f != null) return f; if (!(d.kg > 0)) return null; return d.kg * (fac.get(d.id) ?? global ?? manual ?? 1); } };
 }
 window.verVista = function (v) {
   try { localStorage.setItem('rend_vista', v); } catch (e) {}
@@ -859,6 +901,9 @@ function iniciarAvance() {
     AV.pes = sn.docs.map(x => ({ id: x.id, ...x.data() })).sort((a, b) => b.t - a.t);
     programarAv(); if ($('vista-pesajes').style.display !== 'none') pintarPesajes();
   }, e => console.warn('pesajes', e)));
+  AV.subs.push(onSnapshot(query(collection(db, 'cosecha_cestari'), where('dia', '>=', AV.desde)), sn => {
+    AV.recs = sn.docs.map(x => ({ id: x.id, ...x.data() })); programarAv(); if ($('vista-pesajes').style.display !== 'none') pintarPesajes();
+  }, e => console.warn('carro', e)));
   AV.subs.push(onSnapshot(collection(db, 'cosechas_campo'), sn => {
     const t0 = new Date(AV.desde + 'T00:00:00').getTime();
     AV.cos = sn.docs.map(x => ({ id: x.id, ...x.data() })).filter(c => (c.inicio || 0) >= t0 || c.estado === 'abierta');
@@ -948,7 +993,8 @@ function calcularAvance() {
   const P = {};
   pots.forEach(p => { const g = gridDe(p); P[p.nombre] = { p, g, A: g ? new Uint16Array(g.nx * g.ny) : null, ms: 0, msHoy: 0, eqs: new Set(), prest: false, ultimo: 0, kg: 0, m2Kg: 0, m2Curso: 0 }; });
   // Tramos cosechados de todas las máquinas, en orden de tiempo
-  const porEq = {}; AV.desc.filter(d => !d.anulada).forEach(d => (porEq[d.equipo] = porEq[d.equipo] || []).push(d));
+  const D = descargasConCarro(AV.desc, AV.recs), K = kilosReales(D, AV.pes);
+  const porEq = {}; D.filter(d => !d.anulada).forEach(d => (porEq[d.equipo] = porEq[d.equipo] || []).push(d));
   const segs = [];
   for (const [eq, lotes] of Object.entries(AV.lotes)) {
     const vistos = new Set(), pts = [];
@@ -980,9 +1026,8 @@ function calcularAvance() {
     else X.m2Curso += n * G_AV * G_AV;
   });
   // Kilos de cada tolva (corregidos con romana) repartidos en los potreros donde se cosechó
-  const FP = factoresPesaje(AV.desc, AV.pes);
   Object.values(tolvas).forEach(T => {
-    const f = FP.map.get(T.d.id) ?? FP.global ?? 1, kg = (kgEstD(T.d) || 0) * f;
+    const kg = K.kgFinal(T.d); if (kg == null) return; // descarga sin kilos todavía (falta el dato del carro)
     Object.entries(T.pots).forEach(([pot, m2]) => { P[pot].kg += kg * m2 / T.m2; P[pot].m2Kg += m2; });
   });
   // Potreros terminados (marcados en el celular)
@@ -998,7 +1043,7 @@ function calcularAvance() {
       kg: X.kg, kgha, proy: kgha != null ? kgha * p.ha : null, eqs: [...X.eqs], prest: X.prest, ultimo: X.ultimo, porDia: Object.fromEntries(Object.entries(porDia).map(([d, n]) => [d, n * f])),
       terminado: c && c.estado === 'cerrada', abierta: c && c.estado === 'abierta' };
   });
-  AV.res = { filas, FP, dHoy, segs: segs.length, n: Object.values(AV.lotes).reduce((s, l) => s + Object.keys(l).length, 0) };
+  AV.res = { filas, K, dHoy, segs: segs.length, n: Object.values(AV.lotes).reduce((s, l) => s + Object.keys(l).length, 0) };
   pintarAvance();
 }
 // ── Pantalla ──
@@ -1007,7 +1052,7 @@ function pintarAvance() {
   const R0 = AV.res; if (!R0) return;
   const filas = R0.filas.filter(f => !f.sinGrid);
   const eqVivos = Object.values(AV.ubic).filter(u => u.modo === 'cosecha' && Date.now() - (u.ts || 0) < 15 * 60000);
-  $('av-estado').textContent = `${AV.cargado ? 'En vivo' : 'Cargando recorridos…'} · ${R0.n} lotes GPS · ${AV.desc.filter(d => !d.anulada).length} descargas · ${AV.pes.length} pesajes · actualizado ${horaTxt(Date.now())}`;
+  $('av-estado').textContent = `${AV.cargado ? 'En vivo' : 'Cargando recorridos…'} · ${R0.n} lotes GPS · ${AV.desc.filter(d => !d.anulada).length} descargas · ${R0.K.nR} con kilos del carro · ${AV.pes.length} pesajes · actualizado ${horaTxt(Date.now())}`;
   if (!AV.sel || !AV.sel.size) { $('av-kpis').innerHTML = '<span class="nota">Elige uno o más cultivos arriba para ver su avance.</span>'; $('av-tabla').innerHTML = ''; $('av-dias').innerHTML = ''; dibujarAvance(); return; }
   // Resumen por cultivo
   const porC = {}; filas.forEach(f => { const c = porC[f.cultivo] || (porC[f.cultivo] = { ha: 0, haCub: 0, haHoy: 0, kg: 0, m2Kg: 0, n: 0, nTerm: 0 }); c.ha += f.ha; c.haCub += f.haCub; c.haHoy += f.haHoy; c.kg += f.kg; c.m2Kg += f.X.m2Kg; c.n++; if (f.terminado || f.pct >= 97) c.nTerm++; });
@@ -1019,7 +1064,7 @@ function pintarAvance() {
         <div class="kpi"><span>Cosechado</span><b>${nf(v.haCub, 1)} ha</b><span>de ${nf(v.ha, 1)} ha · ${v.nTerm}/${v.n} potreros</span></div>
         <div class="kpi"><span>Falta</span><b>${nf(Math.max(0, v.ha - v.haCub), 1)} ha</b></div>
         <div class="kpi"><span>Hoy</span><b>${nf(v.haHoy, 1)} ha</b></div>
-        <div class="kpi"><span>Kilos</span><b>${nf(v.kg / 1000, 1)} t</b><span>${R0.FP.n ? 'con romana' : 'estimado por tolva'}</span></div>
+        <div class="kpi"><span>Kilos</span><b>${nf(v.kg / 1000, 1)} t</b><span>${R0.K.nR ? 'con la romana del carro' : R0.K.nP ? 'con romana de camión' : 'estimado por tolva'}</span></div>
         <div class="kpi"><span>Rendimiento</span><b>${kgha != null ? nf(kgha / 100, 1) + ' qq/ha' : '—'}</b><span>${kgha != null ? nf(kgha, 0) + ' kg/ha' : 'faltan descargas'}</span></div>
         <div class="kpi"><span>Proyección</span><b>${kgha != null ? nf(kgha * v.ha / 1000, 0) + ' t' : '—'}</b><span>si todo rinde igual</span></div>
       </div></div>`;
@@ -1112,19 +1157,19 @@ window.cancelarPesaje = () => { nuevoPesaje(); pintarPesajes(); };
 function candidatasPesaje() {
   const T = new Date($('ps-t').value).getTime() || Date.now();
   const usadas = new Set(); AV.pes.forEach(p => { if (p.id !== AV.editPes) (p.descargas || []).forEach(id => usadas.add(id)); });
-  return AV.desc.filter(d => !d.anulada && !usadas.has(d.id) && d.t <= T + 10 * 60000 && d.t >= T - 4 * 86400000).sort((a, b) => b.t - a.t);
+  return descargasConCarro(AV.desc, AV.recs).filter(d => !d.anulada && !usadas.has(d.id) && d.t <= T + 10 * 60000 && d.t >= T - 4 * 86400000).sort((a, b) => b.t - a.t);
 }
 window.pintarCandidatas = function (reset) {
   const c = candidatasPesaje();
   if (reset && !AV.editPes) AV.marcadas = new Set([...AV.marcadas].filter(id => c.some(d => d.id === id)));
   $('ps-cand').innerHTML = c.length ? c.map(d => `<label class="chk" style="padding:6px 0;border-bottom:1px solid var(--borde);margin:0"><input type="checkbox" ${AV.marcadas.has(d.id) ? 'checked' : ''} onchange="marcarDesc('${d.id}',this.checked)">
-      <span style="flex:1">${diaTxt(d.t)} ${horaTxt(d.t)} · <b>${esc(d.equipo || '')}</b>${d.prestador ? ' (prestador)' : ''} · ${esc(d.potrero || 'sin potrero')}</span><span style="font-variant-numeric:tabular-nums">≈ ${fmtKg(kgEstD(d))}</span></label>`).join('')
+      <span style="flex:1">${diaTxt(d.t)} ${horaTxt(d.t)} · <b>${esc(d.equipo || '')}</b>${d.prestador ? ' (prestador)' : ''} · ${esc(d.potrero || (d.virtual ? 'anotada en el carro' : 'sin potrero'))}</span><span style="font-variant-numeric:tabular-nums">${d.kgReal != null ? '⚖️ ' + fmtKg(d.kgReal) : '≈ ' + fmtKg(kgEstD(d))}</span></label>`).join('')
     : '<div class="nota">No hay descargas de tolva sin pesaje en los 4 días antes de esa hora.</div>';
   pintarSumaPesaje();
 };
 window.marcarDesc = (id, on) => { on ? AV.marcadas.add(id) : AV.marcadas.delete(id); pintarSumaPesaje(); };
 window.pintarSumaPesaje = function () {
-  const kg = Number($('ps-kg').value) || 0, ds = AV.desc.filter(d => AV.marcadas.has(d.id)), est = ds.reduce((s, d) => s + (kgEstD(d) || 0), 0), w = $('ps-suma');
+  const kg = Number($('ps-kg').value) || 0, ds = descargasConCarro(AV.desc, AV.recs).filter(d => AV.marcadas.has(d.id)), est = ds.reduce((s, d) => s + (d.kgReal ?? kgEstD(d) ?? 0), 0), w = $('ps-suma');
   if (!ds.length && !kg) { w.style.display = 'none'; return; }
   w.style.display = ''; w.className = 'aviso' + (ds.length && kg ? (Math.abs(kg / est - 1) > 0.25 ? ' mal' : ' ok') : '');
   w.innerHTML = `${ds.length} descarga${ds.length === 1 ? '' : 's'} marcada${ds.length === 1 ? '' : 's'} · estimado por tolva <b>${fmtKg(est)}</b>${kg ? ` · romana <b>${fmtKg(kg)}</b>` : ''}${ds.length && kg && est ? ` → la tolva ${kg >= est ? 'subestimó' : 'sobreestimó'} un <b>${nf(Math.abs(kg / est - 1) * 100, 1)} %</b> (factor ${nf(kg / est, 3)})${Math.abs(kg / est - 1) > 0.25 ? '. Diferencia grande: revisa si faltan o sobran descargas.' : ''}` : ''}`;
@@ -1134,7 +1179,7 @@ window.autoElegir = function (forzar) {
   if (!forzar && AV.marcadas.size) return;
   const T = new Date($('ps-t').value).getTime() || Date.now(), c = candidatasPesaje().filter(d => d.t <= T);
   let acum = 0, mejorN = 0, mejorErr = kg;
-  c.forEach((d, i) => { acum += kgEstD(d) || 0; const e = Math.abs(acum - kg); if (e < mejorErr) { mejorErr = e; mejorN = i + 1; } });
+  c.forEach((d, i) => { acum += d.kgReal ?? kgEstD(d) ?? 0; const e = Math.abs(acum - kg); if (e < mejorErr) { mejorErr = e; mejorN = i + 1; } });
   AV.marcadas = new Set(c.slice(0, mejorN).map(d => d.id));
   pintarCandidatas(); if (forzar && !mejorN) toast('No encontré descargas que calcen con esos kilos', false);
 };
@@ -1162,12 +1207,12 @@ window.borrarPesaje = async function (id) {
 function pintarPesajes() {
   pintarCandidatas();
   $('ps-pats').innerHTML = [...new Set(AV.pes.map(p => p.patente).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('');
-  const porId = new Map(AV.desc.map(d => [d.id, d])), FP = factoresPesaje(AV.desc, AV.pes);
-  const sinP = AV.desc.filter(d => !d.anulada && !FP.map.has(d.id)), kgP = AV.pes.reduce((s, p) => s + (p.kg || 0), 0);
-  $('ps-resumen').textContent = `${AV.pes.length} pesajes · ${fmtKg(kgP)}${FP.global ? ` · factor promedio ${nf(FP.global, 3)}` : ''} · ${sinP.length} descargas sin pesaje (≈ ${fmtKg(sinP.reduce((s, d) => s + (kgEstD(d) || 0), 0))})`;
+  const DU = descargasConCarro(AV.desc, AV.recs), porId = new Map(DU.map(d => [d.id, d])), K = kilosReales(DU, AV.pes);
+  const sinP = DU.filter(d => !d.anulada && K.fijo(d) == null && !K.fac.has(d.id)), kgP = AV.pes.reduce((s, p) => s + (p.kg || 0), 0);
+  $('ps-resumen').textContent = `${AV.pes.length} pesajes · ${fmtKg(kgP)} · ${K.nR} descargas con kilos del carro${K.global ? ` · factor promedio ${nf(K.global, 3)}` : ''} · ${sinP.length} descargas sin kilos reales (≈ ${fmtKg(sinP.reduce((s, d) => s + (kgEstD(d) || 0), 0))})`;
   $('ps-estado').textContent = `Temporada desde ${AV.desde ? AV.desde.split('-').reverse().join('-') : '—'}`;
   $('ps-lista').innerHTML = AV.pes.length ? `<table><thead><tr><th>Fecha</th><th>Camión / carro</th><th class="n">Romana</th><th class="n">Tolvas</th><th class="n">Estimado</th><th class="n">Diferencia</th><th>Potreros</th><th></th></tr></thead><tbody>${AV.pes.map(p => {
-    const ds = (p.descargas || []).map(id => porId.get(id)).filter(d => d && !d.anulada), est = ds.reduce((s, d) => s + (kgEstD(d) || 0), 0);
+    const ds = (p.descargas || []).map(id => porId.get(id)).filter(d => d && !d.anulada), est = ds.reduce((s, d) => s + (d.kgReal ?? kgEstD(d) ?? 0), 0);
     const pots = [...new Set(ds.map(d => d.potrero).filter(Boolean))];
     return `<tr><td>${diaTxt(p.t)} ${horaTxt(p.t)}</td><td>${esc(p.patente || '—')}${p.nota ? `<div class="nota">${esc(p.nota)}</div>` : ''}</td><td class="n"><b>${fmtKg(p.kg)}</b></td><td class="n">${ds.length}</td><td class="n">${est ? fmtKg(est) : '—'}</td>
       <td class="n">${est ? (p.kg >= est ? '+' : '−') + nf(Math.abs(p.kg / est - 1) * 100, 1) + ' %' : '—'}</td><td style="font-size:11.5px">${pots.map(esc).join(', ') || '—'}</td>
