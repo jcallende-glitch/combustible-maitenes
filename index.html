@@ -14300,9 +14300,34 @@ window.toggleAplicadorAutorizado = async function(n) {
   if (!isAdmin) return;
   const sel = [...(config.aplicadoresAutorizados || [])], i = sel.indexOf(n);
   if (i >= 0) sel.splice(i, 1); else sel.push(n);
-  config.aplicadoresAutorizados = sel; renderPanelAplicadores();
+  config.aplicadoresAutorizados = sel; renderPanelAplicadores(); renderPanelRetirantes();
   try { await updateDoc(doc(db, 'config', 'datos'), { aplicadoresAutorizados: sel }); } catch (e) { toast('Error: ' + e.message, false); }
 }
+// ── Quiénes retiran de la bodega (JC, 28-12-2026: "falta que esté un listado de quién retiró; el que retira se lo entrega al que lo aplica") ──
+function retirantesLista() {
+  const ops = (config.operadores || []).filter(n => n !== 'Otros (especificar)');
+  const sel = (config.retirantesAutorizados || []).filter(n => ops.includes(n));
+  return sel.length ? sel : ops;
+}
+function renderPanelRetirantes() {
+  const w = document.getElementById('lista-retirantes'); if (!w) return;
+  const sel = config.retirantesAutorizados || [];
+  w.innerHTML = (config.operadores || []).filter(n => n !== 'Otros (especificar)').map(n => `<div class="cultivo-chip ${sel.includes(n) ? 'sel' : ''}" onclick='toggleRetirante(${JSON.stringify(n)})'>${escA(n)}</div>`).join('');
+}
+window.toggleRetirante = async function(n) {
+  if (!isAdmin) return;
+  const sel = [...(config.retirantesAutorizados || [])], i = sel.indexOf(n);
+  if (i >= 0) sel.splice(i, 1); else sel.push(n);
+  config.retirantesAutorizados = sel; renderPanelRetirantes();
+  try { await updateDoc(doc(db, 'config', 'datos'), { retirantesAutorizados: sel }); } catch (e) { toast('Error: ' + e.message, false); }
+};
+const retiroElegido = {};
+function renderRetiroChips(id) {
+  const w = document.getElementById(id); if (!w) return;
+  const v = retiroElegido[id] || '';
+  w.innerHTML = retirantesLista().map(n => `<div class="cultivo-chip ${v === n ? 'sel' : ''}" onclick='elegirRetiro(${JSON.stringify(id)},${JSON.stringify(n)})'>${escA(n)}</div>`).join('') || '<div class="hint">No hay operadores en la lista.</div>';
+}
+window.elegirRetiro = (id, n) => { retiroElegido[id] = retiroElegido[id] === n ? '' : n; renderRetiroChips(id); };
 // Aplicadores a quienes se entrega (uno o más): botones que se tocan para elegir; se guardan como "Ana + Pedro"
 const aplicadoresElegidos = {};
 function renderAplicadoresChips(id) {
@@ -14524,7 +14549,7 @@ window.setTab = function(id,el) {
   if(id==='inv-pendrec') { renderPendRecInv(); }
   if(id==='inv-movimientos') { initMovimientosInv(); }
   if(id==='cisterna') { initControlCisterna(); }
-  if(id==='autorizaciones') { try { renderPanelAplicadores(); } catch (e) {} }
+  if(id==='autorizaciones') { try { renderPanelAplicadores(); renderPanelRetirantes(); } catch (e) {} }
   if(id==='riego') renderRiego();
   if(id==='riego-config') renderRiegoConfig();
   if(id==='autorizaciones') { renderConfigListas(); renderPanelEquipoOperador(); renderPanelPermisosPruebas(); renderPanelPresetsOperador(); renderPanelHorario(); if(isAdmin) cargarPines(); cargarListaSubadmins(); cargarListaEncargadosCampo(); }
@@ -15378,22 +15403,22 @@ function initInventario() {
 
 // ── Historial de movimientos (entradas / salidas / traspasos) ──
 let movimientosInv = [];
-async function logMovInv({ tipo, p, cantidad, bodega, antes, despues, detalle, aplicador }) {
+async function logMovInv({ tipo, p, cantidad, bodega, antes, despues, detalle, aplicador, retiro }) {
   try {
-    await addDoc(collection(dbInv, "movimientos"), { tipo, productoId: p.id, productoNombre: p.nombre, cantidad, unidad: p.unidad || "L", bodega, stockAntes: antes, stockDespues: despues, detalle: detalle || '', ts: Date.now(), por: currentUser || '', autorizo: currentUser || '', aplicador: aplicador || '' });
+    await addDoc(collection(dbInv, "movimientos"), { tipo, productoId: p.id, productoNombre: p.nombre, cantidad, unidad: p.unidad || "L", bodega, stockAntes: antes, stockDespues: despues, detalle: detalle || '', ts: Date.now(), por: currentUser || '', autorizo: currentUser || '', aplicador: aplicador || '', retiro: retiro || '' });
   } catch (e) { console.warn('No se pudo registrar el movimiento', e); }
 }
 const fechaLocalDeTs = ts => { const d = new Date(ts); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 function listaMovimientosInv() {
   const out = [];
-  movimientosInv.forEach(m => out.push({ ts: m.ts || 0, tipo: ['traspaso', 'salida', 'devolucion'].includes(m.tipo) ? m.tipo : 'entrada', producto: m.productoNombre || '', cantidad: m.cantidad || 0, unidad: m.unidad || 'L', bodega: m.tipo === 'traspaso' ? '' : (m.bodega || ''), origen: m.origen, destino: m.destino, detalle: m.detalle || (m.tipo === 'traspaso' ? 'Traspaso entre bodegas' : ''), por: m.autorizo || m.por || '', aplicador: m.aplicador || '', despues: m.stockDespues }));
+  movimientosInv.forEach(m => out.push({ ts: m.ts || 0, tipo: ['traspaso', 'salida', 'devolucion'].includes(m.tipo) ? m.tipo : 'entrada', producto: m.productoNombre || '', cantidad: m.cantidad || 0, unidad: m.unidad || 'L', bodega: m.tipo === 'traspaso' ? '' : (m.bodega || ''), origen: m.origen, destino: m.destino, detalle: m.detalle || (m.tipo === 'traspaso' ? 'Traspaso entre bodegas' : ''), por: m.autorizo || m.por || '', aplicador: m.aplicador || '', retiro: m.retiro || '', despues: m.stockDespues }));
   ingresosInv.forEach(i => (i.items || []).forEach(it => out.push({ ts: i.ts || 0, tipo: 'entrada', producto: (it.nombre || '').trim(), cantidad: Number(it.cantidad) || 0, unidad: it.unidad || 'L', bodega: it.bodega || (i.bodega !== 'Varias' ? i.bodega : '') || '', detalle: 'Ingreso' + (i.proveedor ? ' · ' + i.proveedor : '') + (i.nroDocumento ? ' · doc ' + i.nroDocumento : ''), por: i.por || '', aplicador: i.recibe || '' })));
   return out.sort((a, b) => b.ts - a.ts);
 }
 window.initMovimientosInv = function() {
   const dl = document.getElementById('mov-producto-lista');
   if (dl) dl.innerHTML = productosInv.map(p => `<option value="${escA(p.nombre)}">`).join('');
-  { const sa = document.getElementById('mov-aplicador'); if (sa) { const v = sa.value; sa.innerHTML = '<option value="">Todos</option>' + [...new Set([...(config.operadores || []).filter(n => n !== 'Otros (especificar)'), ...listaMovimientosInv().flatMap(m => String(m.aplicador || '').split(' + ')).filter(Boolean)])].sort(cmpEs).map(n => `<option value="${escA(n)}">${escA(n)}</option>`).join(''); sa.value = v; } }
+  { const sa = document.getElementById('mov-aplicador'); if (sa) { const v = sa.value; sa.innerHTML = '<option value="">Todos</option>' + [...new Set([...(config.operadores || []).filter(n => n !== 'Otros (especificar)'), ...listaMovimientosInv().flatMap(m => [...String(m.aplicador || '').split(' + '), m.retiro || '']).filter(Boolean)])].sort(cmpEs).map(n => `<option value="${escA(n)}">${escA(n)}</option>`).join(''); sa.value = v; } }
   const d = document.getElementById('mov-desde');
   if (d && !d.value && !document.getElementById('mov-hasta').value) movRango('mes'); else renderMovimientosInv();
 }
@@ -15414,7 +15439,7 @@ function movimientosFiltrados() {
     if (desde && f < desde) return false; if (hasta && f > hasta) return false;
     if (prod && !normNom(m.producto).includes(prod)) return false;
     if (tipo && m.tipo !== tipo) return false;
-    const ap = (document.getElementById('mov-aplicador') || {}).value || ''; if (ap && !String(m.aplicador || '').split(' + ').includes(ap)) return false;
+    const ap = (document.getElementById('mov-aplicador') || {}).value || ''; if (ap && !String(m.aplicador || '').split(' + ').includes(ap) && m.retiro !== ap) return false;
     if (bod && !(m.bodega === bod || m.origen === bod || m.destino === bod)) return false;
     return true;
   });
@@ -15434,18 +15459,18 @@ window.renderMovimientosInv = function() {
     <div style="font-size:11px;color:#6B7280;margin-top:4px">${lista.length} movimiento${lista.length === 1 ? '' : 's'}. Los movimientos anteriores a esta función quedan registrados solo si fueron ingresos o traspasos.</div></div>`;
   if (!lista.length) { tb.innerHTML = ''; return; }
   const badge = t => t === 'devolucion' ? '<span style="background:#CCFBF1;color:#0F766E;border-radius:6px;padding:2px 8px;font-weight:700;font-size:11px">↩ Devolución</span>' : t === 'entrada' ? '<span style="background:#DCFCE7;color:#15803D;border-radius:6px;padding:2px 8px;font-weight:700;font-size:11px">▲ Entrada</span>' : t === 'salida' ? '<span style="background:#FEE2E2;color:#B91C1C;border-radius:6px;padding:2px 8px;font-weight:700;font-size:11px">▼ Salida</span>' : '<span style="background:#DBEAFE;color:#1D4ED8;border-radius:6px;padding:2px 8px;font-weight:700;font-size:11px">⇄ Traspaso</span>';
-  tb.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Bodega</th><th>Detalle</th><th>Autorizó</th><th>Aplicador</th></tr></thead><tbody>${lista.slice(0, 600).map(m => `<tr>
+  tb.innerHTML = `<div class="table-wrap"><table><thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Bodega</th><th>Detalle</th><th>Autorizó</th><th>Retiró</th><th>Aplicador</th></tr></thead><tbody>${lista.slice(0, 600).map(m => `<tr>
     <td class="td-mono" style="white-space:nowrap">${fechaLocalDeTs(m.ts)}<div style="font-size:10px;color:#6B7280">${new Date(m.ts).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}</div></td>
     <td style="font-size:13px;font-weight:600">${escA(m.producto)}</td><td>${badge(m.tipo)}</td>
     <td style="font-weight:700;white-space:nowrap;color:${m.tipo === 'entrada' ? '#15803D' : m.tipo === 'salida' ? '#B91C1C' : m.tipo === 'devolucion' ? '#0F766E' : '#1D4ED8'}">${(m.tipo === 'entrada' || m.tipo === 'devolucion') ? '+' : m.tipo === 'salida' ? '−' : ''}${f1(m.cantidad)} ${m.unidad}</td>
     <td style="font-size:12px">${m.tipo === 'traspaso' ? escA((m.origen || '').replace('Bodega ', '')) + ' → ' + escA((m.destino || '').replace('Bodega ', '')) : escA((m.bodega || '').replace('Bodega ', '')) || '—'}</td>
-    <td style="font-size:12px">${escA(m.detalle || '')}</td><td style="font-size:12px">${escA(m.por || '')}</td><td style="font-size:12px;font-weight:600">${escA(m.aplicador || '')}</td></tr>`).join('')}</tbody></table></div>${lista.length > 600 ? '<div class="hint">Se muestran los 600 más recientes; afina el filtro o exporta a Excel.</div>' : ''}`;
+    <td style="font-size:12px">${escA(m.detalle || '')}</td><td style="font-size:12px">${escA(m.por || '')}</td><td style="font-size:12px">${escA(m.retiro || '')}</td><td style="font-size:12px;font-weight:600">${escA(m.aplicador || '')}</td></tr>`).join('')}</tbody></table></div>${lista.length > 600 ? '<div class="hint">Se muestran los 600 más recientes; afina el filtro o exporta a Excel.</div>' : ''}`;
 }
 window.exportarMovimientosInv = function() {
   const lista = movimientosFiltrados();
   if (!lista.length) { toast('No hay movimientos para exportar', false); return; }
   if (typeof XLSX === 'undefined') { toast('No se cargó la librería de Excel', false); return; }
-  const rows = lista.map(m => ({ Fecha: fechaLocalDeTs(m.ts), Hora: new Date(m.ts).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }), Producto: m.producto, Tipo: m.tipo, Cantidad: m.cantidad, Unidad: m.unidad, Bodega: m.tipo === 'traspaso' ? (m.origen || '') + ' → ' + (m.destino || '') : m.bodega, Detalle: m.detalle, Autorizó: m.por, Aplicador: m.aplicador || '' }));
+  const rows = lista.map(m => ({ Fecha: fechaLocalDeTs(m.ts), Hora: new Date(m.ts).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }), Producto: m.producto, Tipo: m.tipo, Cantidad: m.cantidad, Unidad: m.unidad, Bodega: m.tipo === 'traspaso' ? (m.origen || '') + ' → ' + (m.destino || '') : m.bodega, Detalle: m.detalle, Autorizó: m.por, Retiró: m.retiro || '', Aplicador: m.aplicador || '' }));
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), 'Movimientos');
   XLSX.writeFile(wb, 'Movimientos inventario.xlsx');
 }
@@ -15676,8 +15701,8 @@ window.abrirAjusteInv = function(id, bodega) {
   document.getElementById("inv-ajuste-cantidad").value = "";
   { const m = document.getElementById("inv-ajuste-motivo"); if (m) m.value = ""; }
   { const a = document.getElementById("inv-ajuste-aplicador"); if (a) { aplicadoresElegidos['inv-ajuste-aplicador'] = []; renderAplicadoresChips('inv-ajuste-aplicador'); } const u = document.getElementById("inv-ajuste-autoriza"); if (u) u.textContent = currentUser || ''; }
-  document.getElementById("inv-ajuste-tipo-entrada").classList.add("active");
-  document.getElementById("inv-ajuste-tipo-salida").classList.remove("active");
+  retiroElegido['inv-ajuste-retiro'] = ''; renderRetiroChips('inv-ajuste-retiro');
+  setTipoAjusteInv('entrada');
   document.getElementById("modal-inv-ajuste").style.display = "flex";
 }
 window.onAjusteBodegaInvChange = function() {
@@ -15692,6 +15717,8 @@ function actualizarAjusteStockActualInv() {
 window.setTipoAjusteInv = function(tipo) {
   document.getElementById("inv-ajuste-tipo-entrada").classList.toggle("active", tipo==="entrada");
   document.getElementById("inv-ajuste-tipo-salida").classList.toggle("active", tipo==="salida");
+  const w = document.getElementById("inv-ajuste-retiro-wrap"); if (w) w.style.display = tipo === "salida" ? "" : "none";
+  const l = document.getElementById("inv-ajuste-aplicador-lbl"); if (l) l.textContent = tipo === "salida" ? "👨‍🌾 Lo aplica (a quién se le entrega; puedes elegir más de uno)" : "Aplicador(es) (quien devuelve o entrega; puedes elegir más de uno)";
 }
 window.confirmarAjusteInv = async function() {
   const p = productosInv.find(x => x.id === ajusteProductoInvId);
@@ -15700,13 +15727,15 @@ window.confirmarAjusteInv = async function() {
   const cant = r2(document.getElementById("inv-ajuste-cantidad").value);
   if (!cant) { toast("Ingresa una cantidad", false); return; }
   const aplicador = aplicadoresTexto('inv-ajuste-aplicador');
+  const retiro = entrada ? '' : (retiroElegido['inv-ajuste-retiro'] || '');
+  if (!entrada && !retiro) { toast("Elige quién retiró el producto de la bodega", false); return; }
   if (!aplicador) { toast(entrada ? "Elige al menos un aplicador que devuelve o entrega el producto" : "Elige al menos un aplicador al que se entrega el producto", false); return; }
   const actual = stockInv(p, ajusteBodegaInv);
   const nuevoStock = r2(entrada ? actual + cant : Math.max(0, actual - cant));
   const nuevoMapa = stockMapInv(p); nuevoMapa[ajusteBodegaInv] = nuevoStock;
   try {
     await updateDoc(doc(dbInv, "productos", ajusteProductoInvId), { stock: nuevoMapa });
-    await logMovInv({ tipo: entrada ? 'entrada' : 'salida', p, cantidad: Math.abs(nuevoStock - actual), bodega: ajusteBodegaInv, antes: actual, despues: nuevoStock, detalle: ((document.getElementById("inv-ajuste-motivo") || {}).value || '').trim() || (entrada ? 'Entrada manual' : 'Retiro'), aplicador });
+    await logMovInv({ tipo: entrada ? 'entrada' : 'salida', p, cantidad: Math.abs(nuevoStock - actual), bodega: ajusteBodegaInv, antes: actual, despues: nuevoStock, detalle: ((document.getElementById("inv-ajuste-motivo") || {}).value || '').trim() || (entrada ? 'Entrada manual' : 'Retiro'), aplicador, retiro });
     cerrarModalInv("modal-inv-ajuste");
     toast(`✓ ${ajusteBodegaInv}: ${nuevoStock} ${p.unidad||"L"}`, true);
   } catch(e) { toast("Error: " + e.message, false); }
@@ -26177,6 +26206,12 @@ tbody td{padding:10px 12px;vertical-align:middle;}
       </div>
 
       <div class="panel">
+        <div class="panel-title">🙋 Quiénes retiran de la bodega</div>
+        <div class="hint" style="margin-bottom:10px">Marca quiénes pueden sacar productos de la bodega y llevárselos al aplicador. Esa lista aparece en cada salida, en «Retiró». Si no marcas a nadie, aparecen todos los operadores.</div>
+        <div class="centros-selector" id="lista-retirantes"></div>
+      </div>
+
+      <div class="panel">
         <div class="panel-title">🔑 Gestión de PINs</div>
         <div class="config-lista" id="lista-pines"></div>
       </div>
@@ -26823,7 +26858,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
           <div class="field"><label>Desde</label><input type="date" id="mov-desde" onchange="renderMovimientosInv()"></div>
           <div class="field"><label>Hasta</label><input type="date" id="mov-hasta" onchange="renderMovimientosInv()"></div>
         </div>
-        <div class="field"><label>Aplicador</label><div class="select-wrapper"><select id="mov-aplicador" onchange="renderMovimientosInv()"><option value="">Todos</option></select></div></div>
+        <div class="field"><label>Persona (retiró o aplica)</label><div class="select-wrapper"><select id="mov-aplicador" onchange="renderMovimientosInv()"><option value="">Todos</option></select></div></div>
         <div class="field"><label>Producto</label><input type="text" id="mov-producto" list="mov-producto-lista" placeholder="🔍 Escribe o elige un producto (vacío = todos)" oninput="renderMovimientosInv()"><datalist id="mov-producto-lista"></datalist></div>
         <div class="grid-2">
           <div class="field"><label>Tipo</label><div class="select-wrapper"><select id="mov-tipo" onchange="renderMovimientosInv()"><option value="">Todos</option><option value="entrada">Entradas</option><option value="salida">Salidas</option><option value="devolucion">Devoluciones</option><option value="traspaso">Traspasos</option></select></div></div>
@@ -26914,7 +26949,8 @@ tbody td{padding:10px 12px;vertical-align:middle;}
       </div>
     </div>
     <div class="field"><label>Cantidad</label><input type="number" id="inv-ajuste-cantidad" min="0" step="0.01"></div>
-    <div class="field"><label>Aplicador(es) (a quien se entrega o devuelve; puedes elegir más de uno)</label><div class="centros-selector" id="inv-ajuste-aplicador"></div></div>
+    <div class="field" id="inv-ajuste-retiro-wrap" style="display:none"><label>🙋 Retiró de la bodega (quién se lo llevó)</label><div class="centros-selector" id="inv-ajuste-retiro"></div></div>
+    <div class="field"><label id="inv-ajuste-aplicador-lbl">Aplicador(es) (a quien se entrega o devuelve; puedes elegir más de uno)</label><div class="centros-selector" id="inv-ajuste-aplicador"></div></div>
     <div class="hint" style="margin-bottom:8px">Queda registrado quién autoriza: quien está ingresado en la app (<strong id="inv-ajuste-autoriza"></strong>).</div>
     <div class="field"><label>Motivo (opcional)</label><input type="text" id="inv-ajuste-motivo" placeholder="Ej: aplicación en potrero, merma, conteo físico..."></div>
     <div class="modal-actions">
