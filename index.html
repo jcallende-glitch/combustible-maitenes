@@ -3923,13 +3923,63 @@ window.mostrarSelectorSecciones = function() {
   { const b4 = document.getElementById('sec-btn-cosecha'); if (b4) b4.style.display = per.includes('cosecha') ? '' : 'none'; }
   { const b5 = document.getElementById('sec-btn-rendimiento'); if (b5) b5.style.display = per.includes('rendimiento') ? '' : 'none'; }
   { const b6 = document.getElementById('sec-btn-cerezas'); if (b6) b6.style.display = per.includes('cerezas') ? '' : 'none'; }
-  document.getElementById('sec-lbl-pruebas').style.display = (per.includes('tractor') || per.includes('reparto') || per.includes('cuaderno2') || per.includes('energia') || per.includes('cosecha') || per.includes('rendimiento') || per.includes('cerezas')) ? '' : 'none';
+  document.getElementById('sec-lbl-pruebas').style.display = (per.includes('tractor') || per.includes('reparto') || per.includes('cuaderno2') || per.includes('cosecha') || per.includes('rendimiento') || per.includes('cerezas')) ? '' : 'none';
+  aplicarOrdenSecciones(); cargarOrdenSecciones();
   { const bc = document.getElementById('sec-btn-celulares'); if (bc) bc.style.display = isAdmin ? '' : 'none'; }
   document.getElementById('sec-btn-envivo').style.display = (isAdmin || per.includes('ubicacion')) ? '' : 'none';
   document.getElementById('tabs-bar').style.display = 'none';
   document.getElementById('app-main').style.display = 'none';
   document.getElementById('panel-secciones').style.display = 'block';
 }
+
+// ── Orden de las secciones (JC, 28-12-2026: "elegir yo el orden"). Cada persona guarda el suyo (Firestore config/orden_secciones + este aparato) ──
+const claveOrdenSec = () => String(currentUser || 'anon').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9]+/g, '_').toLowerCase();
+let ordenSecCargado = false;
+function ordenSecGuardado() { try { return JSON.parse(localStorage.getItem('ordenSecciones_' + claveOrdenSec()) || 'null'); } catch (e) { return null; } }
+function aplicarOrdenSecciones(orden) {
+  orden = orden || ordenSecGuardado(); if (!orden) return;
+  ['sec-grupo-main', 'sec-grupo-pruebas'].forEach(g => { const cont = document.getElementById(g); if (!cont || !orden[g]) return;
+    orden[g].forEach(id => { const el = document.getElementById(id); if (el && el.parentNode === cont) cont.appendChild(el); });
+    [...cont.children].filter(el => !orden[g].includes(el.id)).forEach(el => { /* las secciones nuevas quedan al final */ cont.appendChild(el); }); });
+}
+async function cargarOrdenSecciones() {
+  if (ordenSecCargado || !currentUser) return; ordenSecCargado = true;
+  try { const sn = await getDoc(doc(db, 'config', 'orden_secciones')); const o = sn.exists() ? sn.data()[claveOrdenSec()] : null;
+    if (o && JSON.stringify(o) !== JSON.stringify(ordenSecGuardado())) { localStorage.setItem('ordenSecciones_' + claveOrdenSec(), JSON.stringify(o)); aplicarOrdenSecciones(o); } } catch (e) { ordenSecCargado = false; }
+}
+window.ordenarSeccionesAbrir = function() {
+  const grupos = ['sec-grupo-main', 'sec-grupo-pruebas'].map(g => ({ g, items: [...(document.getElementById(g) || { children: [] }).children].filter(el => el.style.display !== 'none').map(el => ({ id: el.id, txt: el.textContent.trim() })) })).filter(x => x.items.length);
+  window.__ordenSec = grupos;
+  const viejo = document.getElementById('orden-sec-modal'); if (viejo) viejo.remove();
+  const m = document.createElement('div'); m.id = 'orden-sec-modal';
+  m.style.cssText = 'position:fixed;inset:0;z-index:9000;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center';
+  document.body.appendChild(m); pintarOrdenSec();
+};
+function pintarOrdenSec() {
+  const m = document.getElementById('orden-sec-modal'); if (!m) return; const G = window.__ordenSec;
+  const fila = (gi, i, it, n) => `<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--borde)"><div style="flex:1;font-size:15px;font-weight:600">${escA(it.txt)}</div>
+    <button class="btn" style="width:44px;padding:8px 0;justify-content:center;${i === 0 ? 'opacity:.3' : ''}" ${i === 0 ? 'disabled' : ''} onclick="moverSec(${gi},${i},-1)">▲</button>
+    <button class="btn" style="width:44px;padding:8px 0;justify-content:center;${i === n - 1 ? 'opacity:.3' : ''}" ${i === n - 1 ? 'disabled' : ''} onclick="moverSec(${gi},${i},1)">▼</button></div>`;
+  m.innerHTML = `<div style="background:var(--blanco,#fff);color:var(--negro);width:100%;max-width:640px;max-height:88vh;overflow:auto;border-radius:16px 16px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))">
+    <div style="font-size:17px;font-weight:800;margin-bottom:2px">↕️ Ordenar secciones</div><div style="font-size:12px;color:var(--acero);margin-bottom:8px">Sube o baja cada sección con las flechas. El orden queda guardado para ti, en cualquier celular o computador.</div>
+    ${G.map((x, gi) => `${x.g === 'sec-grupo-pruebas' ? '<div style="font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--acero);margin:12px 0 2px">Pruebas</div>' : ''}${x.items.map((it, i) => fila(gi, i, it, x.items.length)).join('')}`).join('')}
+    <div style="display:flex;gap:8px;margin-top:14px"><button class="btn btn-secondary" style="flex:1;justify-content:center" onclick="document.getElementById('orden-sec-modal').remove()">Cancelar</button><button class="btn" style="flex:2;justify-content:center;background:var(--negro);color:var(--amarillo)" onclick="guardarOrdenSec()">✓ Guardar orden</button></div>
+    <button class="btn" style="width:100%;justify-content:center;margin-top:8px;background:transparent;border:none;color:var(--acero);font-size:12px" onclick="ordenSecOriginal()">Volver al orden original</button></div>`;
+}
+window.moverSec = function(gi, i, d) { const it = window.__ordenSec[gi].items, j = i + d; if (j < 0 || j >= it.length) return; [it[i], it[j]] = [it[j], it[i]]; pintarOrdenSec(); };
+window.guardarOrdenSec = async function() {
+  const orden = ordenSecGuardado() || {};
+  window.__ordenSec.forEach(x => { const vis = x.items.map(it => it.id), ocultas = [...document.getElementById(x.g).children].map(el => el.id).filter(id => !vis.includes(id)); orden[x.g] = [...vis, ...ocultas]; });
+  localStorage.setItem('ordenSecciones_' + claveOrdenSec(), JSON.stringify(orden)); aplicarOrdenSecciones(orden);
+  const m = document.getElementById('orden-sec-modal'); if (m) m.remove();
+  try { await setDoc(doc(db, 'config', 'orden_secciones'), { [claveOrdenSec()]: orden }, { merge: true }); toast('✓ Orden guardado', true); } catch (e) { toast('Quedó guardado en este aparato (no se pudo subir: ' + e.message + ')', false); }
+};
+window.ordenSecOriginal = async function() {
+  if (!confirm('¿Volver al orden original de las secciones?')) return;
+  localStorage.removeItem('ordenSecciones_' + claveOrdenSec());
+  try { await setDoc(doc(db, 'config', 'orden_secciones'), { [claveOrdenSec()]: null }, { merge: true }); } catch (e) {}
+  location.reload();
+};
 
 window.abrirSeccion = function(seccion) {
   if (!isAdmin) {
@@ -25501,7 +25551,9 @@ tbody td{padding:10px 12px;vertical-align:middle;}
     <div style="font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--acero);margin-bottom:16px;text-align:center">¿Qué sección quieres abrir?</div>
     <div id="sec-sin-acceso" style="display:none;text-align:center;font-size:14px;color:var(--acero);background:#fff;border:1px solid var(--borde);border-radius:10px;padding:16px;margin-bottom:12px">No tienes secciones habilitadas. Habla con el administrador.</div>
     <div style="display:flex;flex-direction:column;gap:12px">
+      <div id="sec-grupo-main" style="display:flex;flex-direction:column;gap:12px">
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-combustible" onclick="abrirSeccion('combustible')">⛽ Combustible</button>
+      <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-energia" onclick="abrirPrueba('energia')">⚡ Energía eléctrica</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-equipos" onclick="abrirSeccion('equipos')">🚜 Equipos y aperos</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-asistencia" onclick="abrirSeccion('asistencia')">🕒 Asistencia</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-campo" onclick="abrirSeccion('campo')">🌱 Cuaderno de Campo</button>
@@ -25513,14 +25565,17 @@ tbody td{padding:10px 12px;vertical-align:middle;}
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px;display:none" id="sec-btn-cotiz" onclick="abrirSeccion('cotizaciones')">📋 Cotizaciones</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-envivo" onclick="abrirEnVivo()">📡 Ubicación equipos</button>
       <button class="btn" style="background:var(--negro);color:var(--amarillo);justify-content:flex-start;padding:20px;font-size:16px;border-radius:10px" id="sec-btn-autorizaciones" onclick="abrirSeccion('autorizaciones')">🔐 Autorizaciones</button>
+      </div>
       <div id="sec-lbl-pruebas" style="font-family:var(--mono);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--acero);margin:8px 0 0;text-align:center">Pruebas</div>
+      <div id="sec-grupo-pruebas" style="display:flex;flex-direction:column;gap:12px">
       <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px" id="sec-btn-tractor" onclick="abrirPrueba('tractor')">🚜 Modo tractor (celular)</button>
       <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px" id="sec-btn-reparto" onclick="abrirPrueba('reparto')">📍 Reparto por potrero (prueba)</button>
       <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px" id="sec-btn-cuaderno2" onclick="abrirPrueba('cuaderno2')">🎤 Cuaderno de campo v2 · dictado (prueba)</button>
-      <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px" id="sec-btn-energia" onclick="abrirPrueba('energia')">⚡ Energía eléctrica (facturas y medidores)</button>
       <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px" id="sec-btn-cosecha" onclick="abrirPrueba('cosecha')">🌾 Modo cosecha (celular en la cosechadora)</button>
       <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px" id="sec-btn-rendimiento" onclick="abrirPrueba('rendimiento')">📊 Rendimiento por potrero (cosecha)</button>
       <button class="btn" style="background:#2A2A2A;color:#E5E7EB;justify-content:flex-start;padding:16px 20px;font-size:15px;border-radius:10px;display:none" id="sec-btn-cerezas" onclick="abrirPrueba('cerezas')">🍒 Cerezas · balanza y QR (prueba)</button>
+      </div>
+      <button class="btn" style="background:transparent;color:var(--acero);border:1px solid var(--borde);justify-content:center;padding:10px 14px;font-size:13px;border-radius:10px;margin-top:10px" id="sec-btn-ordenar" onclick="ordenarSeccionesAbrir()">↕️ Ordenar secciones</button>
       <button class="btn" style="background:transparent;color:#9CA3AF;border:1px solid #3A3A3A;justify-content:center;padding:10px 14px;font-size:12px;border-radius:10px;margin-top:10px;display:none" id="sec-btn-celulares" onclick="cerrarCelularesRecordados()">🔒 Cerrar sesión en celulares recordados</button>
     </div>
   </div>
