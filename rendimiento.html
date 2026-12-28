@@ -185,6 +185,11 @@
 
     <div class="panel">
       <div class="ph"><span>3 · Mapa</span><button class="btn btn-sec btn-mini" onclick="ajustarMapa()">🎯 Ajustar</button></div>
+      <div class="field"><label>Forma del mapa</label>
+        <select id="forma" onchange="dibujar()">
+          <option value="franjas" selected>Franjas del ancho de corte, pasada por pasada</option>
+          <option value="cuadros">Sectores cuadrados (tamaño del sector)</option>
+        </select></div>
       <div class="field"><label>Pintar los sectores por</label>
         <select id="pintar" onchange="dibujar()">
           <option value="kgha">Rendimiento (kg/ha)</option>
@@ -544,19 +549,54 @@ function procesar(encuadrar) {
     });
     p.cultivo = cultivoDe[p.nombre] || null;
   });
+  // 7) Franjas: cada pasada en trozos de hasta 20 m de largo y del ancho de corte; se cortan en cada descarga y en cada vuelta
+  const franjas = armarFranjas(segsR, P, aLL, zonasK);
   const kgTot = tolvasR.filter(t => t.m2 > 0 && !t.sinKg).reduce((s, t) => s + t.kgCal, 0);
   const m2Kg = segsR.filter(x => x.kg != null).reduce((s, x) => s + x.m2, 0);
   const kgBrutoK = tolvasR.filter(t => t.m2 > 0 && !t.sinKg && t.kg > 0).reduce((s, t) => s + t.kg, 0);
   const factor = kgBrutoK > 0 ? tolvasR.filter(t => t.m2 > 0 && !t.sinKg && t.kg > 0).reduce((s, t) => s + t.kgCal, 0) / kgBrutoK : 1;
   const m2Tot = segsR.reduce((s, x) => s + x.m2, 0);
   const msTot = segsR.reduce((s, x) => s + x.dt, 0);
-  R = { segs: segsR, segsNo, tolvas: tolvasR, celdas: listaC, potreros: P, C, factor, kgTot, m2Tot, m2Kg, msTot, enCurso, nFueraVel, nFueraPot, med, aLL };
+  R = { segs: segsR, segsNo, tolvas: tolvasR, celdas: listaC, franjas, potreros: P, C, factor, kgTot, m2Tot, m2Kg, msTot, enCurso, nFueraVel, nFueraPot, med, aLL };
+  window.__R = R;
   avisos();
   pintarTablas();
   dibujar();
   if (encuadrar) ajustarMapa();
 }
 window.procesar = procesar;
+// JC (28-12-2026): "las franjas deben ser del ancho de la mesa de corte… acotándola pasada por pasada"; el largo de 20 m está bien
+function armarFranjas(segsR, P, aLL, zonasK) {
+  const LMAX = 20, out = [];
+  const rumbo = s => Math.atan2(s.y1 - s.y0, s.x1 - s.x0);
+  const giro = (a, b) => { let d = Math.abs(rumbo(a) - rumbo(b)) * 180 / Math.PI; return d > 180 ? 360 - d : d; };
+  const orden = segsR.slice().sort((a, b) => a.eq === b.eq ? a.t1 - b.t1 : (a.eq < b.eq ? -1 : 1));
+  let cur = null;
+  orden.forEach(s => {
+    if (!cur || cur.eq !== s.eq || cur.tv !== s.tolva || cur.pot !== s.pot || s.t0 - cur.t1 > 15000 || cur.len >= LMAX || (cur.ult && giro(cur.ult, s) > 35)) {
+      if (cur) out.push(cur);
+      cur = { eq: s.eq, tv: s.tolva, pot: s.pot, segs: [], len: 0, kg: 0, m2: 0, ms: 0, sv: 0, t0: s.t0, t1: s.t1, w: s.w, ult: null, sinKg: false };
+    }
+    cur.segs.push(s); cur.len += s.d; cur.kg += s.kg || 0; cur.m2 += s.m2 || 0; cur.ms += s.dt; cur.sv += s.kmh * s.dt; cur.t1 = s.t1; cur.ult = s; if (s.kg == null) cur.sinKg = true;
+  });
+  if (cur) out.push(cur);
+  return out.filter(f => f.len > 1 && f.m2 >= 0.3 * f.len * f.w).map(f => {
+    const pk = P[f.pot] ? P[f.pot].kgha : null;
+    f.kgha = !f.sinKg && f.m2 > 0 ? f.kg / (f.m2 / 10000) : null;
+    f.rel = f.kgha != null && pk ? f.kgha / pk : null;
+    f.zona = f.rel == null ? null : f.rel < 1 - zonasK ? 'b' : f.rel > 1 + zonasK ? 'a' : 'm';
+    f.vel = f.ms ? f.sv / f.ms : null; f.tolva = f.tv ? f.tv.n : null;
+    // Polígono: la línea de la pasada con el ancho de corte (normales promediadas en cada vértice)
+    const pts = [[f.segs[0].x0, f.segs[0].y0], ...f.segs.map(s => [s.x1, s.y1])], h = f.w / 2, izq = [], der = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], dx = b[0] - a[0], dy = b[1] - a[1], L0 = Math.hypot(dx, dy) || 1;
+      const nx = -dy / L0, ny = dx / L0;
+      izq.push(aLL(pts[i][0] + nx * h, pts[i][1] + ny * h)); der.push(aLL(pts[i][0] - nx * h, pts[i][1] - ny * h));
+    }
+    f.poly = [...izq, ...der.reverse()];
+    return f;
+  });
+}
 
 function avisos() {
   const a = [];
@@ -682,7 +722,8 @@ function dibujar() {
   });
   if (!R) return;
   const modoP = $('pintar').value, minCob = Number($('mincob').value);
-  const vis = R.celdas.filter(c => c.cob >= minCob && c.kgha != null);
+  const franjas = $('forma').value === 'franjas';
+  const vis = franjas ? (R.franjas || []).filter(f => f.kgha != null) : R.celdas.filter(c => c.cob >= minCob && c.kgha != null);
   // escala
   const val = c => modoP === 'kgha' ? c.kgha : modoP === 'rel' ? (c.rel != null ? c.rel * 100 : null) : modoP === 'vel' ? c.vel : null;
   let mn = 0, mx = 1;
@@ -701,7 +742,11 @@ function dibujar() {
     const t = (v - mn) / (mx - mn);
     return colorEsc(modoP === 'vel' ? 1 - t : t);
   };
-  if ($('ver-sec').checked) vis.forEach(c => {
+  if ($('ver-sec').checked && franjas) vis.forEach(f => {
+    L.polygon(f.poly, { renderer, stroke: false, fillColor: colorDe(f), fillOpacity: 0.85 }).addTo(capaSec)
+      .on('click', e => L.popup().setLatLng(e.latlng).setContent(popupFranja(f)).openOn(map));
+  });
+  if ($('ver-sec').checked && !franjas) vis.forEach(c => {
     L.rectangle(c.bounds, { renderer, stroke: false, fillColor: colorDe(c), fillOpacity: 0.78 }).addTo(capaSec)
       .on('click', e => L.popup().setLatLng(e.latlng).setContent(popupCelda(c)).openOn(map));
   });
@@ -718,14 +763,20 @@ function dibujar() {
   // leyenda
   const nombres = { kgha: 'Rendimiento (kg/ha)', rel: '% del promedio de su potrero', vel: 'Velocidad de cosecha (km/h) · verde = lento' };
   if (modoP === 'zona') $('leyenda').innerHTML = `<b>Zonas</b> (±${Math.round(Number($('zonas').value) * 100)}% del promedio de cada potrero): <span class="zona z-b">baja</span> <span class="zona z-m">media</span> <span class="zona z-a">alta</span> · ${vis.length} sectores`;
-  else if (modoP === 'tolva') $('leyenda').innerHTML = `<b>Tolva de origen</b>: cada color es una descarga (número en el mapa) · ${vis.length} sectores`;
+  else if (modoP === 'tolva') $('leyenda').innerHTML = `<b>Tolva de origen</b>: cada color es una descarga (número en el mapa) · ${vis.length} ${franjas ? 'franjas' : 'sectores'}`;
   else {
     const grad = (modoP === 'vel' ? [...PAL].reverse().map(([t, c]) => [1 - t, c]) : PAL).map(([t, c]) => `${c} ${t * 100}%`).join(',');
     const f = v => modoP === 'kgha' ? `${nf(v, 0)} <span class="nota">(${nf(v / 100, 1)} qq)</span>` : nf(v, modoP === 'vel' ? 1 : 0) + (modoP === 'rel' ? '%' : '');
-    $('leyenda').innerHTML = `<b>${nombres[modoP]}</b> · ${vis.length} sectores de ${R.C} × ${R.C} m<div class="barra" style="background:linear-gradient(90deg,${grad})"></div><div class="ext"><span>${f(mn)}</span><span>${f((mn + mx) / 2)}</span><span>${f(mx)}</span></div><div class="nota">Toca un sector para ver su detalle. Se ocultan los sectores cosechados menos de ${Math.round(minCob * 100)}%.</div>`;
+    $('leyenda').innerHTML = `<b>${nombres[modoP]}</b> · ${franjas ? `${vis.length} franjas del ancho de corte (hasta 20 m de largo)` : `${vis.length} sectores de ${R.C} × ${R.C} m`}<div class="barra" style="background:linear-gradient(90deg,${grad})"></div><div class="ext"><span>${f(mn)}</span><span>${f((mn + mx) / 2)}</span><span>${f(mx)}</span></div><div class="nota">${franjas ? 'Toca una franja para ver su detalle. Cada franja es un tramo de pasada; cambia de color donde cambia la carga del carro.' : `Toca un sector para ver su detalle. Se ocultan los sectores cosechados menos de ${Math.round(minCob * 100)}%.`}</div>`;
   }
 }
 window.dibujar = () => { dibujar(); if (R) pintarTablas(); };
+function popupFranja(f) {
+  return `<b>${esc(f.pot || 'Fuera de potreros')}</b> · ${esc(f.eq)}<br>` +
+    `<b>${nf(f.kgha, 0)} kg/ha</b> · ${nf(f.kgha / 100, 1)} qq/ha${f.rel != null ? ` · ${nf(f.rel * 100, 0)}% del promedio` : ''}<br>` +
+    `Franja de ${nf(f.len, 0)} m × ${nf(f.w, 1)} m · ${diaTxt(f.t0)} ${horaTxt(f.t0)}<br>` +
+    `Tolva ${f.tolva ?? '—'} · vel. ${nf(f.vel, 1)} km/h`;
+}
 function popupCelda(c) {
   return `<b>${esc(c.pot || 'Fuera de potreros')}</b><br>` +
     `<b>${nf(c.kgha, 0)} kg/ha</b> · ${nf(c.kgha / 100, 1)} qq/ha${c.rel != null ? ` · ${nf(c.rel * 100, 0)}% del promedio` : ''}<br>` +
