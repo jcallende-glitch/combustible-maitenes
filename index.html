@@ -2498,28 +2498,79 @@ const LITROS_POR_MINUTO_EST = 34.0;
 
 let esp32BaselineLitros = null;
 
+// Vigía de la carga (JC, 28-12-2026): el 23-12, tras un corte de luz, el ESP32 quedó pegado y la app no avisó.
+// Si la bomba lleva 1 minuto encendida y el caudalímetro sigue en 0 L, se avisa en pantalla; si la carga se
+// registra con litros a mano sin que haya contado nada, queda la alerta en config/esp32_alerta y va un WhatsApp.
+const ESP32_VIGIA_SEG = 60;
+let esp32CargaInicioMs = 0, esp32ContoEnCarga = false, esp32VigiaInt = null, esp32VigiaAvisado = false;
+const litrosAcumESP32 = d => d.pulsos != null ? (Number(d.pulsos) / pulsosPorLitro) : (Number(d.litrosActual ?? d.litros ?? 0) || 0);
+function vigiaCargaESP32() {
+  const el = document.getElementById('esp32-alerta-carga'); if (!el) return;
+  if (!modoESP32 || !esp32CargaInicioMs || esp32ContoEnCarga) { el.style.display = 'none'; return; }
+  const seg = (Date.now() - esp32CargaInicioMs) / 1000;
+  if (seg < ESP32_VIGIA_SEG) { el.style.display = 'none'; return; }
+  const min = seg / 60, est = Math.round(min * LITROS_POR_MINUTO_EST);
+  el.innerHTML = `<div style="font-size:15px;font-weight:800;margin-bottom:4px">⚠️ El caudalímetro no está contando</div>
+    <div style="font-size:13px;line-height:1.45">La bomba lleva ${min < 2 ? Math.round(seg) + ' segundos' : min.toFixed(1) + ' min'} encendida y marca 0 L.<br>
+    Si ya está saliendo petróleo: <b>anota los litros a mano</b> (por tiempo serían unos ${est} L) y, al terminar, <b>reinicia el caudalímetro</b>: desenchúfalo 10 segundos y vuelve a enchufarlo.</div>`;
+  el.style.display = 'block';
+  if (!esp32VigiaAvisado) { esp32VigiaAvisado = true; try { navigator.vibrate && navigator.vibrate([300, 150, 300]); } catch (e) {} }
+}
+// Lee el documento del caudalímetro por la API REST: trae la hora real en que escribió el ESP32 (updateTime)
+async function leerESP32Rest() {
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 6000);
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/esp32_test/lectura_actual?key=${firebaseConfig.apiKey}`, { signal: ctl.signal });
+    clearTimeout(t);
+    if (!r.ok) return null;
+    const j = await r.json(), ms = Date.parse(j.updateTime || ''), f = j.fields || {}, d = {};
+    Object.keys(f).forEach(k => { const v = f[k]; d[k] = v.integerValue != null ? Number(v.integerValue) : v.doubleValue != null ? Number(v.doubleValue) : null; });
+    return { ms: isNaN(ms) ? null : ms, litrosAcum: litrosAcumESP32(d) };
+  } catch (e) { return null; }
+}
+async function avisarCaudalimetroSinContar(eq, op, lt, base, inicioMs) {
+  try {
+    const r = await leerESP32Rest();
+    // Si en la nube sí se movió el contador, el que falló fue la conexión de este celular: no se avisa
+    if (r && r.litrosAcum != null && base != null && Math.abs(r.litrosAcum - base) > 0.5) return;
+    await setDoc(doc(db, 'config', 'esp32_alerta'), { ts: Date.now(), inicio: inicioMs || null, equipo: eq, operador: op, litros: lt, litrosAcum: r && r.litrosAcum != null ? r.litrosAcum : (base ?? null), quien: currentUser || '' });
+    const k = 'avisoCaudal_' + getNow().fecha;
+    try { if (localStorage.getItem(k)) return; localStorage.setItem(k, '1'); } catch (e) {}
+    enviarAlertaWsp(`⚠️ *CAUDALÍMETRO · Los Maitenes*\n\nEn la carga de *${eq}* (${op}, ${lt.toFixed(1)} L anotados a mano) la bomba estuvo encendida y el caudalímetro no contó litros.\n\nReiniciar el ESP32: desenchufarlo 10 segundos y volver a enchufarlo. Después, revisar en la app que diga «contando» en la siguiente carga.`);
+  } catch (e) { console.warn('Aviso caudalímetro', e); }
+}
+
 function iniciarLecturaESP32() {
   if (!modoESP32) return;
   if (unsubESP32) { unsubESP32(); unsubESP32 = null; }
   esp32BaselineLitros = null;
+  esp32CargaInicioMs = Date.now(); esp32ContoEnCarga = false; esp32VigiaAvisado = false;
+  if (esp32VigiaInt) clearInterval(esp32VigiaInt);
+  esp32VigiaInt = setInterval(vigiaCargaESP32, 5000);
   const esp32Info = document.getElementById('esp32-info');
   if (esp32Info) { esp32Info.style.display = 'block'; esp32Info.innerHTML = '<span style="color:#F5A623;font-size:12px">📡 Conectando caudalímetro...</span>'; }
   unsubESP32 = onSnapshot(doc(db, 'esp32_test', 'lectura_actual'), snap => {
     if (!snap.exists()) return;
     const data = snap.data();
-    const litrosAcumulado = data.pulsos != null ? (data.pulsos / pulsosPorLitro) : (data.litrosActual ?? data.litros ?? 0);
+    const litrosAcumulado = litrosAcumESP32(data);
     if (esp32BaselineLitros === null) esp32BaselineLitros = litrosAcumulado;
+    // Si el ESP32 se reinició a mitad de la carga, su contador parte de 0
+    if (litrosAcumulado < esp32BaselineLitros - 0.05) esp32BaselineLitros = 0;
     const litros = Math.max(0, litrosAcumulado - esp32BaselineLitros);
+    if (litros > 0.05 && !esp32ContoEnCarga) { esp32ContoEnCarga = true; vigiaCargaESP32(); }
     const litrosInput = document.getElementById('litros');
     if (litrosInput) { litrosInput.value = litros.toFixed(1); litrosFuenteActual = 'esp32'; calcularEficiencia(); }
     try { vigilarTopeCarga(litros, true); } catch (e) {}
-    if (esp32Info) esp32Info.innerHTML = `<span style="color:#2D7D46;font-size:12px">📡 ESP32: <strong>${litros.toFixed(1)} L</strong> · ${data.pulsos != null ? data.pulsos + ' pulsos · ' : ''}en vivo</span>`;
+    if (esp32Info) esp32Info.innerHTML = `<span style="color:#2D7D46;font-size:12px">📡 ESP32: <strong>${litros.toFixed(1)} L</strong> · ${data.pulsos != null ? data.pulsos + ' pulsos · ' : ''}${esp32ContoEnCarga ? 'en vivo' : 'esperando que cuente…'}</span>`;
   });
 }
 
 function detenerLecturaESP32() {
   if (unsubESP32) { unsubESP32(); unsubESP32 = null; }
   esp32BaselineLitros = null;
+  if (esp32VigiaInt) { clearInterval(esp32VigiaInt); esp32VigiaInt = null; }
+  esp32CargaInicioMs = 0; esp32ContoEnCarga = false;
+  const el = document.getElementById('esp32-alerta-carga'); if (el) el.style.display = 'none';
 }
 
 function iniciarEstimacionESP32() {
@@ -3415,41 +3466,64 @@ function renderSaldo() {
   document.querySelectorAll('.saldo-widget').forEach(el => el.innerHTML = html);
 }
 
-let esp32UltimaRecepcionMs = null;
-let unsubEstadoESP32 = null;
-let esp32UltimoIntentoReconexionMs = 0;
-const ESP32_UMBRAL_CONECTADO_SEG = 20;
-const ESP32_UMBRAL_RECONECTAR_SEG = 30;
-const ESP32_COOLDOWN_RECONEXION_MS = 25000;
+// Indicador del caudalímetro (JC, 28-12-2026): antes se ponía verde cada vez que la app leía el documento
+// (al abrir y al reconectarse), aunque el ESP32 llevara días sin mandar nada. Ahora muestra cuándo escribió
+// de verdad el ESP32 (updateTime por la API REST y cambios vistos en vivo) y la alerta de la última carga sin conteo.
+let esp32UltimoDatoMs = null, esp32Firma = null, esp32LitrosAcumActual = null, esp32AlertaDoc = null, esp32RestLeidoMs = 0;
+let unsubEstadoESP32 = null, unsubAlertaESP32 = null;
 
 function suscribirEstadoESP32() {
   if (unsubEstadoESP32) { unsubEstadoESP32(); unsubEstadoESP32 = null; }
+  esp32Firma = null;
   unsubEstadoESP32 = onSnapshot(doc(db, 'esp32_test', 'lectura_actual'), snap => {
-    if (snap.exists()) esp32UltimaRecepcionMs = Date.now();
+    if (!snap.exists()) return;
+    const d = snap.data(), f = [d.pulsos, d.litrosActual, d.litros, d.ts].join('|');
+    esp32LitrosAcumActual = litrosAcumESP32(d);
+    if (esp32Firma !== null && f !== esp32Firma && !(snap.metadata && snap.metadata.fromCache)) esp32UltimoDatoMs = Date.now();
+    esp32Firma = f;
     renderEstadoESP32();
   }, err => console.warn('Error escuchando estado ESP32:', err));
+}
+async function leerFrescuraESP32() {
+  esp32RestLeidoMs = Date.now();
+  const r = await leerESP32Rest();
+  if (r && r.ms && (!esp32UltimoDatoMs || r.ms > esp32UltimoDatoMs)) esp32UltimoDatoMs = r.ms;
+  if (r && r.litrosAcum != null && esp32LitrosAcumActual == null) esp32LitrosAcumActual = r.litrosAcum;
+  renderEstadoESP32();
 }
 
 function iniciarEstadoESP32() {
   suscribirEstadoESP32();
-  setInterval(renderEstadoESP32, 5000);
+  if (!unsubAlertaESP32) unsubAlertaESP32 = onSnapshot(doc(db, 'config', 'esp32_alerta'), sn => { esp32AlertaDoc = sn.exists() ? sn.data() : null; renderEstadoESP32(); }, () => {});
+  leerFrescuraESP32();
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden' && Date.now() - esp32RestLeidoMs > 120000) leerFrescuraESP32();
+    renderEstadoESP32();
+  }, 5000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { suscribirEstadoESP32(); leerFrescuraESP32(); } });
 }
 
+// ¿Sigue sin contar desde la última carga en que falló? Se apaga sola cuando el contador del ESP32 se mueve (o se reinicia)
+function alertaESP32Vigente() {
+  const a = esp32AlertaDoc; if (!a || !a.ts) return false;
+  if (a.litrosAcum != null && esp32LitrosAcumActual != null) return Math.abs(esp32LitrosAcumActual - a.litrosAcum) < 0.5;
+  return !esp32UltimoDatoMs || a.ts > esp32UltimoDatoMs;
+}
 function renderEstadoESP32() {
   const widgets = document.querySelectorAll('.esp32-estado-widget');
   if (!widgets.length) return;
+  const corta = ms => fechaHoraCortaMs(ms).replace(/-\d{4}/, '');
   let html;
-  if (!esp32UltimaRecepcionMs) {
+  if (alertaESP32Vigente()) {
+    const a = esp32AlertaDoc;
+    html = `<div style="background:#FEE2E2;border:1px solid #FCA5A5;color:#991B1B;border-radius:6px;padding:7px 10px;font-size:12px;line-height:1.4"><b>🔴 Caudalímetro sin contar.</b> En la carga de ${escA(a.equipo || '')} (${corta(a.ts)}) la bomba funcionó y no contó litros. <b>Reinícialo:</b> desenchúfalo 10 segundos y vuelve a enchufarlo.${esp32UltimoDatoMs ? ` <span style="color:#7F1D1D">Último dato: ${corta(esp32UltimoDatoMs)}.</span>` : ''}</div>`;
+  } else if (!esp32UltimoDatoMs) {
     html = '<span style="color:#9CA3AF;font-size:12px">⚪ Sin datos del caudalímetro todavía</span>';
   } else {
-    const segTranscurridos = Math.floor((Date.now() - esp32UltimaRecepcionMs) / 1000);
-    if (segTranscurridos > ESP32_UMBRAL_RECONECTAR_SEG && (Date.now() - esp32UltimoIntentoReconexionMs) > ESP32_COOLDOWN_RECONEXION_MS) {
-      esp32UltimoIntentoReconexionMs = Date.now();
-      suscribirEstadoESP32();
-    }
-    html = segTranscurridos <= ESP32_UMBRAL_CONECTADO_SEG
-      ? '<span style="color:var(--verde);font-size:12px">🟢 Caudalímetro ESP32 conectado</span>'
-      : `<span style="color:var(--rojo);font-size:12px">🔴 Caudalímetro ESP32 desconectado — ${textoDesconectadoDesde(segTranscurridos)}</span>`;
+    const seg = Math.max(0, Math.floor((Date.now() - esp32UltimoDatoMs) / 1000));
+    html = seg <= 30
+      ? '<span style="color:var(--verde);font-size:12px;font-weight:700">🟢 Caudalímetro enviando datos ahora</span>'
+      : `<span style="color:var(--acero);font-size:12px">📡 Caudalímetro · último dato ${textoDesconectadoDesde(seg)} (${corta(esp32UltimoDatoMs)}) <span style="color:#9CA3AF">· solo envía mientras cuenta litros</span></span>`;
   }
   widgets.forEach(el => el.innerHTML = html);
 }
@@ -5579,6 +5653,7 @@ async function registrarInterno() {
     }
     sincronizarHextraConCombustible(operadorRegistro, fecha);
     try { avisarSensorDetenido(eq, operadorRegistro, mv); } catch (e) {}
+    if (modoESP32 && esp32CargaInicioMs && !esp32ContoEnCarga && lt > 0) avisarCaudalimetroSinContar(eq, operadorRegistro, lt, esp32BaselineLitros, esp32CargaInicioMs);
     await updateDoc(doc(db,'estanque','saldo'), { litros: increment(-lt) });
     totalizadorGlobal = tot;
     await guardarTotalizadorGlobal();
@@ -25755,6 +25830,7 @@ tbody td{padding:10px 12px;vertical-align:middle;}
       <!-- PASO 2: Datos después de cargar -->
       <div id="panel-paso2" class="panel" style="display:none">
         <div class="panel-title">Paso 2 · Datos después de cargar</div>
+        <div id="esp32-alerta-carga" style="display:none;margin-bottom:12px;padding:12px 14px;background:#FEF3C7;border:2px solid #F59E0B;color:#78350F;border-radius:8px"></div>
         <div id="esp32-info" style="display:none;margin-bottom:12px;padding:8px 12px;background:var(--fondo);border-radius:6px;"></div>
         <div class="grid-2">
           <div class="field">
