@@ -892,8 +892,10 @@ function unirCestari(descs, recs) {
     let lista = (r.descargas && r.descargas.length ? r.descargas : r.descarga ? [r.descarga] : []).filter(id => porId.has(id));
     if (!lista.length && porCes.has(r.id)) lista = [porCes.get(r.id)];
     if (!lista.length) { libresR.push(r); return; }
-    // una carga del carro puede juntar varias descargas de la cosechadora: los kilos se reparten según la superficie de cada una
-    const pesos = lista.map(id => porId.get(id).m2 || 0), tot = pesos.reduce((a, b) => a + b, 0);
+    // una carga del carro puede juntar varias descargas de la cosechadora: los kilos se reparten según lo que el operador
+    // estimó que llevaba la tolva (completa, ¾, ½, ¼); si falta ese dato, según la superficie de cada una
+    const fr = lista.map(id => porId.get(id).fraccion), usarFr = fr.every(x => x > 0);
+    const pesos = usarFr ? fr : lista.map(id => porId.get(id).m2 || 0), tot = pesos.reduce((a, b) => a + b, 0);
     lista.forEach((id, i) => kg.set(id, (kg.get(id) || 0) + r.kg * (tot > 0 ? pesos[i] / tot : 1 / lista.length)));
     recDe.set(r.id, lista);
   });
@@ -923,7 +925,15 @@ function kilosReales(descs, pes, anul = d => !!d.anulada, kgEdit = d => d.kgEdit
     const f = Math.max(0, p.kg - kFix) / est; libres.forEach(d => fac.set(d.id, f)); sK += p.kg - kFix; sE += est; nP++;
   });
   const global = sE > 0 ? sK / sE : null;
-  return { fac, global, nP, nR, fijo, kgFinal: (d, manual) => { const f = fijo(d); if (f != null) return f; if (!(d.kg > 0)) return null; return d.kg * (fac.get(d.id) ?? global ?? manual ?? 1); } };
+  // Peso real de la tolva llena de cada cosechadora, aprendido de las descargas con kilos del carro (mediana de kg ÷ fracción)
+  const porEq = {}; descs.forEach(d => { const f = fijo(d); if (!anul(d) && !d.virtual && f > 0 && d.fraccion >= 0.5) (porEq[d.equipo] = porEq[d.equipo] || []).push(f / d.fraccion); });
+  const tolvaEq = Object.fromEntries(Object.entries(porEq).map(([e, v]) => { v.sort((a, b) => a - b); return [e, v[Math.floor(v.length / 2)]]; }));
+  return { fac, global, nP, nR, fijo, tolvaEq, kgFinal: (d, manual) => {
+    const f = fijo(d); if (f != null) return f;
+    if (d.kg > 0) return d.kg * (fac.get(d.id) ?? global ?? manual ?? 1);
+    if (d.fraccion > 0 && tolvaEq[d.equipo]) return d.fraccion * tolvaEq[d.equipo]; // sin kilos del carro: fracción × tolva aprendida
+    return null;
+  } };
 }
 window.verVista = function (v) {
   try { localStorage.setItem('rend_vista', v); } catch (e) {}
