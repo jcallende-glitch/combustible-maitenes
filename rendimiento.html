@@ -272,7 +272,7 @@
     <div class="grid">
       <div class="field"><label>Temporada</label><select id="hi-temporada"></select></div>
       <div class="field"><label>Terminó de cosechar</label><input type="date" id="hi-fecha" onchange="hiFechaCambio()"></div>
-      <div class="field"><label>Cultivo</label><input type="text" id="hi-cultivo" list="hi-cultivos" placeholder="Ej: Arveja"></div>
+      <div class="field"><label>Cultivo</label><input type="text" id="hi-cultivo" list="hi-cultivos" placeholder="Ej: Arveja" oninput="hiCultivoCambio()" onchange="hiCultivoCambio()"></div>
       <div class="field"><label>Variedad (opcional)</label><input type="text" id="hi-variedad"></div>
     </div>
     <div class="field"><label>Potrero(s) cosechados</label><div class="chips" id="hi-potreros"></div></div>
@@ -280,6 +280,7 @@
       <div class="field"><label>Hectáreas cosechadas</label><input type="number" id="hi-ha" step="0.01" min="0" oninput="hiHaEditado()"></div>
       <div class="field"><label>Unidad de los kilos</label><select id="hi-unidad" onchange="hiCalc()"><option value="1">kg</option><option value="100">qq (100 kg)</option><option value="1000">toneladas</option></select></div>
       <div class="field"><label>Cosechado / entregado</label><input type="number" id="hi-kg" step="any" min="0" oninput="hiCalc()" placeholder="peso de la romana o de la planta"></div>
+      <div class="field"><label>Rendimiento supuesto (kg/ha)</label><input type="number" id="hi-sup" step="any" min="0" oninput="hiSupEditado()" placeholder="el que estimaste"><div class="nota" id="hi-sup-nota"></div></div>
       <div class="field"><label>Pagado o aceptado (opcional)</label><input type="number" id="hi-kgpag" step="any" min="0" oninput="hiCalc()" placeholder="después de descuentos"></div>
       <div class="field"><label>Humedad % (opcional)</label><input type="number" id="hi-humedad" step="0.1" min="0"></div>
       <div class="field"><label>De dónde salen los kilos</label><select id="hi-fuente"><option value="planta">🏭 Planta / comprador</option><option value="romana">⚖️ Romana propia</option><option value="estimado">≈ Estimado</option></select></div>
@@ -324,6 +325,15 @@ const app = initializeApp({
   appId: "1:750216939749:web:978e4173eaee8235ebac0c"
 });
 const db = getFirestore(app);
+// Proyecto del inventario: ahí está el flujo de caja con los rendimientos supuestos de cada cultivo
+const dbInv = getFirestore(initializeApp({
+  apiKey: "AIzaSyCNp1RaGDdZfc63jZ4hxXUjUwr9xRZxMsw",
+  authDomain: "inventario-los-maitenes-aa79c.firebaseapp.com",
+  projectId: "inventario-los-maitenes-aa79c",
+  storageBucket: "inventario-los-maitenes-aa79c.firebasestorage.app",
+  messagingSenderId: "635297006041",
+  appId: "1:635297006041:web:8b3f412a92cb33caf119c8"
+}, 'inventario'));
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const nf = (n, d = 0) => (n == null || !isFinite(n)) ? '—' : Number(n).toLocaleString('es-CL', { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -933,7 +943,18 @@ window.guardarResultados = async function () {
 // y labores_campo tipo 'cosecha' (Cuaderno de campo; se suman por potrero, cultivo y temporada).
 let potrerosTodos = [], centrosCfg = [], SIEMBRAS = [];
 const HI = { man: [], app: [], cua: [], listo: false };
-let hiEditId = null, hiHaManual = false, hiPotSel = [];
+let hiEditId = null, hiHaManual = false, hiPotSel = [], hiSupManual = false;
+// Supuestos del flujo de caja (inventario → flujo_caja, tipo 'cosecha'): rend × unidad → kg/ha
+let SUPUESTOS = [];
+const normC = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const KG_UNIDAD = { kg: 1, ton: 1000, qqm: 100 };
+function supuestoDe(cultivo) {
+  const c = normC(cultivo); if (!c) return null;
+  const pal = c.split(' ')[0];
+  const cands = SUPUESTOS.filter(s => { const n = normC(s.cultivo); return n === c || n.startsWith(c) || c.startsWith(n) || n.split(' ')[0] === pal || (pal.length >= 6 && n.split(' ')[0].startsWith(pal.slice(0, 6))); });
+  const exacto = cands.find(s => normC(s.cultivo) === c);
+  return exacto || (cands.length === 1 ? cands[0] : cands.sort((a, b) => normC(a.cultivo).length - normC(b.cultivo).length)[0]) || null;
+}
 const temporadaDe = f => { if (!f) return ''; const y = +String(f).slice(0, 4), m = +String(f).slice(5, 7); return m >= 7 ? `${y}-${String(y + 1).slice(2)}` : `${y - 1}-${String(y).slice(2)}`; };
 const haDePot = n => { const p = potrerosTodos.find(x => x.nombre === n); return p ? p.ha : null; };
 function cultivoEn(pot, fecha) {
@@ -947,6 +968,11 @@ function iniciarHistorial() {
   HI.listo = true;
   onSnapshot(collection(db, 'cosecha_historial'), sn => { HI.man = sn.docs.map(x => ({ id: x.id, ...x.data() })); pintarHistorial(); }, e => toast('Historial: ' + e.message, false));
   onSnapshot(collection(db, 'cosecha_resultados'), sn => { HI.app = sn.docs.map(x => ({ id: x.id, ...x.data() })); pintarHistorial(); }, e => console.warn('resultados', e));
+  getDocs(query(collection(dbInv, 'flujo_caja'), where('tipo', '==', 'cosecha'))).then(sn => {
+    SUPUESTOS = sn.docs.map(x => x.data()).filter(p => p.tipo === 'cosecha' && p.cultivo && Number(p.rend) > 0 && KG_UNIDAD[p.unidad || 'kg'])
+      .map(p => ({ cultivo: p.cultivo, kgha: Number(p.rend) * KG_UNIDAD[p.unidad || 'kg'], txt: `${nf(Number(p.rend), Number(p.rend) < 100 ? 1 : 0)} ${p.unidad === 'qqm' ? 'qq' : p.unidad === 'ton' ? 'ton' : 'kg'}/ha` }));
+    pintarHistorial();
+  }).catch(e => console.warn('supuestos flujo', e));
   getDocs(query(collection(db, 'labores_campo'), where('tipo', '==', 'cosecha'))).then(sn => { HI.cua = sn.docs.map(x => ({ id: x.id, ...x.data() })).filter(l => l.tipo === 'cosecha' && Number(l.kg) > 0); pintarHistorial(); }).catch(e => console.warn('cuaderno cosechas', e));
 }
 function filasHistorial() {
@@ -961,7 +987,12 @@ function filasHistorial() {
     x.kg += Number(l.kg) || 0; x.n++; if ((l.fecha || '') > (x.fecha || '')) x.fecha = l.fecha;
   });
   Object.values(g).forEach(x => out.push(x));
-  out.forEach(r => { r.kgha = r.ha > 0 && r.kg > 0 ? r.kg / r.ha : null; r.kgpagha = r.ha > 0 && r.kgPagados > 0 ? r.kgPagados / r.ha : null; });
+  const tActual = temporadaDe(diaISO(Date.now()));
+  out.forEach(r => {
+    r.kgha = r.ha > 0 && r.kg > 0 ? r.kg / r.ha : null; r.kgpagha = r.ha > 0 && r.kgPagados > 0 ? r.kgPagados / r.ha : null;
+    if (!(r.supuestoKgHa > 0) && r.temporada === tActual) { const s = supuestoDe(r.cultivo); if (s) { r.supuestoKgHa = s.kgha; r.supVivo = true; } }
+    r.vsSup = r.kgha && r.supuestoKgHa > 0 ? (r.kgha / r.supuestoKgHa - 1) * 100 : null;
+  });
   return out.sort((a, b) => String(b.temporada).localeCompare(String(a.temporada)) || String(a.cultivo).localeCompare(String(b.cultivo)) || String(a.potreros[0] || '').localeCompare(String(b.potreros[0] || ''), 'es', { numeric: true }));
 }
 const fuenteTxt = r => r.fuente === 'app' ? '📱 Modo cosecha' : r.fuente === 'cuaderno' ? `📒 Cuaderno${r.n > 1 ? ` (${r.n})` : ''}` : r.fuente === 'romana' ? '⚖️ Romana' : r.fuente === 'estimado' ? '≈ Estimado' : `🏭 ${esc(r.comprador || 'Planta')}`;
@@ -982,25 +1013,27 @@ function pintarHistorial() {
   }
   // resumen por cultivo y temporada (promedio ponderado por superficie)
   const R2 = {};
-  F.forEach(r => { if (!(r.ha > 0 && r.kg > 0)) return; const k = r.cultivo + '|' + r.temporada; const x = R2[k] || (R2[k] = { cultivo: r.cultivo, temporada: r.temporada, ha: 0, kg: 0, kgPag: 0, haPag: 0, n: 0 }); x.ha += r.ha; x.kg += r.kg; x.n++; if (r.kgPagados > 0) { x.kgPag += r.kgPagados; x.haPag += r.ha; } });
+  F.forEach(r => { if (!(r.ha > 0 && r.kg > 0)) return; const k = r.cultivo + '|' + r.temporada; const x = R2[k] || (R2[k] = { cultivo: r.cultivo, temporada: r.temporada, ha: 0, kg: 0, kgPag: 0, haPag: 0, n: 0, supKg: 0, supHa: 0, kgS: 0 }); x.ha += r.ha; x.kg += r.kg; x.n++; if (r.kgPagados > 0) { x.kgPag += r.kgPagados; x.haPag += r.ha; } if (r.supuestoKgHa > 0) { x.supKg += r.supuestoKgHa * r.ha; x.supHa += r.ha; x.kgS += r.kg; } });
   const res = Object.values(R2).sort((a, b) => a.cultivo.localeCompare(b.cultivo, 'es') || b.temporada.localeCompare(a.temporada));
-  res.forEach(x => { x.kgha = x.kg / x.ha; });
+  res.forEach(x => { x.kgha = x.kg / x.ha; x.sup = x.supHa ? x.supKg / x.supHa : null; x.vsSup = x.sup ? ((x.kgS / x.supHa) / x.sup - 1) * 100 : null; });
+  const pctTxt = v => v == null ? '—' : `<span style="color:${v >= 0 ? 'var(--verde)' : 'var(--rojo)'};font-weight:700">${v >= 0 ? '+' : ''}${nf(v, 0)}%</span>`;
   res.forEach(x => { const ant = res.find(y => y.cultivo === x.cultivo && y.temporada < x.temporada); x.vs = ant ? (x.kgha / ant.kgha - 1) * 100 : null; x.antT = ant ? ant.temporada : null; });
   $('hi-resumen').innerHTML = res.length ? `<div class="panel"><div class="ph"><span>Resumen por cultivo</span></div><div style="overflow-x:auto"><table>
-    <thead><tr><th>Cultivo</th><th>Temporada</th><th class="n">Potreros</th><th class="n">ha</th><th class="n">Toneladas</th><th class="n">kg/ha</th><th class="n">qq/ha</th><th class="n">Pagado kg/ha</th><th class="n">vs anterior</th></tr></thead>
-    <tbody>${res.map(x => `<tr><td><b>${esc(x.cultivo)}</b></td><td>${esc(x.temporada)}</td><td class="n">${x.n}</td><td class="n">${nf(x.ha, 1)}</td><td class="n">${nf(x.kg / 1000, 1)}</td><td class="n"><b>${nf(x.kgha, 0)}</b></td><td class="n">${nf(x.kgha / 100, 1)}</td><td class="n">${x.haPag ? nf(x.kgPag / x.haPag, 0) : '—'}</td>
+    <thead><tr><th>Cultivo</th><th>Temporada</th><th class="n">Potreros</th><th class="n">ha</th><th class="n">Toneladas</th><th class="n">kg/ha</th><th class="n">qq/ha</th><th class="n">Pagado kg/ha</th><th class="n">Supuesto kg/ha</th><th class="n">Real vs supuesto</th><th class="n">vs anterior</th></tr></thead>
+    <tbody>${res.map(x => `<tr><td><b>${esc(x.cultivo)}</b></td><td>${esc(x.temporada)}</td><td class="n">${x.n}</td><td class="n">${nf(x.ha, 1)}</td><td class="n">${nf(x.kg / 1000, 1)}</td><td class="n"><b>${nf(x.kgha, 0)}</b></td><td class="n">${nf(x.kgha / 100, 1)}</td><td class="n">${x.haPag ? nf(x.kgPag / x.haPag, 0) : '—'}</td><td class="n">${nf(x.sup, 0)}</td><td class="n">${pctTxt(x.vsSup)}</td>
       <td class="n" style="color:${x.vs == null ? 'var(--acero)' : x.vs >= 0 ? 'var(--verde)' : 'var(--rojo)'}">${x.vs == null ? '—' : `${x.vs >= 0 ? '+' : ''}${nf(x.vs, 0)}% <span class="nota">(${esc(x.antT)})</span>`}</td></tr>`).join('')}</tbody></table></div></div>` : '';
   // detalle por temporada
   const temps = [...new Set(F.map(r => r.temporada))];
   const ed = !!(usuario && usuario.admin);
+  const hayVivo = F.some(r => r.supVivo);
   $('hi-lista').innerHTML = temps.map(t => {
     const fs = F.filter(r => r.temporada === t);
     return `<div class="panel"><div class="ph"><span>Temporada ${esc(t)}</span><span class="nota">${fs.length} cosecha${fs.length !== 1 ? 's' : ''}</span></div><div style="overflow-x:auto"><table>
-      <thead><tr><th>Potrero</th><th>Cultivo</th><th class="n">ha</th><th class="n">Kilos</th><th class="n">kg/ha</th><th class="n">qq/ha</th><th class="n">Pagado kg/ha</th><th>Origen</th><th>Terminó</th><th></th></tr></thead>
-      <tbody>${fs.map(r => `<tr><td>${esc(r.potreros.join(' + '))}</td><td>${esc(r.cultivo || '—')}${r.variedad ? ` <span class="nota">${esc(r.variedad)}</span>` : ''}</td><td class="n">${nf(r.ha, 1)}</td><td class="n">${nf(r.kg, 0)}</td><td class="n"><b>${nf(r.kgha, 0)}</b></td><td class="n">${r.kgha ? nf(r.kgha / 100, 1) : '—'}</td><td class="n">${r.kgpagha ? nf(r.kgpagha, 0) : '—'}</td>
+      <thead><tr><th>Potrero</th><th>Cultivo</th><th class="n">ha</th><th class="n">Kilos</th><th class="n">kg/ha</th><th class="n">qq/ha</th><th class="n">Pagado kg/ha</th><th class="n">Supuesto kg/ha</th><th class="n">Real vs supuesto</th><th>Origen</th><th>Terminó</th><th></th></tr></thead>
+      <tbody>${fs.map(r => `<tr><td>${esc(r.potreros.join(' + '))}</td><td>${esc(r.cultivo || '—')}${r.variedad ? ` <span class="nota">${esc(r.variedad)}</span>` : ''}</td><td class="n">${nf(r.ha, 1)}</td><td class="n">${nf(r.kg, 0)}</td><td class="n"><b>${nf(r.kgha, 0)}</b></td><td class="n">${r.kgha ? nf(r.kgha / 100, 1) : '—'}</td><td class="n">${r.kgpagha ? nf(r.kgpagha, 0) : '—'}</td><td class="n">${r.supuestoKgHa > 0 ? nf(r.supuestoKgHa, 0) + (r.supVivo ? ' <span class="nota" title="del flujo de caja">*</span>' : '') : '—'}</td><td class="n">${pctTxt(r.vsSup)}</td>
         <td style="white-space:nowrap">${fuenteTxt(r)}</td><td style="white-space:nowrap">${r.fecha ? esc(String(r.fecha).split('-').reverse().join('-')) : '—'}</td>
-        <td>${ed && r.origen === 'manual' ? `<button class="btn btn-sec btn-mini" onclick="hiEditar('${esc(r.id)}')">✏️</button>` : ''}</td></tr>${r.obs || r.humedad ? `<tr><td colspan="10" class="nota" style="padding-top:0">${r.humedad ? `Humedad ${nf(r.humedad, 1)}%` : ''}${r.humedad && r.obs ? ' · ' : ''}${esc(r.obs || '')}</td></tr>` : ''}`).join('')}</tbody></table></div></div>`;
-  }).join('');
+        <td>${ed && r.origen === 'manual' ? `<button class="btn btn-sec btn-mini" onclick="hiEditar('${esc(r.id)}')">✏️</button>` : ''}</td></tr>${r.obs || r.humedad ? `<tr><td colspan="12" class="nota" style="padding-top:0">${r.humedad ? `Humedad ${nf(r.humedad, 1)}%` : ''}${r.humedad && r.obs ? ' · ' : ''}${esc(r.obs || '')}</td></tr>` : ''}`).join('')}</tbody></table></div></div>`;
+  }).join('') + (hayVivo ? '<div class="nota" style="margin:-4px 4px 12px">* Supuesto tomado del flujo de caja de esta temporada. Al anotar una cosecha a mano queda guardado el supuesto de ese momento, para comparar en los años siguientes.</div>' : '');
 }
 function hiOpcionesTemporada(sel) {
   const y = new Date().getFullYear(), ts = [];
@@ -1017,20 +1050,28 @@ window.hiTogglePot = n => {
   const i = hiPotSel.indexOf(n); if (i >= 0) hiPotSel.splice(i, 1); else hiPotSel.push(n);
   hiPintarPotreros();
   if (!hiHaManual) { const ha = hiPotSel.reduce((a, x) => a + (haDePot(x) || 0), 0); $('hi-ha').value = ha ? +ha.toFixed(2) : ''; }
-  if (!$('hi-cultivo').value && hiPotSel.length === 1) { const c = cultivoEn(hiPotSel[0], $('hi-fecha').value); if (c) $('hi-cultivo').value = c; }
+  if (!$('hi-cultivo').value && hiPotSel.length === 1) { const c = cultivoEn(hiPotSel[0], $('hi-fecha').value); if (c) { $('hi-cultivo').value = c; hiCultivoCambio(); } }
   hiCalc();
 };
 window.pintarHistorial = () => pintarHistorial();
 window.hiHaEditado = () => { hiHaManual = true; hiCalc(); };
+window.hiSupEditado = () => { hiSupManual = true; hiCalc(); };
+window.hiCultivoCambio = () => {
+  const s = supuestoDe($('hi-cultivo').value);
+  $('hi-sup-nota').textContent = s ? `Flujo de caja: ${s.txt} (${s.cultivo})` : '';
+  if (!hiSupManual) $('hi-sup').value = s ? Math.round(s.kgha) : '';
+  hiCalc();
+};
 window.hiFechaCambio = () => { const t = temporadaDe($('hi-fecha').value); if (t) hiOpcionesTemporada(t); };
 window.hiCalc = () => {
   const u = Number($('hi-unidad').value) || 1, kg = (Number($('hi-kg').value) || 0) * u, kp = (Number($('hi-kgpag').value) || 0) * u, ha = Number($('hi-ha').value) || 0, el = $('hi-calc');
   if (!(kg > 0 && ha > 0)) { el.style.display = 'none'; return; }
   el.style.display = '';
-  el.innerHTML = `Rendimiento: <b>${nf(kg / ha, 0)} kg/ha</b> · ${nf(kg / ha / 100, 1)} qq/ha · ${nf(kg / 1000, 1)} toneladas en ${nf(ha, 2)} ha${kp > 0 ? `<br>Pagado: <b>${nf(kp / ha, 0)} kg/ha</b> (${nf(kp / kg * 100, 1)}% de lo entregado)` : ''}`;
+  const sup = Number($('hi-sup').value) || 0, vs = sup > 0 ? (kg / ha / sup - 1) * 100 : null;
+  el.innerHTML = `Rendimiento: <b>${nf(kg / ha, 0)} kg/ha</b> · ${nf(kg / ha / 100, 1)} qq/ha · ${nf(kg / 1000, 1)} toneladas en ${nf(ha, 2)} ha${kp > 0 ? `<br>Pagado: <b>${nf(kp / ha, 0)} kg/ha</b> (${nf(kp / kg * 100, 1)}% de lo entregado)` : ''}${vs != null ? `<br>Contra el supuesto de ${nf(sup, 0)} kg/ha: <b style="color:${vs >= 0 ? 'var(--verde)' : 'var(--rojo)'}">${vs >= 0 ? '+' : ''}${nf(vs, 0)}%</b> (${vs >= 0 ? '+' : ''}${nf((kg / ha - sup) * ha / 1000, 1)} toneladas)` : ''}`;
 };
 function hiAbrir(h) {
-  hiEditId = h ? h.id : null; hiHaManual = !!h; hiPotSel = h ? [...(h.potreros || [])] : [];
+  hiEditId = h ? h.id : null; hiHaManual = !!h; hiPotSel = h ? [...(h.potreros || [])] : []; hiSupManual = !!(h && h.supuestoKgHa > 0);
   const hoy = diaISO(Date.now());
   $('hi-form-tit').textContent = h ? '✏️ Editar cosecha' : '➕ Agregar cosecha';
   $('hi-fecha').value = h ? (h.fecha || '') : hoy;
@@ -1042,6 +1083,8 @@ function hiAbrir(h) {
   $('hi-humedad').value = h && h.humedad != null ? h.humedad : '';
   $('hi-fuente').value = h ? (h.fuente || 'planta') : 'planta'; $('hi-comprador').value = h ? (h.comprador || '') : ''; $('hi-obs').value = h ? (h.obs || '') : '';
   $('hi-btn-borrar').style.display = h ? '' : 'none';
+  $('hi-sup').value = h && h.supuestoKgHa > 0 ? Math.round(h.supuestoKgHa) : ''; $('hi-sup-nota').textContent = '';
+  if (h) { const s = supuestoDe(h.cultivo); $('hi-sup-nota').textContent = s ? `Flujo de caja: ${s.txt} (${s.cultivo})` : ''; }
   $('hi-cultivos').innerHTML = [...new Set([...centrosCfg, ...SIEMBRAS.map(x => x.cultivo), ...HI.man.map(x => x.cultivo)].filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('');
   hiPintarPotreros(); hiCalc();
   $('hi-form').style.display = ''; $('hi-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1061,7 +1104,7 @@ window.hiGuardar = async function () {
   const r = kg / ha;
   if ((r > 25000 || r < 50) && !confirm(`El rendimiento da ${nf(r, 0)} kg/ha. ¿Está bien la unidad (kg, qq o toneladas)?`)) return;
   const data = { temporada, fecha: $('hi-fecha').value || null, potreros: [...hiPotSel], cultivo, variedad: $('hi-variedad').value.trim() || null,
-    ha: +ha.toFixed(2), kg: Math.round(kg), kgPagados: kp > 0 ? Math.round(kp) : null, humedad: $('hi-humedad').value !== '' ? Number($('hi-humedad').value) : null,
+    ha: +ha.toFixed(2), kg: Math.round(kg), kgPagados: kp > 0 ? Math.round(kp) : null, supuestoKgHa: Number($('hi-sup').value) > 0 ? Math.round(Number($('hi-sup').value)) : null, humedad: $('hi-humedad').value !== '' ? Number($('hi-humedad').value) : null,
     fuente: $('hi-fuente').value, comprador: $('hi-comprador').value.trim() || null, obs: $('hi-obs').value.trim() || null,
     por: usuario.nombre || null, ts: Date.now() };
   try {
@@ -1078,8 +1121,8 @@ window.hiBorrar = async function () {
 };
 window.csvHistorial = function () {
   const F = filasHistorial(), n = (x, d = 0) => x == null || !isFinite(x) ? '' : Number(x).toFixed(d).replace('.', ',');
-  const L_ = ['temporada;termino;potreros;cultivo;variedad;ha;kg;kg_ha;qq_ha;kg_pagados;kg_pagados_ha;humedad;origen;comprador;obs'];
-  F.forEach(r => L_.push([r.temporada, r.fecha || '', r.potreros.join(' + '), r.cultivo || '', r.variedad || '', n(r.ha, 2), n(r.kg), n(r.kgha), n(r.kgha ? r.kgha / 100 : null, 1), n(r.kgPagados), n(r.kgpagha), n(r.humedad, 1), r.origen, r.comprador || '', String(r.obs || '').replace(/;/g, ',')].join(';')));
+  const L_ = ['temporada;termino;potreros;cultivo;variedad;ha;kg;kg_ha;qq_ha;kg_pagados;kg_pagados_ha;supuesto_kg_ha;real_vs_supuesto_pct;humedad;origen;comprador;obs'];
+  F.forEach(r => L_.push([r.temporada, r.fecha || '', r.potreros.join(' + '), r.cultivo || '', r.variedad || '', n(r.ha, 2), n(r.kg), n(r.kgha), n(r.kgha ? r.kgha / 100 : null, 1), n(r.kgPagados), n(r.kgpagha), n(r.supuestoKgHa), n(r.vsSup, 1), n(r.humedad, 1), r.origen, r.comprador || '', String(r.obs || '').replace(/;/g, ',')].join(';')));
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + L_.join('\n')], { type: 'text/csv;charset=utf-8' })); a.download = 'rendimientos_historial.csv'; a.click();
 };
 
