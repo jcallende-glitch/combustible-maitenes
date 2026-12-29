@@ -230,6 +230,28 @@ Lee los dígitos EXACTAMENTE como aparecen, con su punto o coma decimal. No redo
 Códigos habituales en medidores digitales: 1.8.0 activa total importada (kWh), 1.8.1/1.8.2 activa por tarifa, 3.8.0 reactiva importada (kvarh), 5.8.0 a 8.8.0 reactiva por cuadrante, 1.6.0 demanda máxima activa (kW), 0.9.1 hora, 0.9.2 fecha. Un código con * o & seguido de número (ej. 1.6.0*01) es un valor de un cierre anterior.
 En medidores sin códigos, usa como código una descripción corta (ej. "total kWh", "rodillos").
 Usa la herramienta registrar_lectura_medidor con todos los valores vistos y con los campos resumen. Los números en JSON con punto decimal.`;
+// ── Báscula del carro tolva (Modo cosecha): foto a la pantalla del indicador (ej. Dinamica Generale DG400) ──
+const HERRAMIENTA_BASCULA = {
+  name: 'registrar_lectura_bascula',
+  description: 'Registra el número que muestra la pantalla de un indicador de pesaje de un carro tolva.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      legible: { type: 'boolean', description: 'false si el número principal no se puede leer con seguridad (reflejo, desenfoque, pantalla apagada, cortada o tapada)' },
+      kg: { type: 'number', description: 'Número principal de la pantalla convertido a kilos (sin separadores de miles). Si la pantalla está en toneladas con decimales, multiplicar por 1000; si está en libras, dejar unidad = lb y no convertir.' },
+      texto_pantalla: { type: 'string', description: 'Todo lo que se lee en la pantalla tal cual: dígitos, signos, puntos y leyendas (TOTAL, PARTIAL, NET, GROSS, kg, lb, ALARM, flechas, batería).' },
+      modo: { type: 'string', enum: ['total', 'parcial', 'neto', 'bruto', 'desconocido'], description: 'Modo de pesaje si la pantalla lo indica con alguna leyenda o símbolo' },
+      unidad: { type: 'string', enum: ['kg', 'lb', 't', 'desconocida'] },
+      negativo: { type: 'boolean', description: 'true si el número aparece con signo menos' },
+      dudas: { type: 'string', description: 'Dígitos dudosos y entre qué valores se duda (ej. "el 3er dígito puede ser 8 o 6"); vacío si la lectura es clara' },
+    },
+    required: ['legible'],
+  },
+};
+const PROMPT_BASCULA = `Esta foto la sacó el operador del carro tolva (cestari) en plena cosecha, a la pantalla del indicador de pesaje del carro (por ejemplo un Dinamica Generale DG400: pantalla LCD de 6 dígitos de 7 segmentos, sin decimales, en kg), para registrar los kilos de la carga.
+Lee el número principal EXACTAMENTE como aparece. Cuidado con las confusiones típicas de los dígitos de 7 segmentos: 8/0/6/9, 5/6, 1/7, 3/9, y con segmentos que no se ven por el reflejo del sol. No inventes ni completes: si algún dígito no se ve con seguridad, dilo en "dudas"; si no se puede leer el número, pon legible = false.
+La foto puede estar girada o tomada en ángulo. Ignora reflejos del paisaje en la pantalla. Si la pantalla muestra un texto de menú o alarma en vez de un peso, pon legible = false y copia el texto en texto_pantalla.
+Usa la herramienta registrar_lectura_bascula.`;
 const HERRAMIENTA_ING = {
   name: 'registrar_ingredientes',
   description: 'Registra el ingrediente activo de cada producto agroquímico o fertilizante consultado.',
@@ -880,6 +902,27 @@ export default async function handler(request) {
     const d4 = await r4.json(), u4 = (d4.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_lectura_medidor');
     if (u4) return json({ ok: true, lectura: u4.input });
     return json({ error: 'No se pudo leer el medidor' }, 502);
+  }
+  if (body.modo === 'bascula') {
+    const docs = body.documentos;
+    if (!Array.isArray(docs) || !docs.length || docs.length > 2) return json({ error: 'Envía 1 o 2 fotos' }, 400);
+    let tot = 0; const cont = [];
+    for (const du of docs) {
+      const m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/.exec(du || '');
+      if (!m) return json({ error: 'Formato de imagen no válido' }, 400);
+      tot += m[2].length * 0.75; if (tot > MAX_BYTES_TOTAL) return json({ error: 'La foto pesa demasiado' }, 413);
+      cont.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
+    }
+    cont.push({ type: 'text', text: PROMPT_BASCULA + (body.equipo ? '\n\nCarro / indicador: ' + String(body.equipo).slice(0, 60) : '') });
+    let rb;
+    try {
+      rb = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: MODELO, max_tokens: 3000, thinking: { type: 'between_tools' }, tools: [HERRAMIENTA_BASCULA], tool_choice: { type: 'auto' }, messages: [{ role: 'user', content: cont }] }) });
+    } catch (e) { return json({ error: 'No se pudo contactar el servicio de IA' }, 502); }
+    if (!rb.ok) { let d = ''; try { const e = await rb.json(); d = (e && e.error && e.error.message) ? ': ' + e.error.message : ''; } catch (e) {} return json({ error: 'El servicio de IA respondió con error (' + rb.status + ')' + d }, 502); }
+    const db_ = await rb.json(), ub = (db_.content || []).find(b => b.type === 'tool_use' && b.name === 'registrar_lectura_bascula');
+    if (ub) return json({ ok: true, lectura: ub.input });
+    return json({ error: 'No se pudo leer la pantalla' }, 502);
   }
   if (body.modo === 'horas_extra') {
     const docs = body.documentos;

@@ -261,6 +261,9 @@
       <div id="ce-incluye" style="font-size:13px;color:var(--gris);margin:4px 0 8px;line-height:1.45"></div>
       <input id="ce-kg" type="number" inputmode="numeric" placeholder="0" style="width:100%;font-size:34px;text-align:center;padding:14px;background:#0F0F0F;color:var(--texto);border:1px solid var(--borde);border-radius:10px">
       <div style="font-size:12px;color:var(--gris);margin-top:4px">Lo que marca la romana del carro con esta carga (sin la tara del carro).</div>
+      <label for="ce-foto" class="btn-gris" style="display:block;text-align:center;margin-top:8px;border-radius:10px;cursor:pointer">📷 Foto a la báscula (lee los kilos sola)</label>
+      <input type="file" id="ce-foto" accept="image/*" capture="environment" style="display:none" onchange="leerFotoBascula(this)">
+      <div id="ce-foto-res" style="font-size:13px;line-height:1.45;margin-top:6px"></div>
       <button class="btn-prim" style="width:100%;margin-top:10px;padding:18px;font-size:20px" onclick="guardarCarga()">✓ Guardar carga</button>
     </div>
     <div style="font-size:15px;font-weight:800;margin:16px 0 6px">Hoy</div>
@@ -1800,6 +1803,44 @@ function alertaCarro(d) {
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker) navigator.serviceWorker.getRegistration('/cosecha').then(r => r && r.showNotification('Carro tolva', { body: txt, tag: 'descarga-' + d.id })).catch(() => {});
 }
 window.activarAvisosCarro = function () { if ('Notification' in window) Notification.requestPermission().then(p => { pintarCestari(); if (p !== 'granted') alert('El celular no dio permiso para avisos. Igual suena y se muestra mientras esta pantalla esté abierta.'); }); };
+// ── 📷 Foto a la báscula (JC, 29-12-2026): el indicador DG400 del carro no conecta con el celular; la IA lee la pantalla ──
+var pinIA = '', ceKgFoto = null;
+const escF = x => String(x ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function fotoADataUrl(file, lado = 1600) {
+  return new Promise((ok, no) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, lado / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); no(new Error('No se pudo abrir la foto')); }; img.src = url;
+  });
+}
+window.leerFotoBascula = async function (inp) {
+  const file = inp.files && inp.files[0]; inp.value = ''; if (!file) return;
+  const res = document.getElementById('ce-foto-res');
+  if (!navigator.onLine) { res.innerHTML = '<span style="color:var(--amarillo)">Sin señal: la foto se lee por internet. Anota los kilos a mano.</span>'; return; }
+  if (!pinIA) { pinIA = (prompt('Para leer la foto, ingresa tu PIN (se pide una vez):') || '').trim(); if (!pinIA) return; }
+  res.innerHTML = '<span style="color:var(--gris)">⏳ Leyendo la pantalla…</span>';
+  try {
+    const foto = await fotoADataUrl(file);
+    const r = await fetch('/api/leer-documento', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ usuario: sesion ? sesion.nombre : '', pin: pinIA, modo: 'bascula', documentos: [foto], equipo: ceSel.join(', ') }) });
+    if (r.status === 401) { pinIA = ''; throw new Error('PIN no válido. Vuelve a sacar la foto e ingrésalo de nuevo.'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.error || 'No se pudo leer la foto');
+    const L = j.lectura || {};
+    if (L.legible === false || !(Number(L.kg) > 0)) throw new Error('No se ve el número con claridad' + (L.texto_pantalla ? ` (se lee «${String(L.texto_pantalla).slice(0, 40)}»)` : '') + '. Saca la foto de frente, más cerca y haciendo sombra a la pantalla.');
+    if (L.unidad === 'lb') throw new Error('La pantalla parece estar en libras (lb). Anota los kilos a mano.');
+    const kg = Math.round(Number(L.kg)) * (L.negativo ? -1 : 1);
+    if (kg <= 0) throw new Error('La pantalla marca un peso negativo o cero (' + kg + '). Revisa la báscula.');
+    document.getElementById('ce-kg').value = kg; ceKgFoto = kg;
+    const modo = { total: 'TOTAL', parcial: 'PARCIAL', neto: 'NETO', bruto: 'BRUTO' }[L.modo] || '';
+    res.innerHTML = `<span style="color:var(--verde);font-weight:700">📷 Leído: ${fmtKg(kg)}${modo ? ' · ' + modo : ''}</span> <span style="color:var(--gris)">— revisa que coincida con la pantalla antes de guardar.</span>` +
+      (L.dudas ? `<br><span style="color:var(--amarillo)">⚠️ ${escF(String(L.dudas).slice(0, 140))}</span>` : '');
+    if (navigator.vibrate) navigator.vibrate(60);
+  } catch (e) { res.innerHTML = `<span style="color:var(--amarillo)">${escF(e.message)}</span>`; }
+};
 window.guardarCarga = function () {
   const inp = document.getElementById('ce-kg'), kg = Math.round(Number(inp && inp.value));
   if (!(kg > 0)) { alert('Anota los kilos que marcó la romana del carro'); return; }
@@ -1815,7 +1856,9 @@ window.guardarCarga = function () {
   const ha = pend.reduce((s, d) => s + (d.m2 || 0), 0) / 10000;
   if (ha > 0.05) { const qq = kg / ha / 100; if ((qq > 150 || qq < 3) && !confirm(`${fmtKg(kg)} en ${nf(ha, 2)} ha serían ${nf(qq, 1)} qq/ha. ¿Está bien?`)) return; }
   const t = Date.now(), id = `${dispositivo}_${t}`;
-  const data = { t, dia: diaLocal(t), kg, cosechadora: cos, descargas: pend.map(d => d.id), descarga: pend.length ? pend[0].id : null, operador: sesion ? sesion.nombre : null, dispositivo, anulada: false, ts: t };
+  const data = { t, dia: diaLocal(t), kg, cosechadora: cos, descargas: pend.map(d => d.id), descarga: pend.length ? pend[0].id : null, operador: sesion ? sesion.nombre : null, dispositivo, anulada: false, ts: t,
+    origenKg: ceKgFoto == null ? 'manual' : ceKgFoto === kg ? 'foto' : 'foto_corregida' };
+  ceKgFoto = null; const fr = document.getElementById('ce-foto-res'); if (fr) fr.innerHTML = '';
   ceLoc.unshift({ id, ...data }); ceLoc = ceLoc.slice(0, 300); ls.set('cestari_loc', ceLoc);
   ceCola.push({ id, data }); ls.set('cestari_cola', ceCola);
   inp.value = ''; if (navigator.vibrate) navigator.vibrate(80);
