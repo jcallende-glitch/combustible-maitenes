@@ -17,7 +17,7 @@
     const n = hayNueva();
     el.innerHTML = n ? `🆕 v${esc(ultima.v)}` : `v${esc(cargada.v)}`;
     el.title = n ? `Hay una versión nueva (${ultima.v}): toca para actualizar` : `Versión ${cargada.v} · toca para ver las novedades`;
-    el.style.cssText = `display:inline-block;cursor:pointer;font-size:11px;font-weight:700;line-height:1;padding:4px 7px;border-radius:999px;margin-left:6px;white-space:nowrap;vertical-align:middle;${n ? 'background:#F59E0B;color:#111;border:1px solid #F59E0B;animation:verLatido 1.6s ease-in-out infinite' : 'background:transparent;color:#9CA3AF;border:1px solid #4B5563'}`;
+    el.style.cssText = `display:inline-block;cursor:pointer;font-size:11px;font-weight:700;line-height:1;padding:4px 7px;border-radius:999px;margin-left:6px;white-space:nowrap;vertical-align:middle;${n ? 'background:#F59E0B;color:#111;border:1px solid #F59E0B;animation:verLatido 1.6s ease-in-out infinite' : 'background:transparent;color:inherit;opacity:.7;border:1px solid currentColor'}`;
     el.onclick = abrir;
   }
   async function revisar(forzar) {
