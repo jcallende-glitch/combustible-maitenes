@@ -18329,6 +18329,33 @@ function grupoDteInv(d) {
 function pendientesDteInv() { return dteRecibidosInv.filter(d => grupoDteInv(d) === 'pendientes').length; }
 window.dteVerMasDteInv = () => { dteVerMasInv = true; renderDteRecibidosInv(); };
 window.setFiltroDteInv = f => { filtroDteInv = f; dteVerMasInv = false; if (f === 'todos') activarDteTodosInv(); renderDteRecibidosInv(); };
+// Orden del listado (JC, 01-01-2027: "además de filtrar, ordenar por fecha, monto, vencimiento u otros"); se recuerda en este equipo
+let ordenDteInv = (() => { try { return localStorage.getItem('dte_orden') || 'auto'; } catch (e) { return 'auto'; } })();
+let empresaDescFiltroInv = '';
+const ORDENES_DTE_INV = [['auto', 'Automático (llegada; a pagar por vencimiento)'], ['llegada', 'Llegada: más nuevas primero'], ['emision_desc', 'Fecha de emisión: más nuevas'], ['emision_asc', 'Fecha de emisión: más antiguas'], ['monto_desc', 'Monto: mayor a menor'], ['monto_asc', 'Monto: menor a mayor'], ['vence', 'Vencimiento: más próximo primero'], ['saldo_desc', 'Saldo por pagar: mayor a menor'], ['proveedor', 'Proveedor (A → Z)'], ['folio', 'N° de documento']];
+window.setOrdenDteInv = v => { ordenDteInv = v; try { localStorage.setItem('dte_orden', v); } catch (e) {} dteVerMasInv = false; renderDteRecibidosInv(); };
+window.setEmpresaDescInv = v => { empresaDescFiltroInv = v; renderDteRecibidosInv(); };
+const esDescVentaInv = d => d.pago === 'descuento' || (d.abonos || []).some(a => a.medio === 'descuento');
+function montoDescVentaInv(d, emp) {
+  const ok = n => !emp || normNombreInv(n) === normNombreInv(emp);
+  let m = 0;
+  if (d.pago === 'descuento' && ok(d.pagoDetalle)) m += Math.max(0, (d.total || 0) - sumNcInv(d));
+  (d.abonos || []).forEach(a => { if (a.medio === 'descuento' && ok(a.detalle)) m += Number(a.monto) || 0; });
+  return m;
+}
+const empresasDeDescInv = d => [...(d.pago === 'descuento' && d.pagoDetalle ? [d.pagoDetalle] : []), ...(d.abonos || []).filter(a => a.medio === 'descuento' && a.detalle).map(a => a.detalle)];
+function htmlResumenDescInv(todas) {
+  const por = {};
+  todas.forEach(d => empresasDeDescInv(d).forEach(n => { const k = empresasDescuentoInv().find(x => normNombreInv(x) === normNombreInv(n)) || n; if (!por[k]) por[k] = { m: 0, n: 0 }; }));
+  Object.keys(por).forEach(k => todas.forEach(d => { const m = montoDescVentaInv(d, k); if (m) { por[k].m += m; por[k].n++; } }));
+  const sel = empresaDescFiltroInv, lista = sel ? todas.filter(d => montoDescVentaInv(d, sel) > 0) : todas;
+  const total = lista.reduce((a, d) => a + montoDescVentaInv(d, sel), 0), sinPf = lista.filter(d => d.pago === 'descuento' ? !d.pagoNro : (d.abonos || []).some(a => a.medio === 'descuento' && !a.nro)).length;
+  const ch = (k, t) => `<span class="cultivo-chip${sel === k ? ' sel' : ''}" onclick="setEmpresaDescInv(${escA(JSON.stringify(k))})">${t}</span>`;
+  return `<div style="background:#F0FDF4;border:1px solid #BBF7D0;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.5">
+    🔁 Facturas de compra que paga la empresa compradora y descuenta en la proforma de la venta. Sirve para cuadrar con cada proforma.
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin:6px 0">${ch('', 'Todas')}${Object.entries(por).sort((a, b) => b[1].m - a[1].m).map(([k, v]) => ch(k, `${escA(k)} · ${pesoInv(v.m)} (${v.n})`)).join('')}</div>
+    <b>${sel ? escA(sel) + ': ' : 'Total: '}${pesoInv(total)}</b> en ${lista.length} factura${lista.length !== 1 ? 's' : ''}${sinPf ? ` · <span style="color:#B45309">${sinPf} sin N° de proforma</span>` : ''}</div>`;
+}
 window.buscarDteInv = v => { dteBuscarInv = v; if (normNom(v).trim().length >= 2) activarDteTodosInv(); renderDteRecibidosInv(true); };
 function resumenPagarInv(lista) {
   const suma = f => lista.filter(f).reduce((a, d) => a + saldoPagarInv(d), 0), dv = d => diasVenceInv(d);
@@ -24503,11 +24530,19 @@ function renderDteRecibidosInv(soloLista) {
   const hayCompradores = compradoresActivosInv().length > 0;
   const sinDefinir = d => !d.anterior && pendienteDteInv(d);
   const sinCuenta = d => !d.anterior && esCodificableDteInv(d) && !d.cuenta;
-  const filtros = { despachar: porDespachar, sinfactura: pendienteFacturaGuiaInv, pagar: porPagar, sindefinir: sinDefinir, sincuenta: sinCuenta, revisar: d => !!d.revision, consulta: d => consultaAbiertaInv(d), sinxml: d => !!d.sinXml && typeof d.tipo === 'number', auto: autoSinRevisarInv };
+  const filtros = { descuento: esDescVentaInv, despachar: porDespachar, sinfactura: pendienteFacturaGuiaInv, pagar: porPagar, sindefinir: sinDefinir, sincuenta: sinCuenta, revisar: d => !!d.revision, consulta: d => consultaAbiertaInv(d), sinxml: d => !!d.sinXml && typeof d.tipo === 'number', auto: autoSinRevisarInv };
   // Al buscar se busca en todos los grupos, no solo en el que está abierto
   let lista = q ? dteRecibidosInv.filter(d => textoBuscaDteInv(d).includes(q)) : dteRecibidosInv.filter(d => d.tipo !== 'CU').filter(d => filtros[filtroDteInv] ? filtros[filtroDteInv](d) : (filtroDteInv === 'todos' || grupoDteInv(d) === filtroDteInv));
-  const porLlegada = q || filtroDteInv !== 'pagar';
-  if (porLlegada) lista.sort((a, b) => llegadaDteInv(b) - llegadaDteInv(a) || String(b.fecha || '').localeCompare(String(a.fecha || '')) || (Number(b.folio) || 0) - (Number(a.folio) || 0));
+  const listaDescTodas = filtroDteInv === 'descuento' && !q ? lista.slice() : null;
+  if (filtroDteInv === 'descuento' && !q && empresaDescFiltroInv) lista = lista.filter(d => montoDescVentaInv(d, empresaDescFiltroInv) > 0);
+  const totalNetoDte = d => Math.max(0, (d.total || 0) - sumNcInv(d)), venceDe = d => { const x = diasVenceInv(d); return x === null ? 1e9 : x; };
+  const CMP_DTE = { llegada: (a, b) => llegadaDteInv(b) - llegadaDteInv(a), emision_desc: (a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')), emision_asc: (a, b) => String(a.fecha || '').localeCompare(String(b.fecha || '')),
+    monto_desc: (a, b) => totalNetoDte(b) - totalNetoDte(a), monto_asc: (a, b) => totalNetoDte(a) - totalNetoDte(b), vence: (a, b) => venceDe(a) - venceDe(b), saldo_desc: (a, b) => (saldoPagarInv(b) || 0) - (saldoPagarInv(a) || 0),
+    proveedor: (a, b) => String(a.razonSocial || '').localeCompare(String(b.razonSocial || ''), 'es') || String(b.fecha || '').localeCompare(String(a.fecha || '')), folio: (a, b) => (Number(b.folio) || 0) - (Number(a.folio) || 0) };
+  const ordenManual = ordenDteInv !== 'auto' && CMP_DTE[ordenDteInv] && ordenDteInv !== 'llegada';
+  const porLlegada = !ordenManual && (ordenDteInv === 'llegada' || q || filtroDteInv !== 'pagar');
+  if (ordenManual) lista.sort((a, b) => CMP_DTE[ordenDteInv](a, b) || llegadaDteInv(b) - llegadaDteInv(a));
+  else if (porLlegada) lista.sort((a, b) => llegadaDteInv(b) - llegadaDteInv(a) || String(b.fecha || '').localeCompare(String(a.fecha || '')) || (Number(b.folio) || 0) - (Number(a.folio) || 0));
   else lista.sort((a, b) => { const x = diasVenceInv(a), y = diasVenceInv(b); return (x === null ? 1e9 : x) - (y === null ? 1e9 : y); });
   const tope = dteVerMasInv ? 300 : 15;
   dteOrdenVistaInv = lista.map(d => d.id);
@@ -24522,7 +24557,7 @@ function renderDteRecibidosInv(soloLista) {
   const bannersIa = (nCredXml ? `<div style="background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45">💡 <b>${nCredXml} documento${nCredXml === 1 ? '' : 's'}</b> sin forma de pago definida ${nCredXml === 1 ? 'trae' : 'traen'} en el XML que ${nCredXml === 1 ? 'es' : 'son'} a crédito, con su vencimiento. <button class="btn-add" style="padding:5px 10px;margin-top:4px" onclick="aplicarCreditoXmlMasivoInv()">✓ Aplicar a ${nCredXml === 1 ? 'ese' : 'los ' + nCredXml}</button></div>` : '')
     + (nSinIa ? `<div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">🤖 La IA puede revisar ${nSinIa === 1 ? 'el documento' : `los ${Math.min(nSinIa, 40)} documentos`} de esta lista y sugerir qué hacer, el pago, la cuenta y avisar si hay algo raro. <span id="ia-lista-est" style="font-weight:700"></span></span><button class="btn-add" style="padding:6px 10px;background:#7C3AED" onclick="dteRevisarIaListaInv()">🤖 Revisar con IA</button></div>` : '');
   const bannerAuto = filtroDteInv === 'auto' && !q && lista.length ? `<div style="background:#F5F3FF;border:1px solid #DDD6FE;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:8px;line-height:1.45">🤖 <b>${lista.length} documento${lista.length === 1 ? '' : 's'}</b> que el proceso automático completó solo (cuenta, pago, recepción o solo contabilidad). Ábrelos para revisar; si está bien, toca «✓ Está bien». <button class="btn-add" style="padding:5px 10px;margin-top:4px;background:#7C3AED" onclick="dteAutoOkTodosInv()">✓ Todos están bien</button></div>` : '';
-  const htmlLista = avisoBusca + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + bannerAuto + bannersIa + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
+  const htmlLista = avisoBusca + (listaDescTodas ? htmlResumenDescInv(listaDescTodas) : '') + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + bannerAuto + bannersIa + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
     + (lista.length > tope ? `<button class="btn-add" style="width:100%;justify-content:center;margin-top:8px" onclick="dteVerMasDteInv()">Ver ${lista.length - tope} más</button>` : '');
   if (soloLista) { const l = document.getElementById('dte-lista'); if (l) { l.innerHTML = htmlLista; return; } }
   const chip = (f, t, n) => `<span class="cultivo-chip${filtroDteInv === f ? ' sel' : ''}" onclick="setFiltroDteInv('${f}')">${t}${n != null ? ` (${n})` : ''}</span>`;
@@ -24548,9 +24583,10 @@ function renderDteRecibidosInv(soloLista) {
       ${chip('pendientes', '📥 Por ingresar', cuenta('pendientes'))}${chip('ingresado', '✓ Ya enviados', cuenta('ingresado'))}${chip('ignorado', '🧾 Solo contabilidad', cuenta('ignorado'))}${cuenta('notas') ? chip('notas', 'Notas de crédito/débito', cuenta('notas')) : ''}${chip('todos', '📚 Todas las recibidas', dteTodosInv ? dteRecibidosInv.length : null)}
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(autoSinRevisarInv).length; return n || filtroDteInv === 'auto' ? chip('auto', '🤖 Completados solos', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
+      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(esDescVentaInv).length; return n || filtroDteInv === 'descuento' ? chip('descuento', '🔁 Pagadas por compradores', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(autoSinRevisarInv).length; return n || filtroDteInv === 'auto' ? chip('auto', '🤖 Completados solos', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
     </div>
     <input type="text" id="dte-busca" placeholder="🔎 Buscar en todo: proveedor, RUT, N°, monto o producto" value="${escA(dteBuscarInv)}" oninput="buscarDteInv(this.value)" style="width:100%;box-sizing:border-box;margin-bottom:8px">
+    <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><label style="font-size:12px;text-transform:none;letter-spacing:0;margin:0;white-space:nowrap">↕️ Ordenar</label><select id="dte-orden" data-no-mejorar onchange="setOrdenDteInv(this.value)" style="flex:1;margin:0;min-width:0">${ORDENES_DTE_INV.map(([k, t]) => `<option value="${k}"${k === ordenDteInv ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
     <div id="dte-lista">${htmlLista}</div>`;
   setTimeout(() => { try { completarPagoXmlInv(); } catch (e) {} }, 1500);
 }
