@@ -16964,6 +16964,7 @@ const esPagableDteInv = d => ![52, 50, 56, 61].includes(d.tipo) || (d.tipo === 5
 function estadoPagoInv(d) {
   if (!esPagableDteInv(d)) return null;
   if (d.pago === 'cuenta') return { k: 'cuenta', t: (d.pagoForma === 'cheque' ? '🧾 Pagada con cheque' : d.pagoForma === 'debito' ? '🏧 Pagada con débito de la agrícola' : '🏦 Pagada de la cuenta') + (d.pagoDetalle ? ' · ' + escA(d.pagoDetalle) : ''), bg: 'var(--verde-suave)', fg: 'var(--verde)' };
+  if (d.pago === 'descuento') return { k: 'descuento', t: '🔁 Se descuenta de la venta' + (d.pagoNro ? ' · proforma N° ' + escA(d.pagoNro) : ''), bg: 'var(--verde-suave)', fg: 'var(--verde)' };
   if (d.pago === 'caja') return { k: 'caja', t: '💵 Caja chica' + (d.pagoDetalle ? ': ' + escA(d.pagoDetalle) : ''), bg: 'var(--verde-suave)', fg: 'var(--verde)' };
   if (d.pago === 'credito') {
     if (d.pagada) return { k: 'cuenta', t: '✅ Crédito pagado', bg: 'var(--verde-suave)', fg: 'var(--verde)' };
@@ -17278,10 +17279,12 @@ window.dtePagoInv = async function(id, forma, caja, quien) {
   try { await updateDoc(doc(dbInv, 'dte_recibidos', id), c); toast('✓ Forma de pago guardada', true); } catch (e) { toast('Error: ' + e.message, false); }
 }
 window.dteMarcarPagadaInv = function(id) { dteRegistrarPagoInv(id); };
-window.dtePagoFormaInv = function(id, forma) { dtePagoContadoFormInv(id, forma); };
+window.dtePagoFormaInv = function(id, forma) { dtePagoContadoFormInv(id, forma); formaPagoCambioInv('pc'); };
 // ── Datos de un pago: forma (transferencia, cheque…), N°, fecha y comprobante adjunto ──
 // Débito de la agrícola (JC, 30-12-2026): tarjeta de débito de la cuenta corriente de la agrícola; solo la usa JCAZ
-const FORMAS_PAGO_INV = [['transferencia', '🏦 Transferencia'], ['cheque', '🧾 Cheque'], ['debito', '🏧 Débito de la agrícola (JCAZ)'], ['tarjeta', '💳 Otra tarjeta'], ['caja', '💵 Caja chica'], ['otro', '✏️ Otra']];
+const FORMAS_PAGO_INV = [['transferencia', '🏦 Transferencia'], ['cheque', '🧾 Cheque'], ['debito', '🏧 Débito de la agrícola (JCAZ)'], ['tarjeta', '💳 Otra tarjeta'], ['caja', '💵 Caja chica'], ['descuento', '🔁 Descuento en la venta del producto'], ['otro', '✏️ Otra']];
+// Descuento en la venta (JC, 01-01-2027): facturas de proveedores que el comprador descuenta automáticamente del pago de la venta
+// del producto (p. ej. semilla o insumos que la agroindustria descuenta de la liquidación). No sale de la cuenta: no se cuadra con la cartola.
 const TITULAR_DEBITO_INV = 'JCAZ';
 const titularDebitoInv = () => personasActivasInv().find(n => normNombreInv(n).includes(normNombreInv(TITULAR_DEBITO_INV))) || '';
 const normNombreInv = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -17295,25 +17298,26 @@ function formPagoHtmlInv(pre, o = {}) {
     <div id="${pre}-cheq-w" style="display:none">${L('Fecha de cobro del cheque (si es a fecha)')}<input type="date" id="${pre}-cheqf" style="${inp}"></div>
     <div id="${pre}-otro-w" style="display:none">${L('¿Cuál?')}<input type="text" id="${pre}-otro" placeholder="Ej: vale vista, depósito, compensación" style="${inp}"></div>
     <div id="${pre}-caja-w" style="display:none">${L('¿Qué caja chica?')}<select id="${pre}-caja" data-no-mejorar style="${inp}" onchange="document.getElementById('${pre}-caja-otra').style.display=this.value==='__otra'?'':'none'">${cajas.map(n => `<option value="${escA(n)}">${escA(n)}${n === o.cajaPropia ? ' (de quien compró)' : ''}</option>`).join('')}<option value="__otra">＋ Otra…</option></select><input type="text" id="${pre}-caja-otra" placeholder="Nombre de la caja" style="${inp};display:none"></div>
-    ${ps.length ? `${L('¿Quién pagó?')}<select id="${pre}-quien" data-no-mejorar data-compro="${escA(o.comp || '')}" style="${inp}">${ps.map(n => `<option value="${escA(n)}">${escA(n)}${n === o.comp ? ' (compró)' : ''}</option>`).join('')}</select>` : ''}
+    ${ps.length ? `<div id="${pre}-quien-w">${L('¿Quién pagó?')}<select id="${pre}-quien" data-no-mejorar data-compro="${escA(o.comp || '')}" style="${inp}">${ps.map(n => `<option value="${escA(n)}">${escA(n)}${n === o.comp ? ' (compró)' : ''}</option>`).join('')}</select></div>` : ''}
+    <div id="${pre}-desc-nota" style="display:none;font-size:12px;color:var(--acero);margin:-2px 0 8px">Se descuenta en la proforma de la venta del producto: no pasa por la cuenta del banco ni por caja chica.</div>
     ${L('📎 Comprobante: foto o PDF (opcional)')}<input type="file" id="${pre}-file" accept="image/*,application/pdf" style="${inp}">`;
 }
 window.formaPagoCambioInv = function(pre) {
   const g = id => document.getElementById(pre + id), f = (g('-forma') || {}).value;
   const vis = (id, v) => { const e = g(id); if (e) e.style.display = v ? '' : 'none'; };
-  vis('-nro-w', f !== 'caja'); vis('-cheq-w', f === 'cheque'); vis('-otro-w', f === 'otro'); vis('-caja-w', f === 'caja');
-  const l = g('-nro-l'); if (l) l.textContent = f === 'cheque' ? 'N° de cheque' : (f === 'tarjeta' || f === 'debito') ? 'N° de operación' : f === 'otro' ? 'N° o referencia' : 'N° de transferencia';
+  vis('-nro-w', f !== 'caja'); vis('-cheq-w', f === 'cheque'); vis('-otro-w', f === 'otro'); vis('-caja-w', f === 'caja'); vis('-quien-w', f !== 'descuento'); vis('-desc-nota', f === 'descuento');
+  const l = g('-nro-l'); if (l) l.textContent = f === 'cheque' ? 'N° de cheque' : (f === 'tarjeta' || f === 'debito') ? 'N° de operación' : f === 'descuento' ? 'N° de la proforma o factura de venta donde se descontó' : f === 'otro' ? 'N° o referencia' : 'N° de transferencia';
   const q = g('-quien'); if (q && f === 'caja' && q.dataset.compro) q.value = q.dataset.compro;
   if (q && f === 'debito') { const t = titularDebitoInv(); if (t) q.value = t; }
 }
 function leerFormPagoInv(pre) {
   const v = id => ((document.getElementById(pre + id) || {}).value || '').trim();
-  const forma = v('-forma') || 'transferencia', medio = forma === 'caja' ? 'caja' : 'cuenta';
+  const forma = v('-forma') || 'transferencia', medio = forma === 'caja' ? 'caja' : forma === 'descuento' ? 'descuento' : 'cuenta';
   const caja = v('-caja') === '__otra' ? v('-caja-otra') : v('-caja');
   if (forma === 'caja' && !caja) { toast('Indica qué caja chica', false); return null; }
   if (forma === 'otro' && !v('-otro')) { toast('Indica cuál fue la forma de pago', false); return null; }
   const fi = document.getElementById(pre + '-file');
-  return { fecha: v('-fecha') || hoyIsoInv(), forma, medio, detalle: forma === 'caja' ? caja : '', nro: forma === 'caja' ? '' : v('-nro'), chequeFecha: forma === 'cheque' ? v('-cheqf') : '', formaOtro: forma === 'otro' ? v('-otro') : '', quien: v('-quien'), file: fi && fi.files && fi.files[0] || null };
+  return { fecha: v('-fecha') || hoyIsoInv(), forma, medio, detalle: forma === 'caja' ? caja : '', nro: forma === 'caja' ? '' : v('-nro'), chequeFecha: forma === 'cheque' ? v('-cheqf') : '', formaOtro: forma === 'otro' ? v('-otro') : '', quien: forma === 'descuento' ? '' : v('-quien'), file: fi && fi.files && fi.files[0] || null };
 }
 const datosPagoInv = f => ({ forma: f.forma, nro: f.nro, chequeFecha: f.chequeFecha, formaOtro: f.formaOtro });
 async function guardarComprobanteInv(file, dteIds) {
@@ -17361,7 +17365,7 @@ window.adjuntarComprobanteInv = function(id, i) {
 }
 function textoFormaPagoInv(x) {
   const f = x.forma || (x.medio === 'caja' ? 'caja' : '');
-  const t = f === 'transferencia' ? '🏦 Transferencia' : f === 'cheque' ? '🧾 Cheque' : f === 'debito' ? '🏧 Débito de la agrícola' : f === 'tarjeta' ? '💳 Tarjeta' : f === 'caja' ? '💵 ' + escA(x.detalle || 'Caja chica') : f === 'otro' ? '✏️ ' + escA(x.formaOtro || 'Otra') : '🏦 Desde la cuenta';
+  const t = f === 'transferencia' ? '🏦 Transferencia' : f === 'cheque' ? '🧾 Cheque' : f === 'debito' ? '🏧 Débito de la agrícola' : f === 'descuento' ? '🔁 Descuento en la venta' : f === 'tarjeta' ? '💳 Tarjeta' : f === 'caja' ? '💵 ' + escA(x.detalle || 'Caja chica') : f === 'otro' ? '✏️ ' + escA(x.formaOtro || 'Otra') : '🏦 Desde la cuenta';
   return t + (x.nro ? ' N° ' + escA(x.nro) : '') + (x.chequeFecha ? ' · se cobra el ' + fmtFechaInv(x.chequeFecha) : '');
 }
 const linkComprobanteInv = (x, id, i) => x.comprobanteId ? ` <a href="#" onclick="event.preventDefault();event.stopPropagation();verComprobanteInv('${x.comprobanteId}')">📎 comprobante</a>` : (id ? ` <a href="#" style="color:var(--acero)" onclick="event.preventDefault();event.stopPropagation();adjuntarComprobanteInv('${id}',${i})">📎 adjuntar</a>` : '');
@@ -17395,8 +17399,8 @@ window.dteGuardarPagoInv = async function(id) {
 window.dtePagoContadoFormInv = function(id, formaPre) {
   const d = dteRecibidosInv.find(x => x.id === id); if (!d) return;
   const comp = personaEnListaInv(personasActivasInv(), d.compro);
-  const tit = formaPre && formaPre !== 'otro' ? ETIQ_FORMA_CUENTA_INV[formaPre] || '🏦 Pagada al contado' : '🏦 Pagada al contado';
-  modalElegirDteInv(`${tit} · ${escA(d.razonSocial || '')} N° ${escA(d.folio)}`, `Total ${pesoInv(Math.max(0, (d.total || 0) - sumNcInv(d)))}. Si se paga después, mejor déjala <strong>A crédito</strong>.`, [`
+  const tit = formaPre === 'descuento' ? '🔁 Descuento en la venta' : formaPre && formaPre !== 'otro' ? ETIQ_FORMA_CUENTA_INV[formaPre] || '🏦 Pagada al contado' : '🏦 Pagada al contado';
+  modalElegirDteInv(`${tit} · ${escA(d.razonSocial || '')} N° ${escA(d.folio)}`, `Total ${pesoInv(Math.max(0, (d.total || 0) - sumNcInv(d)))}. ${formaPre === 'descuento' ? 'Queda como pagada: el comprador la descuenta en la proforma de la venta del producto.' : 'Si se paga después, mejor déjala <strong>A crédito</strong>.'}`, [`
     ${formPagoHtmlInv('pc', { fecha: d.pagoFecha || d.fecha || hoyIsoInv(), forma: formaPre || d.pagoForma || 'transferencia', cajaPropia: cajaDeCompradorInv(d.compro), comp })}
     <button class="btn btn-verde" id="pc-guardar" style="width:100%;justify-content:center" onclick="dteGuardarPagoContadoInv('${d.id}')">✓ Guardar pago</button>`]);
   formaPagoCambioInv('pc');
@@ -17530,7 +17534,7 @@ window.exportarCodificacionInv = function() {
   const docs = dteRecibidosInv.filter(d => esCodificableDteInv(d) && String(d.fecha || '').startsWith(mes.trim())).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)) || a.folio - b.folio);
   if (!docs.length) { toast('No hay documentos en ' + mes, false); return; }
   const esc = v => { const s = String(v == null ? '' : v); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
-  const fp = d => d.pago === 'cuenta' ? (d.pagoForma === 'cheque' ? 'Cuenta (cheque)' : d.pagoForma === 'debito' ? 'Cuenta (débito JCAZ)' : 'Cuenta') : d.pago === 'caja' ? 'Caja chica ' + (d.pagoDetalle || '') : d.pago === 'credito' ? (d.pagada ? 'Crédito pagado' : 'Crédito por pagar') : '';
+  const fp = d => d.pago === 'descuento' ? 'Descuento en venta' + (d.pagoNro ? ' N° ' + d.pagoNro : '') : d.pago === 'cuenta' ? (d.pagoForma === 'cheque' ? 'Cuenta (cheque)' : d.pagoForma === 'debito' ? 'Cuenta (débito JCAZ)' : 'Cuenta') : d.pago === 'caja' ? 'Caja chica ' + (d.pagoDetalle || '') : d.pago === 'credito' ? (d.pagada ? 'Crédito pagado' : 'Crédito por pagar') : '';
   const rec = d => !esFacturaDteInv(d) ? '' : d.recepcion === 'recibida' ? 'Recibida' : d.recepcion === 'despacho' ? ((estadoRecepcionInv(d) || {}).t || '').replace(/^\S+\s/, '') : '';
   const filas = [['Fecha', 'Tipo', 'N°', 'RUT proveedor', 'Proveedor', 'Neto', 'Exento', 'IVA', 'Total', 'Compró', 'Cód. cuenta', 'Cuenta', 'Clasif. costo', 'Forma de pago', 'Pagó', 'Vence', 'Saldo por pagar', 'Recepción', 'Pendiente de revisión']]
     .concat(docs.map(d => [d.fecha || '', abrevTipoDte(d.tipo), d.folio, rutFmtDte(d.rutEmisor), d.razonSocial || '', d.neto || 0, d.exento || 0, d.iva || 0, d.total || 0, d.compro || '', d.cuenta || '', d.cuentaNombre || '', d.clasifNombre || '', fp(d), d.pagadoPor || [...new Set((d.abonos || []).map(x => x.quien).filter(Boolean))].join(', '), d.vence || '', d.pago === 'credito' ? saldoPagarInv(d) : 0, rec(d), d.revision ? (d.revisionNota || 'Sí') : '']));
@@ -17715,8 +17719,8 @@ function bloquePagoInv(d) {
   const btn = (v, t, sel) => `<button class="btn-add" style="padding:6px 10px;${sel ? '' : 'background:var(--fondo);color:var(--negro)'}" onclick="dtePagoInv('${d.id}','${v}')">${t}</button>`;
   return `<div style="border:1px solid var(--borde);border-radius:10px;padding:10px;margin:10px 0"><div style="font-weight:700;font-size:13px;margin-bottom:6px">💰 Pago: <span style="color:${e.fg}">${e.t}</span></div>
     ${htmlSugPagoXmlInv(d)}
-    ${(d.pago === 'cuenta' || d.pago === 'caja') && d.pagada ? `<div style="font-size:12px;color:var(--acero);margin-bottom:6px;overflow-wrap:anywhere">${d.pagoFecha ? fmtFechaInv(d.pagoFecha) + ' · ' : ''}${textoFormaPagoInv({ forma: d.pagoForma, medio: d.pago, detalle: d.pagoDetalle, nro: d.pagoNro, chequeFecha: d.chequeFecha, formaOtro: d.formaOtro })}${d.pagadoPor ? ' · pagó ' + escA(d.pagadoPor) : ''}${d.pago === 'caja' ? (d.rendida ? ' · ✅ rendida' : ' · pendiente de rendir') : ''}${linkComprobanteInv(d, d.id, -1)}</div>` : ''}
-    <div style="display:flex;gap:6px;flex-wrap:wrap">${['transferencia', 'cheque', 'debito', 'otro'].map(k => { const fa = d.pago === 'cuenta' ? (['tarjeta', 'otro'].includes(d.pagoForma) ? 'otro' : (d.pagoForma || 'transferencia')) : null; return `<button class="btn-add" style="padding:6px 10px;${fa === k ? '' : 'background:var(--fondo);color:var(--negro)'}" onclick="dtePagoFormaInv('${d.id}','${k}')">${ETIQ_FORMA_CUENTA_INV[k]}</button>`; }).join('')}${btn('credito', '💳 A crédito', d.pago === 'credito')}${btn('caja', '💵 Caja chica', d.pago === 'caja')}${d.pago ? btn('', '↩ Sin definir', false) : ''}</div>
+    ${(d.pago === 'cuenta' || d.pago === 'caja' || d.pago === 'descuento') && d.pagada ? `<div style="font-size:12px;color:var(--acero);margin-bottom:6px;overflow-wrap:anywhere">${d.pagoFecha ? fmtFechaInv(d.pagoFecha) + ' · ' : ''}${textoFormaPagoInv({ forma: d.pagoForma, medio: d.pago, detalle: d.pagoDetalle, nro: d.pagoNro, chequeFecha: d.chequeFecha, formaOtro: d.formaOtro })}${d.pagadoPor ? ' · pagó ' + escA(d.pagadoPor) : ''}${d.pago === 'caja' ? (d.rendida ? ' · ✅ rendida' : ' · pendiente de rendir') : ''}${linkComprobanteInv(d, d.id, -1)}</div>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${['transferencia', 'cheque', 'debito', 'otro'].map(k => { const fa = d.pago === 'cuenta' ? (['tarjeta', 'otro'].includes(d.pagoForma) ? 'otro' : (d.pagoForma || 'transferencia')) : null; return `<button class="btn-add" style="padding:6px 10px;${fa === k ? '' : 'background:var(--fondo);color:var(--negro)'}" onclick="dtePagoFormaInv('${d.id}','${k}')">${ETIQ_FORMA_CUENTA_INV[k]}</button>`; }).join('')}<button class="btn-add" style="padding:6px 10px;${d.pago === 'descuento' ? '' : 'background:var(--fondo);color:var(--negro)'}" onclick="dtePagoFormaInv('${d.id}','descuento')">🔁 Descuento en venta</button>${btn('credito', '💳 A crédito', d.pago === 'credito')}${btn('caja', '💵 Caja chica', d.pago === 'caja')}${d.pago ? btn('', '↩ Sin definir', false) : ''}</div>
     ${d.pago === 'credito' ? `<div style="font-size:12px;margin-top:8px;line-height:1.6">Total ${pesoInv(d.total || 0)}${ncsDeFacturaInv(d).map(n => ` · nota de crédito N° ${escA(n.folio)} −${pesoInv(n.total)}`).join('')}${(d.abonos || []).length ? ` · abonado ${pesoInv(sumAbonosInv(d))}` : ''} · <strong>saldo ${pesoInv(saldoPagarInv(d))}</strong><br>Vence: ${d.vence ? fmtFechaInv(d.vence) : 'sin fecha'} · <a href="#" onclick="event.preventDefault();dteEditarVenceInv('${d.id}')">cambiar</a>
       ${(d.abonos || []).map((a, i) => `<br>• ${fmtFechaInv(a.fecha)} · ${pesoInv(a.monto)} · ${textoFormaPagoInv(a)}${a.quien ? ' · pagó ' + escA(a.quien) : ''}${a.rendida ? ' · rendida' : ''}${a.bancoMov ? ' · <span style="color:var(--verde)">🏦 en la cartola</span>' : ''}${linkComprobanteInv(a, d.id, i)} <a href="#" style="color:#B91C1C" onclick="event.preventDefault();dteQuitarAbonoInv('${d.id}',${i})">quitar</a>`).join('')}</div>
       ${!d.pagada ? `<button class="btn-add" style="padding:6px 10px;margin-top:8px" onclick="dteRegistrarPagoInv('${d.id}')">💵 Registrar pago</button>` : ''}` : ''}
@@ -17795,7 +17799,7 @@ function htmlSugPagoXmlInv(d) {
   const s = sugerenciaPagoXmlInv(d); if (!s) return '';
   const caja = 'background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;padding:6px 8px;font-size:12.5px;margin-bottom:8px;line-height:1.45';
   if (d.pago) {
-    const choca = (s.forma === 'credito' && d.pago !== 'credito') || (s.forma === 'contado' && d.pago === 'credito');
+    const choca = (s.forma === 'credito' && d.pago !== 'credito' && d.pago !== 'descuento') || (s.forma === 'contado' && d.pago === 'credito');
     const venceDistinto = s.forma === 'credito' && d.pago === 'credito' && s.vence && d.vence && s.vence !== d.vence;
     return choca || venceDistinto ? `<div style="${caja};background:#FFFBEB;border-color:#FDE68A">⚠️ El XML dice <b>${escA(s.txt)}</b>${venceDistinto ? `, y aquí vence el ${fmtFechaInv(d.vence)}` : ''}. Revisa que esté bien.${venceDistinto ? ` <a href="#" onclick="event.preventDefault();dtePagoCreditoXmlInv('${d.id}','${s.vence}')">Usar ${fmtFechaInv(s.vence)}</a>` : ''}</div>` : '';
   }
@@ -18945,7 +18949,7 @@ function facturasProvInv(rut) {
   dteRecibidosInv.forEach(d => {
     if (normRutDte(d.rutEmisor) !== r || ![33, 34, 46, 56, 61].includes(d.tipo)) return;
     ya.add(d.id); ya.add(clave(d.tipo, d.folio));
-    const pagada = d.pagada || d.pago === 'cuenta' || d.pago === 'caja' || (d.pago === 'credito' && saldoPagarInv(d) <= 0);
+    const pagada = d.pagada || d.pago === 'cuenta' || d.pago === 'caja' || d.pago === 'descuento' || (d.pago === 'credito' && saldoPagarInv(d) <= 0);
     const estado = d.tipo === 61 ? 'ncapp' : pagada ? 'pagada' : d.enlazadaDe ? 'enlazada' : d.pago === 'credito' ? 'cxp' : 'sinpago';
     // Para cuadrar con tu listado cuenta el valor del documento (menos notas de crédito y lo abonado antes de la app), aunque después se haya pagado
     const valor = d.tipo === 61 ? Math.round(d.total || 0) : estado === 'sinpago' ? saldoPagarInv(d) : Math.max(0, Math.round((d.total || 0) - sumNcInv(d) - abonadoAntesInv(d)));
@@ -19315,7 +19319,7 @@ function pagosHechosCxpInv() {
   dteRecibidosInv.forEach(d => {
     if (!esPagableDteInv(d)) return;
     (d.abonos || []).forEach((a, i) => out.push({ ...a, d, i, fecha: a.fecha || '', monto: Number(a.monto) || 0, detalle: a.detalle || '', quien: a.quien || '', tipo: 'credito' }));
-    if ((d.pago === 'cuenta' || d.pago === 'caja') && d.pagada) out.push({ d, i: -1, fecha: d.pagoFecha || d.fecha || '', monto: Math.max(0, (d.total || 0) - sumNcInv(d)), medio: d.pago, detalle: d.pagoDetalle || '', quien: d.pagadoPor || '', forma: d.pagoForma, nro: d.pagoNro, chequeFecha: d.chequeFecha, formaOtro: d.formaOtro, comprobanteId: d.comprobanteId, tipo: 'contado' });
+    if ((d.pago === 'cuenta' || d.pago === 'caja' || d.pago === 'descuento') && d.pagada) out.push({ d, i: -1, fecha: d.pagoFecha || d.fecha || '', monto: Math.max(0, (d.total || 0) - sumNcInv(d)), medio: d.pago, detalle: d.pagoDetalle || '', quien: d.pagadoPor || '', forma: d.pagoForma, nro: d.pagoNro, chequeFecha: d.chequeFecha, formaOtro: d.formaOtro, comprobanteId: d.comprobanteId, tipo: 'contado' });
   });
   return out;
 }
@@ -19332,7 +19336,7 @@ function vistaPagosCxpInv(q) {
   const nomMes = m => { const [y, mm] = m.split('-'); return new Date(+y, +mm - 1, 1).toLocaleDateString('es-CL', { month: 'long', year: 'numeric' }); };
   const caja = (t, v, c) => `<div style="flex:1;min-width:110px;background:var(--fondo);border-radius:8px;padding:8px"><div style="font-size:11px;color:var(--acero)">${t}</div><div style="font-weight:800;color:${c || 'var(--negro)'}">${pesoInv(v)}</div></div>`;
   return `<div style="display:flex;gap:6px;align-items:center;margin:4px 0 8px"><label style="font-size:12px;text-transform:none;letter-spacing:0;margin:0">Mes</label><select data-no-mejorar onchange="cxpMesSetInv(this.value)" style="flex:1;margin:0">${meses.map(m => `<option value="${m}"${m === cxpMesInv ? ' selected' : ''}>${nomMes(m)}</option>`).join('')}</select></div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${caja('Pagado en el mes', suma(() => true))}${caja('🏦 Transferencias', suma(p => p.medio !== 'caja' && (p.forma || 'transferencia') === 'transferencia'))}${caja('🧾 Cheques', suma(p => p.forma === 'cheque'))}${caja('🏧 Débito JCAZ', suma(p => p.forma === 'debito'))}${caja('💵 Caja chica', suma(p => p.medio === 'caja'))}${caja('💳 De créditos', suma(p => p.tipo === 'credito'), '#1D4ED8')}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">${caja('Pagado en el mes', suma(() => true))}${caja('🏦 Transferencias', suma(p => p.medio !== 'caja' && (p.forma || 'transferencia') === 'transferencia'))}${caja('🧾 Cheques', suma(p => p.forma === 'cheque'))}${caja('🏧 Débito JCAZ', suma(p => p.forma === 'debito'))}${caja('🔁 Descontado de ventas', suma(p => p.medio === 'descuento' || p.forma === 'descuento'))}${caja('💵 Caja chica', suma(p => p.medio === 'caja'))}${caja('💳 De créditos', suma(p => p.tipo === 'credito'), '#1D4ED8')}</div>
     ${lista.length ? lista.map(p => `<div class="config-item" style="flex-direction:column;align-items:stretch;gap:2px;cursor:pointer" onclick="dteVerInv('${p.d.id}')">
       <div style="display:flex;justify-content:space-between;gap:8px"><div style="min-width:0;overflow-wrap:anywhere;display:flex;gap:8px;align-items:center">${logoProvInv(p.d.rutEmisor, p.d.razonSocial, 24)}<span><strong>${escA(p.d.razonSocial || rutFmtDte(p.d.rutEmisor))}</strong> · ${escA(abrevTipoDte(p.d.tipo))}${p.d.folio ? ' N° ' + escA(p.d.folio) : ''}</span></div><div style="font-weight:800;white-space:nowrap">${pesoInv(p.monto)}</div></div>
       <div style="font-size:12px;color:var(--acero);overflow-wrap:anywhere">${fechaCortaDte(p.fecha)} · ${textoFormaPagoInv(p)}${p.quien ? ' · pagó ' + escA(p.quien) : ''} · ${p.tipo === 'credito' ? (p.monto < (p.d.total || 0) - 1 ? 'abono de crédito' : 'pago de crédito') : 'al contado'}${(p.i >= 0 ? p.bancoMov : p.d.pagoBancoMov) ? ' · <span style="color:var(--verde)" title="Conciliado con la cartola del banco">🏦 en la cartola</span>' : ''}${linkComprobanteInv(p, p.d.id, p.i)}</div>${(p.i >= 0 ? p.bancoMov : p.d.pagoBancoMov) ? '' : sugPagoHtmlInv(p.d, p.i)}</div>`).join('') : '<div class="empty">No hay pagos registrados en este mes</div>'}`;
@@ -19347,7 +19351,7 @@ function vistaSinFormaCxpInv(q) {
       <div style="display:flex;justify-content:space-between;gap:8px"><div style="min-width:0;overflow-wrap:anywhere"><strong>${escA(d.razonSocial || rutFmtDte(d.rutEmisor))}</strong> · ${escA(etiquetaDocInv(d))}</div><div style="font-weight:800;white-space:nowrap">${pesoInv(d.total)}</div></div>
       <div style="font-size:12px;color:var(--acero)">Emitida ${fechaCortaDte(d.fecha)}${d.fchVenc ? ' · el XML trae vencimiento ' + escA(fmtFechaInv(parseVenceInv(d.fchVenc) || '')) : ''}${d.compro ? ' · compró ' + escA(d.compro) : ''}</div>
       ${sugDteHtmlInv(d)}
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:3px"><button class="btn-add" style="padding:6px 10px" onclick="dtePagoInv('${d.id}','credito')">💳 A crédito</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dtePagoInv('${d.id}','cuenta')">🏦 De la cuenta</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dtePagoInv('${d.id}','caja')">💵 Caja chica</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dteVerInv('${d.id}')">👁 Ver</button></div></div>`).join('')
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:3px"><button class="btn-add" style="padding:6px 10px" onclick="dtePagoInv('${d.id}','credito')">💳 A crédito</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dtePagoInv('${d.id}','cuenta')">🏦 De la cuenta</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dtePagoInv('${d.id}','caja')">💵 Caja chica</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dtePagoFormaInv('${d.id}','descuento')">🔁 Descuento en venta</button><button class="btn-add" style="padding:6px 10px;${G}" onclick="dteVerInv('${d.id}')">👁 Ver</button></div></div>`).join('')
       + (lista.length > tope ? `<button class="btn-add" style="width:100%;margin-top:6px;${G}" onclick="cxpVerMasSetInv()">Ver las ${lista.length - tope} restantes</button>` : '') : '<div class="empty">Todas las facturas tienen forma de pago 👍</div>'}`;
 }
 window.renderCxpInv = function() {
@@ -19797,7 +19801,7 @@ function senalesTxtBancoInv(m, d) {
   return out;
 }
 function baseBancoInv() {
-  const pagosTodos = pagosHechosCxpInv().filter(p => p.medio !== 'caja' && p.forma !== 'caja');
+  const pagosTodos = pagosHechosCxpInv().filter(p => p.medio !== 'caja' && p.forma !== 'caja' && p.medio !== 'descuento' && p.forma !== 'descuento');
   pagosTodos.forEach(p => { p.mov = p.i >= 0 ? ((p.d.abonos || [])[p.i] || {}).bancoMov : p.d.pagoBancoMov; p.key = p.d.id + '|' + p.i; });
   const pagos = pagosTodos.filter(p => !p.mov), g = new Map();
   pagos.forEach(p => { const k = p.grupo || (p.nro ? 'n|' + p.fecha + '|' + p.nro : ''); if (!k) return; if (!g.has(k)) g.set(k, []); g.get(k).push(p); });
