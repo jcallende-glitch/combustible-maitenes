@@ -18332,7 +18332,21 @@ window.setFiltroDteInv = f => { filtroDteInv = f; dteVerMasInv = false; if (f ==
 // Orden del listado (JC, 01-01-2027: "además de filtrar, ordenar por fecha, monto, vencimiento u otros"); se recuerda en este equipo
 let ordenDteInv = (() => { try { return localStorage.getItem('dte_orden') || 'auto'; } catch (e) { return 'auto'; } })();
 let empresaDescFiltroInv = '';
-const ORDENES_DTE_INV = [['auto', 'Automático (llegada; a pagar por vencimiento)'], ['llegada', 'Llegada: más nuevas primero'], ['emision_desc', 'Fecha de emisión: más nuevas'], ['emision_asc', 'Fecha de emisión: más antiguas'], ['monto_desc', 'Monto: mayor a menor'], ['monto_asc', 'Monto: menor a mayor'], ['vence', 'Vencimiento: más próximo primero'], ['saldo_desc', 'Saldo por pagar: mayor a menor'], ['proveedor', 'Proveedor (A → Z)'], ['folio', 'N° de documento']];
+const ORDENES_DTE_INV = [['auto', 'Automático'], ['llegada', 'Llegada'], ['emision_desc', 'Emisión: nuevas'], ['emision_asc', 'Emisión: antiguas'], ['monto_desc', 'Monto: mayor'], ['monto_asc', 'Monto: menor'], ['vence', 'Vencimiento'], ['saldo_desc', 'Saldo por pagar'], ['proveedor', 'Proveedor A–Z'], ['folio', 'N° documento']];
+let dteMasAbiertoInv = false;
+window.dteMasToggleInv = () => { dteMasAbiertoInv = !dteMasAbiertoInv; const el = document.getElementById('dte-mas'); if (el) el.style.display = dteMasAbiertoInv ? 'block' : 'none'; };
+// Una línea corta con el estado del robot del SII; el detalle queda al tocarla (abierta sola si hay un problema)
+function resumenRobotCortoInv() {
+  const r = robotSiiInv; if (!r || !(r.ultimaEjecucion || r.solicitudTs)) return null;
+  let err = ''; try { err = errorNubeInv(r); } catch (e) {}
+  if (r.pausado) return { t: 'Robot del SII pausado: revisa el detalle', mal: true };
+  if (err) return { t: 'No se pudo lanzar el robot del SII', mal: true };
+  if (r.enCurso && r.inicioTs && Date.now() - r.inicioTs < 30 * 60000) return { t: 'El robot está revisando el SII ahora…', mal: false };
+  if (r.ok === false) return { t: 'La última revisión del SII falló', mal: true };
+  if (!r.ultimaEjecucion) return { t: 'Actualización pedida al robot', mal: false };
+  const atras = Date.now() - r.ultimaEjecucion > 30 * 3600000;
+  return { t: `Robot del SII: revisó ${haceTxtInv(r.ultimaEjecucion)}${r.nuevos ? ` · ${r.nuevos} nuevo${r.nuevos === 1 ? '' : 's'}` : ''}${atras ? ' · atrasado' : ''}`, mal: atras };
+}
 window.setOrdenDteInv = v => { ordenDteInv = v; try { localStorage.setItem('dte_orden', v); } catch (e) {} dteVerMasInv = false; renderDteRecibidosInv(); };
 window.setEmpresaDescInv = v => { empresaDescFiltroInv = v; renderDteRecibidosInv(); };
 const esDescVentaInv = d => d.pago === 'descuento' || (d.abonos || []).some(a => a.medio === 'descuento');
@@ -24461,16 +24475,20 @@ function tarjetaDteInv(d) {
     ep && ep.k === 'credito' ? ep : null,
     d.combustibleLitros ? { t: `⛽ ${nfInv(d.combustibleLitros)} L`, bg: '#DBEAFE', fg: '#1D4ED8' } : null,
     tieneSugBancoInv(d) ? { t: '🏦 Calza con la cartola', bg: '#EFF6FF', fg: '#1D4ED8' } : null].filter(Boolean).map(ins).join('');
-  const f = faltaDteInv(d);
-  const linea = (consultaAbiertaInv(d) ? `<div style="font-size:12.5px;color:#fff;background:#2563EB;border-radius:6px;padding:3px 8px;font-weight:800;align-self:flex-start">📨 ${d.consultaProv.estado === 'porconsultar' ? 'Consultar al proveedor' : 'Consultada al proveedor ' + diasConsultaInv(d) + ' · esperando respuesta'}</div>` : '') + (f.length ? `<div style="font-size:12px;color:#B45309;font-weight:600;overflow-wrap:anywhere">Falta: ${f.join(' · ')}${dejadaDteInv(d)}</div>` : `<div style="font-size:12px;color:var(--verde);font-weight:600">✓ Todo definido</div>`);
-  return `<div class="config-item" style="flex-direction:column;align-items:stretch;gap:5px;min-width:0;cursor:pointer${consultaAbiertaInv(d) ? ';border-left:5px solid #2563EB;background:#F5F9FF' : ''}" onclick="dteVerInv('${d.id}')">
-    <div style="display:flex;justify-content:space-between;gap:6px;min-width:0;align-items:flex-start">
-      <div style="min-width:0;overflow-wrap:anywhere;display:flex;gap:8px;align-items:flex-start">${logoProvInv(d.rutEmisor, d.razonSocial, 26)}<div style="min-width:0"><span class="badge" style="background:${bg};color:${fg}">${abrevTipoDte(d.tipo)}</span> <strong>N° ${d.folio}</strong> · ${escA(d.razonSocial || rutFmtDte(d.rutEmisor))}<div style="font-size:12px;color:var(--acero)">${fechaCortaDte(d.fecha)}${d.total ? ' · <strong style="color:var(--negro)">' + pesoInv(d.total) + '</strong>' : ''}</div></div></div>
-      <span style="font-size:22px;color:var(--acero);line-height:1">›</span>
+  const f = faltaDteInv(d), CORTO = { 'qué hacer (bodega o solo contabilidad)': 'destino', 'quién compró': 'comprador', 'su factura': 'factura' };
+  const linea = (consultaAbiertaInv(d) ? `<div style="font-size:12.5px;color:#fff;background:#2563EB;border-radius:6px;padding:3px 8px;font-weight:800;align-self:flex-start">📨 ${d.consultaProv.estado === 'porconsultar' ? 'Consultar al proveedor' : 'Consultada al proveedor ' + diasConsultaInv(d) + ' · esperando respuesta'}</div>` : '') + '';
+  const pillEstado = f.length ? `<span class="badge" style="background:#FEF3C7;color:#92400E">Falta: ${f.map(x => CORTO[x] || x).join(', ')}</span>` : (e === 'ingresado' || e === 'ignorado') ? '' : `<span class="badge" style="background:var(--verde-suave);color:var(--verde)">✓ Listo</span>`;
+  const dejada = f.length ? dejadaDteInv(d) : '';
+  return `<div class="config-item dte-card" style="flex-direction:column;align-items:stretch;gap:7px;min-width:0;cursor:pointer${consultaAbiertaInv(d) ? ';border-left:5px solid #2563EB;background:#F5F9FF' : ''}" onclick="dteVerInv('${d.id}')">
+    <div style="display:flex;justify-content:space-between;gap:10px;min-width:0;align-items:flex-start">
+      <div style="min-width:0;display:flex;gap:10px;align-items:flex-start">${logoProvInv(d.rutEmisor, d.razonSocial, 30)}<div style="min-width:0">
+        <div style="font-size:15px;font-weight:600;line-height:1.3;overflow-wrap:anywhere">${escA(d.razonSocial || rutFmtDte(d.rutEmisor))}</div>
+        <div style="font-size:12.5px;color:var(--acero);margin-top:1px"><span class="badge" style="background:${bg};color:${fg};padding:1px 7px;font-size:11px">${abrevTipoDte(d.tipo)}</span> N° ${d.folio} · ${fechaCortaDte(d.fecha)}</div></div></div>
+      <div style="text-align:right;flex:none"><div style="font-size:15px;font-weight:700;font-variant-numeric:tabular-nums">${d.total ? pesoInv(d.total) : ''}</div><div style="font-size:18px;color:#9AA5B1;line-height:1">›</div></div>
     </div>
     ${resumen ? `<div style="font-size:12px;overflow-wrap:anywhere;color:var(--acero)">${resumen}</div>` : ''}
     ${avisosDteInv(d).map(([c, t]) => `<div style="font-size:12px;color:${c};overflow-wrap:anywhere">${t}</div>`).join('')}
-    ${chips ? `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">${chips}</div>` : ''}
+    <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">${chips}${pillEstado}</div>${dejada ? `<div style="font-size:12px;color:var(--acero)">${dejada}</div>` : ''}
     ${linea}
   </div>`;
 }
@@ -24560,33 +24578,41 @@ function renderDteRecibidosInv(soloLista) {
   const htmlLista = avisoBusca + (listaDescTodas ? htmlResumenDescInv(listaDescTodas) : '') + (filtroDteInv === 'pagar' && !q ? resumenPagarInv(lista) : '') + (filtroDteInv === 'sinxml' && !q && lista.length ? htmlResumenSinXmlInv(lista) : '') + bannerAuto + bannersIa + (lista.length ? tarjetas(lista.slice(0, tope)) : q ? vacioBusca : `<div class="empty">${dteRecibidosInv.length ? 'No hay documentos en este grupo' : 'Todavía no hay documentos: importa el XML o tráelos del SII'}</div>`)
     + (lista.length > tope ? `<button class="btn-add" style="width:100%;justify-content:center;margin-top:8px" onclick="dteVerMasDteInv()">Ver ${lista.length - tope} más</button>` : '');
   if (soloLista) { const l = document.getElementById('dte-lista'); if (l) { l.innerHTML = htmlLista; return; } }
-  const chip = (f, t, n) => `<span class="cultivo-chip${filtroDteInv === f ? ' sel' : ''}" onclick="setFiltroDteInv('${f}')">${t}${n != null ? ` (${n})` : ''}</span>`;
+  const chip = (f, t, n) => `<span class="cultivo-chip${filtroDteInv === f ? ' sel' : ''}" onclick="setFiltroDteInv('${f}')">${t}${n != null ? ` <b style="font-weight:700">${n}</b>` : ''}</span>`;
+  const chipT = (f, t, n) => n || filtroDteInv === f ? chip(f, t, n) : '';
   const conSii = siiDteConfig && siiDteConfig.configurado;
   cont.innerHTML = `
     <div class="panel-title">📨 Facturas y guías recibidas</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-      ${conSii ? `<button class="btn btn-verde" id="btn-dte-sii" style="flex:1;min-width:160px;justify-content:center" onclick="traerDteSiiInv()"${dteSyncEnCurso ? ' disabled' : ''}>${dteSyncEnCurso ? '⏳ Revisando el SII…' : '🔄 Traer del SII'}</button>` : ''}
-      <label class="btn btn-secondary" id="btn-dte-importar" style="flex:1;min-width:160px;justify-content:center;cursor:pointer;text-transform:none;letter-spacing:normal;font-size:15px;margin:0">📂 Importar XML<input type="file" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple style="display:none" onchange="importarXmlDteInv(this)"></label>
+    <div style="display:flex;gap:8px;margin-bottom:8px">
+      ${conSii ? `<button class="btn btn-verde" id="btn-dte-sii" style="flex:1;justify-content:center;padding:12px" onclick="traerDteSiiInv()"${dteSyncEnCurso ? ' disabled' : ''}>${dteSyncEnCurso ? '⏳ Revisando el SII…' : '🔄 Traer del SII'}</button>` : `<label class="btn btn-verde" id="btn-dte-importar" style="flex:1;justify-content:center;cursor:pointer;margin:0;padding:12px">📂 Importar XML<input type="file" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple style="display:none" onchange="importarXmlDteInv(this)"></label>`}
+      <button class="btn btn-secondary" style="flex:none;padding:10px 14px" onclick="dteMasToggleInv()" aria-expanded="${dteMasAbiertoInv}">⋯ Más</button>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-secondary" style="flex:1;min-width:160px;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px" onclick="abrirPlanCuentasInv()">📒 Plan de cuentas</button><button class="btn btn-secondary" style="flex:1;min-width:160px;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px" onclick="exportarCodificacionInv()">⬇️ Exportar mes (Excel)</button></div>
-    <button class="btn btn-secondary" style="width:100%;justify-content:center;text-transform:none;letter-spacing:normal;font-size:14px;margin-bottom:8px" onclick="rcvCompararInv()">🔍 Comparar con el Registro de Compras del SII</button>
-    ${lineaRobotInv()}
-    ${lineaProcesoDteInv()}
-    <details style="font-size:12px;color:var(--acero);margin-bottom:8px"><summary style="cursor:pointer">¿De dónde saco el XML?</summary>
+    <div id="dte-mas" style="display:${dteMasAbiertoInv ? 'block' : 'none'};background:var(--fondo);border:1px solid var(--borde);border-radius:12px;padding:10px;margin-bottom:10px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:6px">
+        ${conSii ? `<label class="btn btn-secondary" id="btn-dte-importar" style="justify-content:center;cursor:pointer;margin:0">📂 Importar XML<input type="file" accept=".xml,.zip,text/xml,application/xml,application/zip" multiple style="display:none" onchange="importarXmlDteInv(this)"></label>` : ''}
+        <button class="btn btn-secondary" style="justify-content:center" onclick="abrirPlanCuentasInv()">📒 Plan de cuentas</button>
+        <button class="btn btn-secondary" style="justify-content:center" onclick="exportarCodificacionInv()">⬇️ Exportar mes (Excel)</button>
+        <button class="btn btn-secondary" style="justify-content:center" onclick="rcvCompararInv()">🔍 Comparar con el SII</button>
+      </div>
+    <details style="font-size:12px;color:var(--acero);margin:4px 2px 0"><summary style="cursor:pointer">¿De dónde saco el XML?</summary>
       <div style="margin-top:6px;line-height:1.5">
         • <strong>Del SII</strong> (todo lo que te facturan llega ahí): sii.cl → Servicios online → Factura electrónica → Sistema de facturación gratuito → Historial de DTE y respuesta a documentos recibidos → <em>Ver documentos recibidos</em> → filtra por fechas → <em>Archivo Respaldo</em> (hasta 20 por vez) y súbelo aquí.<br>
         • <strong>Del correo</strong>: el .xml que manda el proveedor junto al PDF. Algunos proveedores con sistema propio (ej. Tattersall) lo mandan solo al correo registrado para recibir facturas y no llegan a la bandeja que lee el robot: 🔍 Comparar con el Registro de Compras muestra cuáles faltan.<br>
         ${conSii ? '• <strong>🔄 Traer del SII</strong> revisa los últimos días y baja los nuevos solo.' : siiDteConfig === null ? '' : '• La descarga automática desde el SII se activa con la función dte-recibidos en Netlify.'}<br>
         Las guías de despacho no salen en el Registro de Compras y Ventas: en "Ver documentos recibidos" elige el tipo Guía de despacho.
       </div></details>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+    </div>
+    ${(() => { const rb = resumenRobotCortoInv(); return rb ? `<details ${rb.mal || window.__dteEstAbierto ? 'open' : ''} ontoggle="window.__dteEstAbierto=this.open" style="margin-bottom:10px"><summary style="cursor:pointer;font-size:12.5px;color:${rb.mal ? '#B45309' : 'var(--acero)'};list-style-position:inside">${rb.mal ? '⚠️' : '🤖'} ${rb.t}</summary><div style="margin-top:6px">${lineaRobotInv()}${lineaProcesoDteInv()}</div></details>` : lineaProcesoDteInv(); })()}
+    <div class="dte-chips">
       ${chip('pendientes', '📥 Por ingresar', cuenta('pendientes'))}${chip('ingresado', '✓ Ya enviados', cuenta('ingresado'))}${chip('ignorado', '🧾 Solo contabilidad', cuenta('ignorado'))}${cuenta('notas') ? chip('notas', 'Notas de crédito/débito', cuenta('notas')) : ''}${chip('todos', '📚 Todas las recibidas', dteTodosInv ? dteRecibidosInv.length : null)}
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(esDescVentaInv).length; return n || filtroDteInv === 'descuento' ? chip('descuento', '🔁 Pagadas por compradores', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(autoSinRevisarInv).length; return n || filtroDteInv === 'auto' ? chip('auto', '🤖 Completados solos', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chip('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chip('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chip('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chip('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chip('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
+    <div class="dte-chips">
+      ${chip('sindefinir', '❔ Por completar', dteRecibidosInv.filter(sinDefinir).length)}${(() => { const n = dteRecibidosInv.filter(esDescVentaInv).length; return n || filtroDteInv === 'descuento' ? chip('descuento', '🔁 Pagadas por compradores', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(consultaAbiertaInv).length; return n || filtroDteInv === 'consulta' ? chip('consulta', '📨 Consultar al proveedor', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(autoSinRevisarInv).length; return n || filtroDteInv === 'auto' ? chip('auto', '🤖 Completados solos', n) : ''; })()}${(() => { const n = dteRecibidosInv.filter(d => d.sinXml && typeof d.tipo === 'number').length; return n || filtroDteInv === 'sinxml' ? chip('sinxml', '⏳ Sin XML', n) : ''; })()}${chipT('revisar', '❓ Por revisar', dteRecibidosInv.filter(d => d.revision).length)}${chipT('sincuenta', '📒 Sin cuenta', dteRecibidosInv.filter(sinCuenta).length)}${chipT('despachar', '🚚 Por recibir', dteRecibidosInv.filter(porDespachar).length)}${chipT('sinfactura', '🧾 Guías sin factura', dteRecibidosInv.filter(pendienteFacturaGuiaInv).length)}${chipT('pagar', '💳 Por pagar', dteRecibidosInv.filter(porPagar).length)}
     </div>
-    <input type="text" id="dte-busca" placeholder="🔎 Buscar en todo: proveedor, RUT, N°, monto o producto" value="${escA(dteBuscarInv)}" oninput="buscarDteInv(this.value)" style="width:100%;box-sizing:border-box;margin-bottom:8px">
-    <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px"><label style="font-size:12px;text-transform:none;letter-spacing:0;margin:0;white-space:nowrap">↕️ Ordenar</label><select id="dte-orden" data-no-mejorar onchange="setOrdenDteInv(this.value)" style="flex:1;margin:0;min-width:0">${ORDENES_DTE_INV.map(([k, t]) => `<option value="${k}"${k === ordenDteInv ? ' selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div style="display:flex;gap:8px;margin-bottom:10px;align-items:stretch">
+      <input type="text" id="dte-busca" placeholder="🔎 Proveedor, RUT, N°, monto…" value="${escA(dteBuscarInv)}" oninput="buscarDteInv(this.value)" style="flex:1;min-width:0;margin:0">
+      <select id="dte-orden" data-no-mejorar onchange="setOrdenDteInv(this.value)" aria-label="Ordenar" title="Ordenar" style="flex:none;width:38%;max-width:190px;margin:0;font-size:14px">${ORDENES_DTE_INV.map(([k, t]) => `<option value="${k}"${k === ordenDteInv ? ' selected' : ''}>↕ ${t}</option>`).join('')}</select>
+    </div>
     <div id="dte-lista">${htmlLista}</div>`;
   setTimeout(() => { try { completarPagoXmlInv(); } catch (e) {} }, 1500);
 }
@@ -25758,6 +25784,13 @@ tbody tr:hover{background:#FAFBFA}
 #panel-secciones .btn{background:var(--blanco)!important;color:var(--negro)!important;border:1px solid var(--borde)!important;border-radius:14px!important;box-shadow:var(--sombra);font-weight:600;padding:18px 18px!important;font-size:16px!important}
 #panel-secciones .btn:hover{border-color:var(--verde)!important;background:#FBFCFA!important}
 #panel-secciones > div:first-child{font-family:var(--sans)!important;font-size:20px!important;font-weight:700!important;color:var(--negro)!important;letter-spacing:-.01em!important;text-transform:none!important}
+/* Facturas: filtros en filas que se deslizan y tarjetas blancas */
+.dte-chips{display:flex;gap:6px;overflow-x:auto;white-space:nowrap;scrollbar-width:none;margin:0 -2px 8px;padding:1px 2px 3px;-webkit-overflow-scrolling:touch}
+.dte-chips::-webkit-scrollbar{display:none}
+.dte-chips .cultivo-chip{flex:none;padding:6px 12px;font-size:13px}
+.dte-chips .cultivo-chip b{color:inherit;opacity:.75;margin-left:2px}
+.dte-card{background:var(--blanco)!important;border:1px solid var(--borde);border-radius:12px;padding:12px 12px!important;box-shadow:var(--sombra)}
+.dte-card:active{background:#FAFBF9!important}
 /* Encabezado en celular: sin desbordar la pantalla */
 header{gap:10px}
 .header-left{min-width:0;flex-shrink:1}
